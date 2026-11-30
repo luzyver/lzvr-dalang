@@ -46,6 +46,8 @@ export function fakeClickUp(calls: string[] = []): typeof fetch {
     '/api/v3/workspaces/901/chat/channels': { data: [{ id: 'd1', name: '', type: 'DM' }], next_cursor: '' },
     '/api/v3/workspaces/901/chat/channels/d1/members': { data: [{ id: '11', email: 'luz@example.com' }, { id: '33', email: 'budi@example.com', name: 'Budi' }], next_cursor: '' },
     '/api/v3/workspaces/901/chat/channels/d1/messages': { data: [msg('d1m', '2026-10-09T23:00:00', ME, 'fixing the client site')], next_cursor: '' },
+    // The shape ClickUp gives (seen 2026-11-30).
+    '/api/v3/workspaces/900/comments/types/post/subtypes': { comment_subtypes: [{ id: 'st-ann', name: 'Announcement' }, { id: 'st-idea', name: 'Idea' }] },
     '/api/v3/workspaces/900/chat/messages/m3/replies': { data: [msg('r1', '2026-10-08T22:15:00', ME, 'done, deployed')], next_cursor: '' },
     '/api/v3/workspaces/900/chat/channels/c1': { data: { id: 'c1', name: 'dev-team', type: 'CHANNEL' } },
     '/api/v3/workspaces/901/chat/channels/d1': { data: { id: 'd1', name: '', type: 'DM' } },

@@ -109,6 +109,7 @@ function recover(store: Store): void {
 /** "#dev-team (Acme), in the thread of sari's message …" for chat messages and notifications. */
 export function describeDestination(d: Destination): string {
   const where = `${d.to_user ? d.channel : `"${d.channel}"`} (${d.workspace})`;
+  if (d.post) return `${where}, as a post (${d.post.kind}) "${d.post.title}"`;
   if (!d.reply_to) return where;
   return `${where}, in the thread of ${d.thread ? `${d.thread.author}'s message "${d.thread.preview.slice(0, 80)}"` : `message ${d.reply_to}`}`;
 }
@@ -207,8 +208,12 @@ export function clickupApprovalRoutes(app: FastifyInstance, d: { store: Store; s
     try {
       if ((await cu.user()).id !== a.clickupUserId) throw new Error('The ClickUp account changed since this approval was requested');
       const r = await cu.deliver(a.dest, content, files);
-      done({ status: 'sent', messageId: r.id, outcome: `Sent ${r.date} ${r.time}` });
-      tellChat(a, `[ClickUp] The person approved your message to ${where}${edited ? ' (with the text changed as below)' : ''} and it was sent at ${r.date} ${r.time} (message ${r.id ?? 'id unknown'})${files.length ? `, with ${files.length} file(s) in the message itself` : ''}.${quote(a)}`);
+      const filesError = 'files_error' in r ? r.files_error : undefined;
+      done({ status: 'sent', messageId: r.id, outcome: `Sent ${r.date} ${r.time}${filesError ? `; its files were not sent: ${filesError}` : ''}` });
+      const went = !files.length ? ''
+        : filesError ? `, but its ${files.length} file(s) were not sent in its thread (${filesError}); check the thread before sending them again`
+        : a.dest.post ? `, with ${files.length} file(s) in the first reply of its thread` : `, with ${files.length} file(s) in the message itself`;
+      tellChat(a, `[ClickUp] The person approved your message to ${where}${edited ? ' (with the text changed as below)' : ''} and it was sent at ${r.date} ${r.time} (message ${r.id ?? 'id unknown'})${went}.${quote(a)}`);
     } catch (e) {
       const msg = (e as Error).message;
       // Failing before the message went out, or ClickUp refusing it, means nothing was posted; a 5xx or timeout does not say.

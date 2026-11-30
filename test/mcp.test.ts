@@ -797,6 +797,32 @@ describe('ClickUp tools', () => {
     ]);
   });
 
+  it('start an Announcement post with its workspace subtype, its files following in its thread', async () => {
+    const calls: string[] = [];
+    const t = await withClickUp(calls);
+    await allowSend(t);
+    const { p, a } = await twoConvs(await t.connect());
+    writeFileSync(join(t.store.getProject(p.id)!.path, 'shot.png'), 'png-bytes');
+    const agent = await t.connect({ authorization: `Bearer ${t.dispatcher.issueMcpToken(a.id, 'owner')}` });
+    const ask = (args: Record<string, unknown>) => call(agent, 'clickup_send_message', { channel_id: 'c1', content: 'cek kendala', ...args });
+
+    expect((await ask({ post: { title: 'URG', kind: 'update' } })).text).toMatch(/no "update" post type \(it has: Announcement, Idea\)/);
+    expect((await ask({ reply_to: 'm3', post: { title: 'URG' } })).text).toMatch(/starts its own thread/);
+    expect((await ask({ to_user_id: '22', channel_id: undefined, post: { title: 'URG' } })).isError).toBe(true);
+
+    const ok = await ask({ post: { title: 'URG-AHU-141 PT X' }, files: ['shot.png'] });
+    expect(ok.json).toMatchObject({ status: 'pending_approval', to: { post: { title: 'URG-AHU-141 PT X', kind: 'announcement', subtype_id: 'st-ann' } },
+      files_go: "into the first reply in the post's thread" });
+    const id = (ok.json as { approval_id: number }).approval_id;
+    expect((await t.app.inject({ method: 'POST', url: `/api/clickup/approvals/${id}/approve`, headers: AUTH })).json()).toMatchObject({ status: 'sent', messageId: 'new1' });
+    expect(changes(calls)).toEqual([
+      `POST /api/v3/workspaces/900/chat/channels/c1/messages ${JSON.stringify({ type: 'post', content: 'cek kendala', content_format: 'text/md', post_data: { title: 'URG-AHU-141 PT X', subtype: { id: 'st-ann' } } })}`,
+      'UPLOAD reply:new1 shot.png 9',
+      `clickup_send_chat_message ${JSON.stringify({ parent_message_id: 'new1', content: '![shot.png](#attachment#f-shot.png)', content_format: 'text/md', workspace_id: '900' })}`,
+    ]);
+    await until(() => [...t.store.listQueue(a.id), ...t.store.listTurns(a.id)].some((x) => /as a post \(announcement\) "URG-AHU-141 PT X"[\s\S]*first reply of its thread/.test(x.prompt)));
+  });
+
   it('send files from the chat folder in the message itself, as they were when asked', async () => {
     const calls: string[] = [];
     const t = await withClickUp(calls);
