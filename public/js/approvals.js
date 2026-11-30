@@ -94,6 +94,7 @@ function ClickUpWhere({ d }) {
   return html`<div class="small">
     <div><span class="dim">Workspace</span> ${d.workspace}</div>
     <div><span class="dim">${d.to_user ? 'Private to' : 'Channel'}</span> <strong>${d.to_user ? d.to_user.name : d.channel}</strong></div>
+    ${d.post && html`<div><span class="dim">New ${d.post.kind} post</span> <strong>${d.post.title}</strong></div>`}
     ${d.reply_to && html`<div><span class="dim">Reply in thread</span> ${d.thread
       ? html`${d.thread.author}, ${d.thread.date} ${d.thread.time}: <em>${d.thread.preview}</em>`
       : html`<span class="mono">${d.reply_to}</span> (an older message)`}</div>`}
@@ -156,7 +157,7 @@ function ClickUpMessageCard({ a, showChat }) {
         <div><span class="dim">Files</span> ${a.files.map((f) => `${f.name} (${size(f.size)})`).join(', ')}</div>
         ${a.task
           ? html`<div><span class="dim">Uploaded to task</span> <a href=${a.task.url} target="_blank" rel="noopener">${a.task.name}</a>, linked at the end of the message</div>`
-          : html`<div class="dim">Sent in the message itself</div>`}
+          : html`<div class="dim">${a.dest.post ? 'Sent as the first reply in the post\'s thread' : 'Sent in the message itself'}</div>`}
       </div>`}
       ${pending
         ? html`<textarea rows="4" value=${text} aria-label="Message text" onInput=${(e) => setText(e.currentTarget.value)}></textarea>`

@@ -94,6 +94,14 @@ describe('ClickUp send', () => {
     expect(calls).not.toContain('/api/v3/workspaces/901/chat/channels/c1'); // the named workspace only
   });
 
+  it('makes a plain @full name of someone in the workspace a ClickUp mention, leaving the rest as written', async () => {
+    const c = fakeClient([]);
+    expect(await c.withMentions('cek ya @Sari, cc @luz dan @nobody; luz@example.com; [@sari](#user_mention#22) @sarina', '900'))
+      .toBe('cek ya [@sari](#user_mention#22), cc [@luz](#user_mention#11) dan @nobody; luz@example.com; [@sari](#user_mention#22) @sarina');
+    expect(await c.withMentions('@budi', '900')).toBe('@budi'); // someone of another workspace
+    expect(await c.withMentions('@budi', '901')).toBe('[@budi](#user_mention#33)');
+  });
+
   it('refuses an unknown channel or an empty or too long message, sending nothing', async () => {
     const calls: string[] = [];
     const c = fakeClient(calls);

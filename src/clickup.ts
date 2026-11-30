@@ -42,6 +42,8 @@ export interface SendQuery {
   replyTo?: string;
   /** The channel's or person's workspace; looked for among the workspaces read by default when unset. */
   workspaceId?: string;
+  /** Start a post of this kind with this title in the channel instead of sending a plain message. */
+  post?: { title: string; kind: PostKind };
 }
 
 /** Where a message goes, checked and named before it is sent (for the approval card, and to send it later). */
@@ -55,7 +57,14 @@ export interface Destination {
   reply_to?: string;
   /** The message replied to. */
   thread?: { author: string; date: string; time: string; weekday: string; preview: string };
+  /** A post (an Announcement, say) with a title instead of a plain message; its subtype id is the workspace's own. */
+  post?: ChatPost;
 }
+
+/** ClickUp's kinds of chat post, by the names it gives them. */
+export const POST_KINDS = ['announcement', 'discussion', 'idea', 'update'] as const;
+export type PostKind = typeof POST_KINDS[number];
+export interface ChatPost { title: string; kind: PostKind; subtype_id: string }
 
 /** A file copied from a chat for an approved ClickUp action. */
 export interface OutFile { name: string; data: Buffer }
@@ -78,6 +87,8 @@ export const MAX_DAYS = 93;
 export const MAX_REQUESTS = 250; // per call, so one question cannot spend the whole ClickUp rate limit (100/min on most plans)
 const MAX_CONTENT = 1500;
 export const MAX_SEND = 4000;
+/** ClickUp's limit on a chat post's title. */
+export const MAX_POST_TITLE = 255;
 /** Files sent along with one message or change. */
 export const MAX_FILES = 5;
 const PREVIEW = 200;
@@ -443,16 +454,47 @@ export class ClickUp {
     const ws = q.workspaceId ? [q.workspaceId] : undefined;
     if (q.toUserId) {
       if (q.replyTo) throw new ClickUpError('reply_to needs channel_id: a thread is in a channel');
+      if (q.post) throw new ClickUpError('a post goes to a channel: give channel_id');
       const p = (await this.people(undefined, ws)).find((x) => x.id === q.toUserId);
       if (!p) throw new ClickUpError(`no person ${q.toUserId} in the workspace (ids from clickup_find_people)`);
       return { workspace_id: p.workspace_id, workspace: p.workspace, channel: `DM with ${p.name}`, to_user: { id: p.id, name: p.name } };
     }
+    if (q.post && q.replyTo) throw new ClickUpError('a post starts its own thread: give it without reply_to');
     const c = await this.findChannel(q.channelId!, ws);
     const d: Destination = { workspace_id: c.workspace_id, workspace: c.workspace, channel_id: c.id, channel: c.name };
+    if (q.post) {
+      const title = q.post.title.trim();
+      if (!title) throw new ClickUpError('a post needs a title');
+      if (title.length > MAX_POST_TITLE) throw new ClickUpError(`at most ${MAX_POST_TITLE} characters in a post title`);
+      return { ...d, post: { title, kind: q.post.kind, subtype_id: await this.postSubtype(c.workspace_id, q.post.kind) } };
+    }
     if (!q.replyTo) return d;
     const [found, tz] = await Promise.all([this.topMessage(c, q.replyTo), this.timeZone()]);
     if (!found) throw new ClickUpError(`message ${q.replyTo} is not among the latest 500 of "${c.name}" (ids from clickup_list_threads)`);
     return { ...d, reply_to: q.replyTo, thread: { author: found.author, ...stamp(found.m.date, tz), preview: preview(found.m) } };
+  }
+
+  /**
+   * The workspace's id for a kind of chat post: ClickUp gives each workspace its own. Its answer is not documented
+   * (it is `{ comment_subtypes: [{ id, name }] }`), so any object in it with an id and a name (or title) counts.
+   */
+  async postSubtype(workspaceId: string, kind: PostKind): Promise<string> {
+    const r = await this.get(`/api/v3/workspaces/${encodeURIComponent(workspaceId)}/comments/types/post/subtypes`);
+    const found: { id: string; name: string }[] = [];
+    const walk = (x: unknown, depth: number) => {
+      if (!x || typeof x !== 'object' || depth > 4) return;
+      if (Array.isArray(x)) { for (const y of x) walk(y, depth + 1); return; }
+      const o = x as Record<string, unknown>;
+      const name = o.name ?? o.title;
+      if ((typeof o.id === 'string' || typeof o.id === 'number') && typeof name === 'string') found.push({ id: String(o.id), name });
+      for (const v of Object.values(o)) walk(v, depth + 1);
+    };
+    walk(r, 0);
+    const hit = found.find((x) => x.name.trim().toLowerCase() === kind);
+    if (!hit) {
+      throw new ClickUpError(`this workspace has no "${kind}" post type${found.length ? ` (it has: ${[...new Set(found.map((x) => x.name))].join(', ')})` : ''}`);
+    }
+    return hit.id;
   }
 
   /**
@@ -535,9 +577,40 @@ export class ClickUp {
     return links;
   }
 
-  /** Send an approved message. Native chat attachments use the OAuth upload and message tools. */
+  /**
+   * A plain `@Full Name` of someone in the workspace made a ClickUp mention (`[@Name](#user_mention#id)`, as ClickUp
+   * writes its own): sent as plain text it is only black text that tags nobody. Names given to more than one person,
+   * and ones already written as a mention, are left as they are; so is everything when the people cannot be read.
+   */
+  async withMentions(content: string, workspaceId: string): Promise<string> {
+    if (!content.includes('@')) return content;
+    let people: Person[];
+    try {
+      people = (await this.allWorkspaces()).find((w) => w.id === workspaceId)?.people ?? [];
+    } catch { return content; }
+    const byName = new Map<string, Person[]>();
+    for (const p of people) if (p.name.trim()) {
+      const k = p.name.trim().toLowerCase();
+      byName.set(k, [...(byName.get(k) ?? []), p]);
+    }
+    const names = [...byName.entries()].filter(([, ps]) => ps.length === 1).map(([k, ps]) => ({ k, p: ps[0]! }))
+      .sort((a, b) => b.k.length - a.k.length);
+    if (!names.length) return content;
+    const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[^\\[\\w@])@(${names.map((n) => esc(n.k)).join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
+    const find = new Map(names.map((n) => [n.k, n.p]));
+    return content.replace(re, (all, pre: string, name: string) => {
+      const p = find.get(name.toLowerCase());
+      return p ? `${pre}[@${p.name.trim()}](#user_mention#${p.id})` : all;
+    });
+  }
+
+  /**
+   * Send an approved message. Native chat attachments use the OAuth upload and message tools. A post goes out over the
+   * API, which takes no files, so its files follow as the first reply in its thread; the post stands even when they fail.
+   */
   async deliver(d: Destination, raw: string, files: OutFile[] = []) {
-    const content = checkContent(raw);
+    const content = await this.withMentions(checkContent(raw), d.workspace_id);
     const tz = await this.timeZone();
     const mcp = files.length ? await this.special() : undefined;
     let channelId = d.channel_id;
@@ -546,22 +619,28 @@ export class ClickUp {
       channelId = String((dm?.data ?? dm)?.id ?? '');
       if (!channelId) throw new ClickUpError('ClickUp did not open the DM');
     }
-    if (mcp) {
-      const target: UploadTarget = d.reply_to ? { parent_message_id: d.reply_to } : { channel_id: channelId };
+    const viaMcp = async (target: UploadTarget, text: string) => {
       const refs: string[] = [];
-      for (const f of files) refs.push(attachmentRef(await mcp.upload(target, f, d.workspace_id)));
+      for (const f of files) refs.push(attachmentRef(await mcp!.upload(target, f, d.workspace_id)));
       // ClickUp resolves its MCP attachment references in messages sent through that connection.
-      const sent = await mcp.call('clickup_send_chat_message', { ...target, content: [content, ...refs].join('\n\n'), content_format: 'text/md', workspace_id: d.workspace_id });
+      const sent = await mcp!.call('clickup_send_chat_message', { ...target, content: [text, ...refs].filter(Boolean).join('\n\n'), content_format: 'text/md', workspace_id: d.workspace_id });
       if (sent?.success === false || !sent?.message_id) throw new ClickUpUncertain('ClickUp did not confirm the chat message');
-      return { sent: true, id: String(sent.message_id), workspace: d.workspace, channel: d.channel, channel_id: channelId,
+      return String(sent.message_id);
+    };
+    if (mcp && !d.post) {
+      const id = await viaMcp(d.reply_to ? { parent_message_id: d.reply_to } : { channel_id: channelId }, content);
+      return { sent: true, id, workspace: d.workspace, channel: d.channel, channel_id: channelId,
         ...(d.reply_to && { reply_to: d.reply_to }), attached: files.length, ...stamp(Date.now(), tz) };
     }
     const path = d.reply_to
       ? `/api/v3/workspaces/${d.workspace_id}/chat/messages/${encodeURIComponent(d.reply_to)}/replies`
       : `/api/v3/workspaces/${d.workspace_id}/chat/channels/${encodeURIComponent(channelId)}/messages`;
+    const body = d.post
+      ? { type: 'post', content, content_format: 'text/md', post_data: { title: d.post.title, subtype: { id: d.post.subtype_id } } }
+      : { type: 'message', content, content_format: 'text/md' };
     let r: any;
     try {
-      r = await this.request('POST', path, {}, { type: 'message', content, content_format: 'text/md' });
+      r = await this.request('POST', path, {}, body);
     } catch (e) {
       // Only a 4xx answer (but a timeout) says the message was refused; anything else may have been kept.
       if (refused(e)) throw e;
@@ -569,9 +648,21 @@ export class ClickUp {
     }
     const m = r?.data ?? r ?? {};
     const p = localParts(typeof m.date === 'number' ? m.date : Date.now(), tz);
+    const id = m.id ? String(m.id) : null;
+    let attached = 0; let filesError: string | undefined;
+    if (mcp) {
+      try {
+        if (!id) throw new Error('ClickUp gave no id for the post to reply to');
+        await viaMcp({ parent_message_id: id }, '');
+        attached = files.length;
+      } catch (e) {
+        filesError = (e as Error).message;
+      }
+    }
     return {
-      sent: true, id: m.id ? String(m.id) : null, workspace: d.workspace, channel: d.channel, channel_id: channelId,
+      sent: true, id, workspace: d.workspace, channel: d.channel, channel_id: channelId,
       ...(d.reply_to && { reply_to: d.reply_to }), date: p.date, time: p.time,
+      ...(files.length && { attached }), ...(filesError && { files_error: filesError }),
     };
   }
 }

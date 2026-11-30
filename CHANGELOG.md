@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- ClickUp posts: `clickup_send_message` takes `post` (`title`, `kind`: announcement, discussion, idea or update;
+  announcement by default) to start a post in a channel instead of a plain message. The workspace's own subtype id
+  is looked up when asked, and the approval card shows the post's kind and title. ClickUp takes no files on a post,
+  so its files follow as the first reply in its thread; if they fail, the post still counts as sent and the chat is
+  told to check the thread
 - Projects can be shared with selected users: **Access…** in a project's menu picks Everyone or Selected users, and
   lists the users to tick (`members` on `POST /api/projects` and `PATCH /api/projects/:id`). A ticked user may open
   the project in the panel and over `/mcp`; with none ticked it is the owner's alone
@@ -63,6 +68,10 @@ All notable changes to this project are documented here. The format follows
   sending" stays the owner's switch, for everyone. The token saved before stays the owner's
 
 ### Fixed
+
+- ClickUp messages tag people: a plain `@Full Name` of someone in the workspace is sent as a ClickUp mention
+  (`[@Name](#user_mention#id)`, as ClickUp writes its own) instead of black text that notifies nobody. A name two
+  people share, and one already written as a mention, are left as they are
 
 - A Codex call of an MCP tool showed in the thread only as `mcp_tool_call`; it now shows the server and tool with its
   arguments, and opens to its result or error. Codex web searches and plans show their query and progress too

@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { type ClickUpApproval, createClickUpApproval, describeDestination, readClickUpApprovals } from './clickup-approvals.js';
-import { type ClickUp, MAX_FILES, MAX_SEND, type OutFile } from './clickup.js';
+import { type ClickUp, MAX_FILES, MAX_POST_TITLE, MAX_SEND, POST_KINDS, type OutFile } from './clickup.js';
 import { clickupWorkTools } from './clickup-work-tools.js';
 import type { Config } from './config.js';
 import { BACKUP_MAX_ROWS, backupWrite, createDbApproval, type DbBackup, type DbLogEntry, dbTarget, describeBackup, logDbQuery, readDbApprovals } from './database-routes.js';
@@ -524,7 +524,12 @@ function clickupTools(server: McpServer, store: Store, dispatcher: Dispatcher, p
       + '(clickup_find_people). Then show the text and send only what they agreed to. Nothing is sent at once: the '
       + 'message waits for the person to approve it in Dalang (status pending_approval), who may change the text; the '
       + 'outcome comes to this chat as a message, or ask clickup_send_status. Do not ask again while it waits. '
-      + 'Files (files, paths in this chat folder; images too) go into the message itself when it is sent.',
+      + 'To tag someone, write @ and their full name as clickup_find_people gives it (@Budi Santoso): it is made a '
+      + 'ClickUp mention when sent; a name shared by two people stays plain text. '
+      + 'Files (files, paths in this chat folder; images too) go into the message itself when it is sent. '
+      + 'To start a post instead of a plain message (an Announcement, Discussion, Idea or Update, with a title; it '
+      + 'starts its own thread), give post with channel_id and no reply_to; its files follow as the first reply in its '
+      + 'thread, since ClickUp takes no files on a post.',
     inputSchema: {
       channel_id: z.string().optional().describe('from clickup_list_channels'),
       to_user_id: z.string().optional().describe('instead of channel_id: a person from clickup_find_people'),
@@ -533,16 +538,20 @@ function clickupTools(server: McpServer, store: Store, dispatcher: Dispatcher, p
       workspace_id: z.string().optional().describe("the channel's or person's workspace; default: looked up"),
       files: z.array(z.string().min(1)).max(MAX_FILES).optional()
         .describe(`files to send along: paths in this chat's folder, at most ${MAX_FILES} of 25 MB each`),
+      post: z.object({
+        title: z.string().min(1).max(MAX_POST_TITLE),
+        kind: z.enum(POST_KINDS).default('announcement'),
+      }).optional().describe('start a post with this title instead of sending a plain message (channel_id only)'),
     },
   }, async (a) => run(async () => {
     if (!a.content.trim()) throw new Error('the message is empty');
     const files = a.files?.length ? readChatFiles(store, dispatcher, by.conv, a.files) : [];
     if (files.length) await cu.special();
-    const dest = await cu.destination({ channelId: a.channel_id, toUserId: a.to_user_id, replyTo: a.reply_to, workspaceId: a.workspace_id });
+    const dest = await cu.destination({ channelId: a.channel_id, toUserId: a.to_user_id, replyTo: a.reply_to, workspaceId: a.workspace_id, post: a.post });
     const p = createClickUpApproval(store, { user: by.user, clickupUserId: (await cu.user()).id, dest, content: a.content.trim(), who: by.who, conv: by.conv, files, stateDir });
     void push.notify({ title: 'ClickUp message needs approval', body: `${describeDestination(dest)}: ${p.content.replace(/\s+/g, ' ').slice(0, 100)}`, convId: by.conv ?? '', audience: { user: by.user } });
     return {
-      status: 'pending_approval', approval_id: p.id, to: dest, ...(files.length && { files: p.files, files_go: 'into the message itself' }),
+      status: 'pending_approval', approval_id: p.id, to: dest, ...(files.length && { files: p.files, files_go: dest.post ? 'into the first reply in the post\'s thread' : 'into the message itself' }),
       note: 'Nothing was sent yet: the person approves it in Dalang. The outcome will arrive in this chat as a message; do not send it again.',
     };
   }));
