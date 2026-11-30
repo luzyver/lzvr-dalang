@@ -40,7 +40,7 @@
     "@lydell/node-pty": "^1.2.0-beta.18",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fastify": "^5.12.8",
-    "ioredis": "^6.0.0",
+    "ioredis": "^6.1.0",
     "mongodb": "^7.9.1",
     "mysql2": "^3.24.6",
     "pg": "^8.23.1",
