@@ -57,7 +57,7 @@ export type CreatePostState = {
   success?: boolean
 }
 
-// Used with useFormState/useActionState, which pass the previous state first and the form data second.
+// Used with useActionState, which passes the previous state first and the form data second.
 export async function createPost(
   prevState: CreatePostState,
   formData: FormData,
@@ -91,8 +91,8 @@ export async function createPost(
 'use client'
 
 import { createPost, type CreatePostState } from '@/app/actions'
-// Next.js 14 / React 18. On Next.js 15 / React 19 use `useActionState` from 'react' (same arguments).
-import { useFormState, useFormStatus } from 'react-dom'
+import { useActionState } from 'react'
+import { useFormStatus } from 'react-dom'
 
 const initialState: CreatePostState = {
   errors: {},
@@ -109,7 +109,7 @@ function SubmitButton() {
 }
 
 export function CreatePostForm() {
-  const [state, formAction] = useFormState(createPost, initialState)
+  const [state, formAction] = useActionState(createPost, initialState)
 
   return (
     <form action={formAction}>
@@ -157,7 +157,7 @@ export async function createPost(formData: FormData) {
 // components/todo-list.tsx
 'use client'
 
-import { experimental_useOptimistic as useOptimistic } from 'react'
+import { useOptimistic } from 'react'
 import { toggleTodo } from '@/app/actions'
 
 export function TodoList({ todos }: { todos: Todo[] }) {
@@ -415,7 +415,8 @@ export function CreatePostForm() {
 import { cookies } from 'next/headers'
 
 export async function setTheme(theme: 'light' | 'dark') {
-  cookies().set('theme', theme, {
+  const cookieStore = await cookies()
+  cookieStore.set('theme', theme, {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     maxAge: 60 * 60 * 24 * 365, // 1 year
@@ -424,7 +425,8 @@ export async function setTheme(theme: 'light' | 'dark') {
 }
 
 export async function getTheme() {
-  return cookies().get('theme')?.value ?? 'light'
+  const cookieStore = await cookies()
+  return cookieStore.get('theme')?.value ?? 'light'
 }
 ```
 

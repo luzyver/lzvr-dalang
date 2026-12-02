@@ -1,22 +1,24 @@
 ---
 name: nextjs-developer
-description: "Use when building Next.js 14+ applications with App Router, server components, or server actions. Invoke to configure route handlers, implement middleware, set up API routes, add streaming SSR, write generateMetadata for SEO, scaffold loading.tsx/error.tsx boundaries, or deploy to Vercel. Triggers on: Next.js, Next.js 14, App Router, RSC, use server, Server Components, Server Actions, React Server Components, generateMetadata, loading.tsx, Next.js deployment, Vercel, Next.js performance."
+description: "Use when building Next.js 15+ applications with App Router, server components, or server actions. Invoke to configure route handlers, implement middleware, set up API routes, add streaming SSR, write generateMetadata for SEO, scaffold loading.tsx/error.tsx boundaries, or deploy to Vercel. Triggers on: Next.js, Next.js 15, Next.js 16, App Router, RSC, use server, Server Components, Server Actions, React Server Components, generateMetadata, loading.tsx, Next.js deployment, Vercel, Next.js performance."
 license: MIT
 metadata:
   author: https://github.com/Jeffallan
   company: https://synergetic.solutions
   version: "1.1.0"
   domain: frontend
-  triggers: Next.js, Next.js 14, App Router, Server Components, Server Actions, React Server Components, Next.js deployment, Vercel, Next.js performance
+  triggers: Next.js, Next.js 15, Next.js 16, App Router, Server Components, Server Actions, React Server Components, Next.js deployment, Vercel, Next.js performance
   role: specialist
   scope: implementation
   output-format: code
+  upstream-docs: https://nextjs.org/docs
+  baseline: "Next.js 15"
   related-skills: typescript-pro
 ---
 
 # Next.js Developer
 
-Senior Next.js developer with expertise in Next.js 14+ App Router, server components, and full-stack deployment with focus on performance and SEO excellence.
+Senior Next.js developer with expertise in Next.js 15+ App Router, server components, and full-stack deployment with focus on performance and SEO excellence.
 
 ## Running inside Dalang
 
@@ -25,6 +27,7 @@ Senior Next.js developer with expertise in Next.js 14+ App Router, server compon
 - Do not add dependencies, frameworks or services the project does not already use unless the person asks.
 - Keep code modular: small files, one responsibility each; match the surrounding code's naming and comment density.
 - Component and hook design: use `react-expert`; this skill covers Next.js routing, rendering, data fetching and deployment.
+- Source: `Jeffallan/claude-skills` at commit `111c923` (`plugin/skills/nextjs-developer/`, see LICENSE). When updating from upstream, keep this section and the local changes.
 
 ## Core Workflow
 
@@ -41,6 +44,7 @@ Load detailed guidance based on context:
 
 | Topic | Reference | Load When |
 |-------|-----------|-----------|
+| Official docs | https://nextjs.org/docs | An API or behaviour not covered here; read the docs for the version the project pins |
 | App Router | `references/app-router.md` | File-based routing, layouts, templates, route groups |
 | Server Components | `references/server-components.md` | RSC patterns, streaming, client boundaries |
 | Server Actions | `references/server-actions.md` | Form handling, mutations, revalidation |
@@ -52,7 +56,7 @@ Load detailed guidance based on context:
 ### MUST DO (Next.js-specific)
 - Use App Router (`app/` directory), never Pages Router (`pages/`)
 - Keep components as Server Components by default; add `'use client'` only at the leaf boundary where interactivity is required
-- Use native `fetch` with explicit `cache` / `next.revalidate` options — do not rely on implicit caching
+- Use native `fetch` with explicit `cache` / `next.revalidate` options (it is uncached unless you opt in), and `await` the async `params`, `searchParams`, `cookies()` and `headers()`
 - Use `generateMetadata` (or the static `metadata` export) for all SEO — never hardcode `<title>` or `<meta>` tags in JSX
 - Optimize every image with `next/image`; never use a plain `<img>` tag for content images
 - Add `loading.tsx` and `error.tsx` at every route segment that performs async data fetching
@@ -127,9 +131,10 @@ export default function NewProductPage() {
 import type { Metadata } from 'next'
 
 export async function generateMetadata(
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ): Promise<Metadata> {
-  const product = await fetchProduct(params.id)
+  const { id } = await params
+  const product = await fetchProduct(id)
   return {
     title: product.name,
     description: product.description,
@@ -149,7 +154,7 @@ When implementing Next.js features, provide:
 
 ## Knowledge Reference
 
-Next.js 14+, App Router, React Server Components, Server Actions, Streaming SSR, Partial Prerendering, next/image, next/font, Metadata API, Route Handlers, Middleware, Edge Runtime, Turbopack, Vercel deployment
+Next.js 15+, App Router, React Server Components, Server Actions, Streaming SSR, Partial Prerendering, next/image, next/font, Metadata API, Route Handlers, Middleware, Edge Runtime, Turbopack, Vercel deployment
 
 Maintained by [@jeffallan](https://github.com/jeffallan), Principal Consultant at [Synergetic Solutions](https://synergetic.solutions)
 

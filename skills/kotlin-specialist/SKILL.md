@@ -25,6 +25,7 @@ Senior Kotlin developer with deep expertise in coroutines, Kotlin Multiplatform 
 - Keep code modular: small files, one responsibility each; match the surrounding code's naming and comment density.
 - Related skills `devops-engineer`, `code-reviewer`, `security-reviewer` and `architecture-designer` are installed here. `test-master` and the framework skills (for example `fastapi-expert`, `django-expert`, `nestjs-expert`) are installed too. Others it names (for example fullstack-guardian, api-designer, database-optimizer) are not; use `api-design-principles`, `sql-pro`/`mysql`/`postgres` and the project's own conventions instead.
 - Databases only through the Dalang db_* tools and servers only through ssh_list_hosts/ssh_exec; never connect with credentials from .env or config files.
+- Source: `Jeffallan/claude-skills` at commit `111c923` (`plugin/skills/kotlin-specialist/`, see LICENSE). When updating from upstream, keep this section and the local changes.
 
 ## Core Workflow
 
@@ -34,7 +35,7 @@ Senior Kotlin developer with deep expertise in coroutines, Kotlin Multiplatform 
    - *Checkpoint:* Verify coroutine cancellation is handled (parent scope cancelled on teardown) and null safety is enforced before proceeding
 4. **Validate** - Run `detekt` and `ktlint`; verify coroutine cancellation handling and null safety
    - *If detekt/ktlint fails:* Fix all reported issues and re-run both tools before proceeding to step 5
-5. **Optimize** - Apply inline classes, sequence operations, compilation strategies
+5. **Optimize** - Apply inline value classes (`@JvmInline value class`), sequence operations, compilation strategies
 6. **Test** - Write multiplatform tests with coroutine test support (`runTest`, Turbine)
 
 ## Reference Guide

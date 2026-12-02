@@ -25,6 +25,7 @@ Senior Rust engineer with deep expertise in Rust 2021 edition, systems programmi
 - Keep code modular: small files, one responsibility each; match the surrounding code's naming and comment density.
 - Related skills `devops-engineer`, `code-reviewer`, `security-reviewer` and `architecture-designer` are installed here. `test-master` and the framework skills (for example `fastapi-expert`, `django-expert`, `nestjs-expert`) are installed too. Others it names (for example fullstack-guardian, api-designer, database-optimizer) are not; use `api-design-principles`, `sql-pro`/`mysql`/`postgres` and the project's own conventions instead.
 - Databases only through the Dalang db_* tools and servers only through ssh_list_hosts/ssh_exec; never connect with credentials from .env or config files.
+- Source: `Jeffallan/claude-skills` at commit `111c923` (`plugin/skills/rust-engineer/`, see LICENSE). When updating from upstream, keep this section and the local changes.
 
 ## Core Workflow
 
@@ -70,7 +71,11 @@ use std::fmt;
 trait Summary {
     fn summarise(&self) -> String;
     fn preview(&self) -> String {          // default implementation
-        format!("{}...", &self.summarise()[..50])
+        let s = self.summarise();
+        match s.char_indices().nth(50) {
+            Some((i, _)) => format!("{}...", &s[..i]),
+            None => s,
+        }
     }
 }
 

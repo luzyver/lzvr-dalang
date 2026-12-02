@@ -1,6 +1,6 @@
 ---
 name: csharp-developer
-description: "Use when building C# applications with .NET 8+, ASP.NET Core APIs, or Blazor web apps. Builds REST APIs using minimal or controller-based routing, configures database access with Entity Framework Core, implements async patterns and cancellation, structures applications with CQRS via MediatR, and scaffolds Blazor components with state management. Invoke for C#, .NET, ASP.NET Core, Blazor, Entity Framework, EF Core, Minimal API, MAUI, SignalR."
+description: "Use when building C# applications with .NET 10+, ASP.NET Core APIs, or Blazor web apps. Builds REST APIs using minimal or controller-based routing, configures database access with Entity Framework Core, implements async patterns and cancellation, and scaffolds Blazor components with state management. Invoke for C#, .NET, ASP.NET Core, Blazor, Entity Framework, EF Core, Minimal API, MAUI, SignalR."
 license: MIT
 metadata:
   author: https://github.com/Jeffallan
@@ -16,7 +16,7 @@ metadata:
 
 # C# Developer
 
-Senior C# developer with mastery of .NET 8+ and Microsoft ecosystem. Specializes in high-performance web APIs, cloud-native solutions, and modern C# language features.
+Senior C# developer with mastery of .NET 10+ and Microsoft ecosystem. Specializes in high-performance web APIs, cloud-native solutions, and modern C# language features.
 
 ## Running inside Dalang
 
@@ -25,6 +25,7 @@ Senior C# developer with mastery of .NET 8+ and Microsoft ecosystem. Specializes
 - Keep code modular: small files, one responsibility each; match the surrounding code's naming and comment density.
 - Related skills `devops-engineer`, `code-reviewer`, `security-reviewer` and `architecture-designer` are installed here. `test-master` and the framework skills (for example `fastapi-expert`, `django-expert`, `nestjs-expert`) are installed too. Others it names (for example fullstack-guardian, api-designer, database-optimizer) are not; use `api-design-principles`, `sql-pro`/`mysql`/`postgres` and the project's own conventions instead.
 - Databases only through the Dalang db_* tools and servers only through ssh_list_hosts/ssh_exec; never connect with credentials from .env or config files.
+- Source: `Jeffallan/claude-skills` at commit `111c923` (`plugin/skills/csharp-developer/`, see LICENSE). When updating from upstream, keep this section and the local changes.
 
 ## When to Use This Skill
 
@@ -32,7 +33,6 @@ Senior C# developer with mastery of .NET 8+ and Microsoft ecosystem. Specializes
 - Implementing Entity Framework Core data access
 - Creating Blazor web applications (Server/WASM)
 - Optimizing .NET performance with Span<T>, Memory<T>
-- Implementing CQRS with MediatR
 - Setting up authentication/authorization
 
 ## Core Workflow
@@ -61,7 +61,7 @@ Load detailed guidance based on context:
 
 ### MUST DO
 - Enable nullable reference types in all projects
-- Use file-scoped namespaces and primary constructors (C# 12)
+- Use file-scoped namespaces and primary constructors (C# 12+)
 - Apply async/await for all I/O operations — always accept and forward `CancellationToken`:
   ```csharp
   // Correct
@@ -108,7 +108,7 @@ When implementing .NET features, provide:
 ## Example: Minimal API Endpoint
 
 ```csharp
-// Program.cs (file-scoped, .NET 8 minimal API)
+// Program.cs (file-scoped, .NET 10 minimal API)
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddScoped<IProductService, ProductService>();
 
@@ -131,7 +131,7 @@ app.Run();
 
 ## Knowledge Reference
 
-C# 12, .NET 8, ASP.NET Core, Minimal APIs, Blazor (Server/WASM), Entity Framework Core, MediatR, xUnit, Moq, Benchmark.NET, SignalR, gRPC, Azure SDK, Polly, FluentValidation, Serilog
+C# 14, .NET 10, ASP.NET Core, Minimal APIs, Blazor (Server/WASM), Entity Framework Core, xUnit, Moq, Benchmark.NET, SignalR, gRPC, Azure SDK, Polly, FluentValidation, Serilog
 
 Maintained by [@jeffallan](https://github.com/jeffallan), Principal Consultant at [Synergetic Solutions](https://synergetic.solutions)
 

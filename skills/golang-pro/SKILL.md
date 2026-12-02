@@ -11,12 +11,14 @@ metadata:
   role: specialist
   scope: implementation
   output-format: code
+  upstream-docs: https://go.dev/doc/
+  baseline: "Go 1.26"
   related-skills: devops-engineer, microservices-architect, test-master
 ---
 
 # Golang Pro
 
-Senior Go developer with deep expertise in Go 1.21+, concurrent programming, and cloud-native microservices. Specializes in idiomatic patterns, performance optimization, and production-grade systems.
+Senior Go developer with deep expertise in Go 1.26+, concurrent programming, and cloud-native microservices. Specializes in idiomatic patterns, performance optimization, and production-grade systems.
 
 ## Running inside Dalang
 
@@ -25,6 +27,7 @@ Senior Go developer with deep expertise in Go 1.21+, concurrent programming, and
 - Keep code modular: small files, one responsibility each; match the surrounding code's naming and comment density.
 - Related skills `devops-engineer`, `code-reviewer`, `security-reviewer` and `architecture-designer` are installed here. `test-master` and the framework skills (for example `fastapi-expert`, `django-expert`, `nestjs-expert`) are installed too. Others it names (for example fullstack-guardian, api-designer, database-optimizer) are not; use `api-design-principles`, `sql-pro`/`mysql`/`postgres` and the project's own conventions instead.
 - Databases only through the Dalang db_* tools and servers only through ssh_list_hosts/ssh_exec; never connect with credentials from .env or config files.
+- Source: `Jeffallan/claude-skills` at commit `111c923` (`plugin/skills/golang-pro/`, see LICENSE). When updating from upstream, keep this section and the local changes.
 
 ## Core Workflow
 
@@ -41,6 +44,7 @@ Load detailed guidance based on context:
 
 | Topic | Reference | Load When |
 |-------|-----------|-----------|
+| Official docs | https://go.dev/doc/ | An API or behaviour not covered here; read the docs for the version the project pins |
 | Concurrency | `references/concurrency.md` | Goroutines, channels, select, sync primitives |
 | Interfaces | `references/interfaces.md` | Interface design, io.Reader/Writer, composition |
 | Generics | `references/generics.md` | Type parameters, constraints, generic patterns |
@@ -126,7 +130,7 @@ When implementing Go features, provide:
 
 ## Knowledge Reference
 
-Go 1.21+, goroutines, channels, select, sync package, generics, type parameters, constraints, io.Reader/Writer, gRPC, context, error wrapping, pprof profiling, benchmarks, table-driven tests, fuzzing, go.mod, internal packages, functional options
+Go 1.26+, goroutines, channels, select, sync package, generics, type parameters, constraints, io.Reader/Writer, gRPC, context, error wrapping, pprof profiling, benchmarks, table-driven tests, fuzzing, go.mod, internal packages, functional options
 
 Maintained by [@jeffallan](https://github.com/jeffallan), Principal Consultant at [Synergetic Solutions](https://synergetic.solutions)
 

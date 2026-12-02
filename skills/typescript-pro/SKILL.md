@@ -25,6 +25,7 @@ metadata:
 - Databases only through the Dalang db_* tools and servers only through ssh_list_hosts/ssh_exec; never connect with credentials from .env or config files.
 
 - Use tRPC, Zod or other libraries from the examples only when the project already uses them.
+- Source: `Jeffallan/claude-skills` at commit `111c923` (`plugin/skills/typescript-pro/`, see LICENSE). When updating from upstream, keep this section and the local changes.
 
 ## Core Workflow
 
@@ -129,7 +130,7 @@ type RequireExactlyOne<T, Keys extends keyof T = keyof T> =
 - Implement branded types for domain modeling
 - Use `satisfies` operator for type validation
 - Create discriminated unions for state machines
-- Use `Annotated` pattern with type predicates
+- Use type predicates for custom type guards
 - Generate declaration files for libraries
 - Optimize for type inference
 
