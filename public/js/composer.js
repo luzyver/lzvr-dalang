@@ -173,13 +173,12 @@ function ChipSelect({ icon, title, value, options, onChange, disabled = false })
   </div>`;
 }
 
-export function Composer({ id, project }) {
+export function Composer({ id, project, files, setFiles }) {
   const conv = chat.conv.value;
   const running = conv?.status === 'running';
   const queue = chat.queue.value;
   const { list, globalModel, globalEffort, backend } = useModelChoices(id, conv?.id === id ? conv.backend : null);
   const [text, setText] = useState('');
-  const [files, setFiles] = useState([]);
   const [sending, setSending] = useState(false);
   const box = useRef(null);
   const fileInput = useRef(null);
@@ -187,7 +186,7 @@ export function Composer({ id, project }) {
   const draftLoaded = useRef(false);
   const mention = useMentions(box, (value) => { setText(value); saveDraft(value); });
 
-  useEffect(() => { setText(''); setFiles([]); mention.close(); draftLoaded.current = false; }, [id]);
+  useEffect(() => { setText(''); mention.close(); draftLoaded.current = false; }, [id]);
   // The saved draft comes with the chat; it only fills an empty box, once.
   useEffect(() => {
     if (conv && conv.id === id && !draftLoaded.current) {
@@ -216,7 +215,7 @@ export function Composer({ id, project }) {
       await api(`/api/conversations/${id}/prompts`, { method: 'POST', body: { prompt, attachments } });
       clearTimeout(draftTimer.current);
       setText('');
-      setFiles([]);
+      setFiles((current) => current.filter((file) => !files.includes(file)));
       await api(`/api/conversations/${id}/draft`, { method: 'PUT', body: { draft: '' } });
       await refreshQueue(id);
     } finally {
@@ -299,7 +298,7 @@ export function Composer({ id, project }) {
         onKeyUp=${(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') mention.update(e.currentTarget); }}></textarea>
       <div class="composer-bar">
         <button class="icon-btn" aria-label="Attach files" title="Attach files" onClick=${() => fileInput.current.click()}><${Icon} name="paperclip" /></button>
-        <input ref=${fileInput} type="file" multiple hidden onChange=${(e) => { setFiles([...files, ...e.currentTarget.files]); e.currentTarget.value = ''; }} />
+        <input ref=${fileInput} type="file" multiple hidden onChange=${(e) => { const picked = [...e.currentTarget.files]; setFiles((current) => [...current, ...picked]); e.currentTarget.value = ''; }} />
         <div class="composer-opts">
         <${ChipSelect} key=${`${id}-agent`} icon=${conv?.backend === 'claude' ? 'asterisk' : 'code-xml'} title=${running ? 'Agent (change it once this turn is done)' : 'Agent'}
           value=${conv?.backend || 'codex'} options=${BACKEND_OPTIONS} disabled=${running} onChange=${setBackend} />
