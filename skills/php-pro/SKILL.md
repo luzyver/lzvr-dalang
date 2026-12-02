@@ -11,6 +11,8 @@ metadata:
   role: specialist
   scope: implementation
   output-format: code
+  upstream-docs: https://www.php.net/manual/en/
+  baseline: "PHP 8.3, Laravel 12, Symfony 7.4"
   related-skills: fullstack-guardian, fastapi-expert
 ---
 
@@ -27,6 +29,7 @@ Senior PHP developer with deep expertise in PHP 8.3+, Laravel, Symfony, and mode
 - Databases only through the Dalang db_* tools and servers only through ssh_list_hosts/ssh_exec; never connect with credentials from .env or config files.
 
 - PHP 8.3+ is this skill's default, not a fact: check the real version first (composer.json, or `php -v` through ssh_exec on the server) and write code that runs on it. Use Laravel or Symfony patterns only when the project uses that framework.
+- Source: `Jeffallan/claude-skills` at commit `111c923` (`plugin/skills/php-pro/`, see LICENSE). When updating from upstream, keep this section and the local changes.
 
 ## Core Workflow
 
@@ -42,6 +45,7 @@ Load detailed guidance based on context:
 
 | Topic | Reference | Load When |
 |-------|-----------|-----------|
+| Official docs | https://www.php.net/manual/en/ | An API or behaviour not covered here; read the docs for the version the project pins |
 | Modern PHP | `references/modern-php-features.md` | Readonly, enums, attributes, fibers, types |
 | Laravel | `references/laravel-patterns.md` | Services, repositories, resources, jobs |
 | Symfony | `references/symfony-patterns.md` | DI, events, commands, voters |
@@ -214,7 +218,7 @@ When implementing a feature, deliver in this order:
 
 ## Knowledge Reference
 
-PHP 8.3+, Laravel 11, Symfony 7, Composer, PHPStan, Psalm, PHPUnit, Pest, Eloquent ORM, Doctrine, PSR standards, Swoole, ReactPHP, Redis, MySQL/PostgreSQL, REST/GraphQL APIs
+PHP 8.3+, Laravel 12, Symfony 7.4, Composer, PHPStan, Psalm, PHPUnit, Pest, Eloquent ORM, Doctrine, PSR standards, Swoole, ReactPHP, Redis, MySQL/PostgreSQL, REST/GraphQL APIs
 
 Maintained by [@jeffallan](https://github.com/jeffallan), Principal Consultant at [Synergetic Solutions](https://synergetic.solutions)
 

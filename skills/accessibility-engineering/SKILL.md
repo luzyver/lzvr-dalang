@@ -12,7 +12,7 @@ description: Audits existing interfaces for WCAG 2.2 AA conformance and remediat
 - The audit commands download `@axe-core/cli` and `pa11y` through `npx` and need a browser and a running page. Run them against the local app of the project; ask before pointing them at a production URL. When they cannot run, say so and do the manual checks: never report an audit as passed that did not run.
 - `scripts/audit-a11y.sh` is in this skill's folder (not `skills/accessibility-engineering/` of the project) and needs bash. Local fix to keep when updating from upstream: its inline `node` scripts get the temp directory as an argument, not written into the script text, so it also runs under Git Bash with a Windows `node`.
 - You cannot operate a screen reader: list those checks as untested for the person to do.
-- Source: `addyosmani/agent-skills` at commit `8c99fa3` (see LICENSE). When updating from upstream, keep this section.
+- Source: `addyosmani/agent-skills` at commit `e997ac5` (see LICENSE). When updating from upstream, keep this section.
 
 ## Overview
 
@@ -49,7 +49,7 @@ npx --yes @axe-core/cli@4.13.0 http://localhost:3000 --dir ./a11y-reports --save
 npx --yes pa11y@9.1.1 http://localhost:3000
 ```
 
-For a combined report, run `bash scripts/audit-a11y.sh url <url> --json`. It runs both pinned tools, records their status and versions, and fails rather than reporting a clean result when either tool does not produce a valid report.
+For a combined report, resolve [scripts/audit-a11y.sh](scripts/audit-a11y.sh) relative to this skill's directory, then run `bash "<absolute-skill-directory>/scripts/audit-a11y.sh" url <url> --json`. Replace `<absolute-skill-directory>` with the absolute path to the directory containing this loaded `SKILL.md`; a plugin or per-skill install may place it outside the project being audited. It runs both pinned tools, records their status and versions, and fails rather than reporting a clean result when either tool does not produce a valid report.
 
 Review the violations grouped by severity:
 - **Critical** — Blocks screen reader access entirely (missing alt text on info images, empty buttons)

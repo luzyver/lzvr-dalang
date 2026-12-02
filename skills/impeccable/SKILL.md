@@ -2,7 +2,7 @@
 name: impeccable
 description: "Use when the user wants to design, redesign, shape, critique, audit, polish, simplify, harden, animate, or otherwise improve a frontend interface: websites, landing pages, dashboards, product UI, components, forms, settings, onboarding, empty states, and native iOS or Android screens. Handles UX review, hierarchy, layout, typography, color, motion, UX copy, accessibility, responsive behavior, edge cases, and capturing or documenting design systems (DESIGN.md, tokens). Also for making bland UI bolder, loud UI quieter, or ambitious visual effects. Not for backend-only or non-UI tasks."
 metadata:
-  version: 4.10.0
+  version: 4.13.0
 ---
 
 This skill gives you the tools and permission to make design that earns the name out-of-distribution craft. Work as an award-winning design director would: production-grade code, a clear POV, a deep grasp of what the client and its users need, and exceptional craft.
@@ -22,7 +22,7 @@ Core principles:
 
 ## Running inside Dalang
 
-Source: `pbakaus/impeccable (.agents/skills/impeccable)` at commit `b49177d` (see LICENSE). When updating from upstream, keep this section and the local changes.
+Source: `pbakaus/impeccable (.agents/skills/impeccable)` at commit `f278481` (see LICENSE). When updating from upstream, keep this section and the local changes.
 
 Dalang offers this skill as a folder, not an install: the shipped agents in `agents/*.toml` (`impeccable_finish_reviewer`, `impeccable_motion_reviewer`, `impeccable_documenter`, `impeccable_asset_producer`, `impeccable_manual_edit_applier`) are **not registered** with Claude Code or Codex, so no harness loads them at spawn. Wherever a reference tells you to spawn one of them (also as `impeccable-finish-reviewer` and similar), this replaces that step:
 
