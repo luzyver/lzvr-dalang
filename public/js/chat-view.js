@@ -119,6 +119,21 @@ function ChatHead({ project, conv }) {
 
 export function ChatView({ id, focusEvent }) {
   const found = findConv(id);
+  const [files, setFiles] = useState([]);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const onDragOver = (e) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    setDraggingFiles(true);
+  };
+  const onDrop = (e) => {
+    setDraggingFiles(false);
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    const dropped = [...e.dataTransfer.files];
+    setFiles((current) => [...current, ...dropped]);
+  };
   const scroller = useRef(null);
   const stick = useRef(true); // follow new output while the user is at the bottom
   const pinned = useRef(0); // a search hit was just scrolled to: the replay after it must not scroll it away
@@ -247,7 +262,9 @@ export function ChatView({ id, focusEvent }) {
   const focus = route.value.focusEvent;
   const older = chat.older.value;
 
-  return html`<main class="main">
+  return html`<main class="main chat-drop-zone" onDragOver=${onDragOver} onDrop=${onDrop}
+    onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDraggingFiles(false); }}>
+    ${draggingFiles && html`<div class="file-drop-hint"><span>Drop files to attach</span></div>`}
     <${ChatHead} project=${found?.project} conv=${found?.conv} />
     <div class="thread" ref=${scroller} onScroll=${onScroll}>
       <div class="thread-inner">
@@ -270,6 +287,6 @@ export function ChatView({ id, focusEvent }) {
       ${conv?.context_usage && html`<span title="Context in the last model request, including its output. Separate from accumulated token usage.">Context ${tokens(conv.context_usage.tokens)}${conv.context_usage.window ? ` / ${tokens(conv.context_usage.window)}` : ''}</span>`}
       ${conv?.token_usage && html`<span title=${`Reported usage across all agent sessions in this chat\n${usageTitle(conv.token_usage)}`}>Chat total ${usageText(conv.token_usage)}</span>`}
     </div>`}
-    <${Composer} id=${id} project=${found?.project} />
+    <${Composer} files=${files} setFiles=${setFiles} id=${id} project=${found?.project} />
   </main>`;
 }
