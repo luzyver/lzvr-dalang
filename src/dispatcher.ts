@@ -144,8 +144,8 @@ export class Dispatcher {
    * by name; 'owner' = the server's own setup). Set by the app; unset, turns use whatever the server has.
    */
   gitEnvFor?: (name: string, projectId: string) => Record<string, string>;
-  /** The other MCP servers (Settings → MCP) a turn sent by `author` gets. Set by the app; unset, none. */
-  mcpServersFor?: (author: string) => McpLaunch;
+  /** The other MCP servers (Settings → MCP) a turn sent by `authorKey` gets. Set by the app; unset, none. */
+  mcpServersFor?: (authorKey: string) => McpLaunch | Promise<McpLaunch>;
   private rollouts = new Map<string, string>(); // Codex thread id -> its rollout file (the newest ROLLOUTS_KEPT)
   /** Per project, the memory extraction running last: they run one after another, each seeing what the one before kept. */
   private remembering = new Map<string, Promise<void>>();
@@ -545,7 +545,7 @@ export class Dispatcher {
         ? ['-c', `mcp_servers.dalang.url="${this.opts.mcpUrl}"`, '-c', 'mcp_servers.dalang.bearer_token_env_var="LZVR_MCP_TOKEN"',
           '-c', 'mcp_servers.dalang.default_tools_approval_mode="approve"']
         : [];
-      const servers = this.mcpServersFor?.(item.author);
+      const servers = await this.mcpServersFor?.(item.author_key);
       const compactTokens = this.opts.contextCompactTokens ?? DEFAULT_COMPACT_TOKENS;
       if (servers && !claude) extraArgs.push(...servers.codexArgs);
       if (!claude) {

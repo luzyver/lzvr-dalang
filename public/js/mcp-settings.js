@@ -3,7 +3,7 @@ import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
 import { guarded, isOwner, toast } from './store.js';
-import { connectClickUp } from './clickup-connect.js';
+import { connectClickUp, initialMcpTab } from './clickup-connect.js';
 
 /**
  * Your own ClickUp connection, workspace and time zone, for the ClickUp tools on /mcp (chat, tasks, time, Docs): every user connects their
@@ -177,29 +177,70 @@ function AddTab({ list, onSaved }) {
   </section>`;
 }
 
-/** The owner: ClickUp, every saved server and "+ Add", one tab each. Everyone else: their own ClickUp. */
-export function McpSection() {
-  return isOwner.value ? html`<${OwnerMcpSection} />` : html`<${ClickUpCard} />`;
+function ValidWorkspaceCard() {
+  const path = '/api/settings/valid-workspace';
+  const [status, setStatus] = useState(null);
+  useEffect(() => { api(path).then(setStatus).catch(e => toast(e.message, 'err')); }, []);
+  const connect = (write) => guarded(async () => {
+    const { url } = await api(path + '/oauth/start', { method: 'POST', body: { write } });
+    location.href = url;
+  });
+  const disconnect = guarded(async () => {
+    if (!await confirmDialog({ title: 'Disconnect Valid Workspace?', message: 'Dalang will forget your connection for future turns.', confirmText: 'Disconnect' })) return;
+    setStatus(await api(path, { method: 'DELETE' }));
+  });
+  const toggle = guarded(async () => {
+    const send = !status.send;
+    if (!await confirmDialog({
+      title: send ? 'Allow write access for everyone?' : 'Disable write access for everyone?',
+      message: send
+        ? 'Each user must authorize write access. Agents can then make changes without a separate approval for each action.'
+        : 'This disconnects everyone who granted write access. They can reconnect for reading. Running turns may retain access until their tokens expire.',
+      confirmText: send ? 'Allow writes' : 'Disable writes',
+    })) return;
+    setStatus(await api(path, { method: 'PUT', body: { send } }));
+  });
+  return html`<section class="form-card">
+    <strong>Valid Workspace</strong>
+    <span class="dim small">Connect your own account at workspace.val.id. Only turns you send use this connection.</span>
+    ${status && html`
+      <span>${status.reauthorize ? 'Sign in again to restore your personal connection.' : status.connected ? (status.write ? 'Connected · Read and write' : 'Connected · Read only') : 'Not connected'}</span>
+      <div class="row wrap">
+        <${AsyncButton} class="btn sm" onClick=${connect(false)}>${status.connected || status.reauthorize ? 'Reconnect read-only' : 'Connect read-only'}<//>
+        ${status.send && html`<${AsyncButton} class="btn sm" onClick=${connect(true)}>${status.write ? 'Reconnect with write access' : 'Connect with write access'}<//>`}
+        ${status.connected && html`<${AsyncButton} class="btn ghost sm" onClick=${disconnect}>Disconnect<//>`}
+      </div>
+      <span class="dim small">${status.send
+        ? 'With write access, agents can make changes as you without asking for approval each time.'
+        : 'The owner has disabled write access for everyone.'}</span>
+      ${isOwner.value && html`<div class="row wrap">
+        <${AsyncButton} class="btn ghost sm" onClick=${toggle}>${status.send ? 'Disable write access for everyone' : 'Allow write access for everyone'}<//>
+      </div>`}
+    `}
+  </section>`;
 }
 
-function OwnerMcpSection() {
-  const [list, setList] = useState(null);
-  const [tab, setTab] = useState('clickup');
+/** Personal connections for everyone. Only the owner manages additional servers. */
+export function McpSection() {
+  const owner = isOwner.value;
+  const [list, setList] = useState(owner ? null : []);
+  const [tab, setTab] = useState(initialMcpTab);
   const load = () => api('/api/settings/mcp-servers').then(setList).catch((e) => toast(e.message, 'err'));
-  useEffect(() => { load(); }, []);
+  useEffect(() => { if (owner) load(); }, [owner]);
   if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
   const server = list.find((s) => s.name === tab);
-  const current = tab === 'clickup' || tab === 'add' || server ? tab : 'clickup';
-  const tabs = [['clickup', 'ClickUp', true], ...list.map((s) => [s.name, s.name, s.enabled]), ['add', 'Add', true]];
+  const current = tab === 'clickup' || tab === 'valid.workspace' || tab === 'add' || server ? tab : 'clickup';
+  const tabs = [['clickup', 'ClickUp', true], ['valid.workspace', 'Valid Workspace', true]];
+  if (owner) tabs.push(...list.map((s) => [s.name, s.name, s.enabled]), ['add', 'Add', true]);
   return html`
-    <p class="dim">Tools your chats' agents can use. They are yours: only turns you sent get them, unless one is marked
-      <strong>All users</strong>. Prompts from other users (and from agents and approvals) get only those, and
-      ClickUp with their own connection.</p>
+    <p class="dim">ClickUp and Valid Workspace use your own connections.
+      ${owner && ' Additional servers are yours unless you share them with all users.'}</p>
     <div class="tabs wrap" role="tablist" aria-label="MCP servers">
       ${tabs.map(([k, label, on]) => html`<button key=${k} role="tab" aria-selected=${current === k} class=${cx('tab', current === k && 'active', !on && 'off')}
-        title=${on ? '' : 'Off'} onClick=${() => setTab(k)}>${k === 'add' && html`<${Icon} name="plus" />`}<span class=${cx(k !== 'clickup' && k !== 'add' && 'mono')}>${label}</span></button>`)}
+        title=${on ? '' : 'Off'} onClick=${() => setTab(k)}>${k === 'add' && html`<${Icon} name="plus" />`}<span class=${cx(k !== 'clickup' && k !== 'valid.workspace' && k !== 'add' && 'mono')}>${label}</span></button>`)}
     </div>
     ${current === 'clickup' ? html`<${ClickUpCard} />`
+      : current === 'valid.workspace' ? html`<${ValidWorkspaceCard} />`
       : current === 'add' ? html`<${AddTab} list=${list} onSaved=${async (name) => { await load(); setTab(name); }} />`
       : html`<${ServerTab} key=${server.name} s=${server} onChange=${load} onRemoved=${async () => { await load(); setTab('clickup'); }} />`}`;
 }

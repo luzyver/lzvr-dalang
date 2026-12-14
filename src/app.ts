@@ -1,3 +1,4 @@
+import { validWorkspaceRoutes } from './valid-workspace.js';
 import { ArchiveCleanup } from './archive-cleanup.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -224,7 +225,15 @@ export function buildApp(
   mcpServerRoutes(app, { store });
   databaseRoutes(app, { store, stateDir: cfg.stateDir, dispatcher, noteFailure });
   sshRoutes(app, { store, dispatcher });
-  dispatcher.mcpServersFor = (author) => mcpLaunch(mcpServersFor(store, author));
+  const workspace = validWorkspaceRoutes(app, store, cfg.origin);
+  dispatcher.mcpServersFor = async (authorKey) => {
+    const personal = await workspace.connection(authorKey);
+    const servers = mcpServersFor(store, authorKey);
+    // A shared server with the old integration name must not shadow a personal connection.
+    if (!personal) return mcpLaunch(servers);
+    const selected = servers.filter(s => s.name !== 'validworkspace');
+    return mcpLaunch(selected, personal.server);
+  };
   const ghCommand = cfg.ghCommand ?? ['gh'];
   const glabCommand = cfg.glabCommand ?? ['glab'];
   const gitUsers = deps.gitUsers ?? new GitUsers({
@@ -551,6 +560,7 @@ export function buildApp(
     if (!store.deleteUser(req.params.id)) return notFound(reply);
     gitUsers.remove(req.params.id);
     forgetClickUp(store, req.params.id);
+    workspace.forget(req.params.id);
     forgetClickUpApprovals(store, cfg.stateDir, req.params.id);
     return reply.code(204).send();
   });
@@ -870,7 +880,7 @@ export function buildApp(
       files.push(real);
     }
     for (const file of files) store.attachUpload(file, conv.project_id);
-    const queueId = store.enqueue(conv.id, req.body.prompt, files, req.user!.name);
+    const queueId = store.enqueue(conv.id, req.body.prompt, files, req.user!.name, req.user!.name, '', undefined, '', req.user!.id ?? 'owner');
     store.setDraft(conv.id, ''); // sent now, so the saved draft must not come back into the composer
     dispatcher.kick(conv.id);
     return reply.code(202).send({ queueId });

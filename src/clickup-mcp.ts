@@ -14,10 +14,10 @@ const b64url = (b: Buffer) => b.toString('base64url');
 /** A sign-in started and not finished yet: what the code is later exchanged with. */
 export interface Pkce { state: string; verifier: string; challenge: string }
 
-/** `state` starts with `cu_`, by which the panel knows a ClickUp sign-in came back to it. */
-export function pkce(): Pkce {
+/** The state prefix tells the panel which provider returned. */
+export function pkce(prefix = 'cu_'): Pkce {
   const verifier = b64url(randomBytes(48));
-  return { state: `cu_${b64url(randomBytes(18))}`, verifier, challenge: b64url(createHash('sha256').update(verifier).digest()) };
+  return { state: `${prefix}${b64url(randomBytes(18))}`, verifier, challenge: b64url(createHash('sha256').update(verifier).digest()) };
 }
 
 async function json(res: Response, what: string): Promise<any> {
