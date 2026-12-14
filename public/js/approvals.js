@@ -5,7 +5,7 @@ import { useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, Empty, Icon } from './ui.js';
-import { approvals, clickupApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
+import { approvals, clickupApprovals, workspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
 
 const size = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
@@ -101,28 +101,35 @@ function ClickUpWhere({ d }) {
   </div>`;
 }
 
-/** A change to ClickUp an agent wants to make as you (a task, a comment, time, a Doc): what it does, then Approve makes it. */
-function ClickUpChangeCard({ a, showChat }) {
+/** Show the exact Workspace request held by the server. */
+export function WorkspaceApprovalCard({ a, showChat }) {
+  const action = { title: a.tool, details: [{ label: 'Arguments', value: JSON.stringify(a.args, null, 2) }] };
+  return html`<${ChangeCard} a=${{ ...a, action }} showChat=${showChat} workspace />`;
+}
+
+function ChangeCard({ a, showChat, workspace = false }) {
+  const service = workspace ? 'Valid Workspace' : 'ClickUp';
+  const provider = workspace ? 'valid-workspace' : 'clickup';
   const decide = (verb) => guarded(async () => {
-    const r = await api(`/api/clickup/approvals/${a.id}/${verb}`, { method: 'POST' });
-    if (verb === 'approve') toast(r.status === 'sent' ? 'Done in ClickUp' : `It may not have been done: ${r.outcome}`, r.status === 'sent' ? 'ok' : 'err');
+    const r = await api(`/api/${provider}/approvals/${a.id}/${verb}`, { method: 'POST' });
+    if (verb === 'approve') toast(r.status === 'sent' ? `Done in ${service}` : `It may not have been done: ${r.outcome}`, r.status === 'sent' ? 'ok' : 'err');
     await refreshApprovals();
   });
   const pending = a.status === 'pending';
   return html`<div class="card approval">
     <div class="card-icon"><${Icon} name="circle-check" /></div>
     <div class="card-body">
-      <strong>${a.who || 'An agent'} wants to change ClickUp as you
+      <strong>${a.who || 'An agent'} wants to change ${service} as you
         ${showChat && a.conv && html` from <a onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</a>`}</strong>
       <div>${a.action.title}${a.action.url && html` <a class="small" href=${a.action.url} target="_blank" rel="noopener">open</a>`}</div>
       ${a.action.details.length > 0 && html`<div class="small">
-        ${a.action.details.map((d) => html`<div><span class="dim">${d.label}</span> <span style="white-space: pre-wrap">${d.value}</span></div>`)}
+        ${a.action.details.map((d) => html`<div><span class="dim">${d.label}</span> <span style="white-space: pre-wrap; overflow-wrap: anywhere">${d.value}</span></div>`)}
       </div>`}
       ${!pending ? html`<p class="sql-warning">${a.status === 'sending' ? 'Being done now. It cannot be done twice.' : a.outcome}</p>
-      ${a.status === 'unknown' && html`<span class="dim small">Dismiss closes this request without doing it again. Check ClickUp for whether it was done.</span>
+      ${a.status === 'unknown' && html`<span class="dim small">Dismiss closes this request without doing it again. Check ${service} for whether it was done.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('dismiss')}>Dismiss<//>
-      </div>`}` : html`<span class="dim small">Approve makes this change now as you; others see it at once. The outcome goes back to the chat.</span>
+      </div>`}` : html`<span class="dim small">Approve runs this action once using your account. Everyone with access to the chat can see the result.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>Approve<//>
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('reject')}>Reject<//>
@@ -136,7 +143,7 @@ function ClickUpChangeCard({ a, showChat }) {
  * Approve sends it. A change (a.action) has a card of its own.
  */
 export function ClickUpApprovalCard(props) {
-  return props.a.action ? html`<${ClickUpChangeCard} ...${props} />` : html`<${ClickUpMessageCard} ...${props} />`;
+  return props.a.action ? html`<${ChangeCard} ...${props} />` : html`<${ClickUpMessageCard} ...${props} />`;
 }
 
 function ClickUpMessageCard({ a, showChat }) {
@@ -180,21 +187,24 @@ export function ApprovalsView() {
   const writes = dbApprovals.value;
   const commands = sshApprovals.value;
   const clickups = clickupApprovals.value;
+  const workspace = workspaceApprovals.value;
   return html`<main class="main">
     <header class="chat-head">
       <button class="icon-btn sidebar-toggle" aria-label="Show sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
       <div class="crumbs"><span class="crumb-title">Approvals</span></div>
     </header>
     <div class="thread"><div class="page">
-      ${(list.length > 0 || (!writes.length && !commands.length && !clickups.length)) && html`<p class="dim">Chats can message each other through the MCP gateway. Messages that need a human wait here.</p>`}
+      ${(list.length > 0 || (!writes.length && !commands.length && !clickups.length && !workspace.length)) && html`<p class="dim">Chats can message each other through the MCP gateway. Messages that need a human wait here.</p>`}
       ${list.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} showTarget />`)}
       ${writes.length > 0 && html`<p class="dim">Database writes agents asked for on connections set to "write with approval" in the SQL editor.</p>`}
       ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} showChat />`)}
       ${commands.length > 0 && html`<p class="dim">Commands agents asked to run on SSH hosts set to "every command after approval" (SSH Hosts).</p>`}
       ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} showChat />`)}
+      ${workspace.length > 0 && html`<p class="dim">Valid Workspace changes awaiting your decision.</p>`}
+      ${workspace.map((a) => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} showChat />`)}
       ${clickups.length > 0 && html`<p class="dim">ClickUp messages agents asked to send and changes they asked to make as you (Settings → MCP → ClickUp, "Allow sending").</p>`}
       ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} showChat />`)}
-      ${!list.length && !writes.length && !commands.length && !clickups.length && html`<${Empty} icon="inbox" title="Nothing waiting">New requests show up here and in the chat they are meant for.<//>`}
+      ${!list.length && !writes.length && !commands.length && !clickups.length && !workspace.length && html`<${Empty} icon="inbox" title="Nothing waiting">New requests show up here and in the chat they are meant for.<//>`}
     </div></div>
   </main>`;
 }

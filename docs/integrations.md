@@ -197,9 +197,17 @@ tokens and asks you to sign in again. It keeps that shared server out of your tu
 
 Write access is off by default. The owner can select **Allow write access for everyone**. Each user must then
 choose **Connect with write access** and consent in Valid Workspace. Existing read-only connections stay read-only.
-The CLI calls this server directly, so writes do not wait for a separate Dalang approval. Disabling writes removes
-all write connections and pending write sign-ins. Those users can reconnect for reading. Already running turns
-may retain their token until expiry.
+For write-enabled accounts, Dalang gives the CLI a local, per-turn MCP ticket. The OAuth token stays on
+the server. Dalang checks the tool metadata from Valid Workspace. Explicitly read-only tools run immediately.
+Changes and tools with missing or conflicting read-only hints wait for personal approval in the chat and
+**Approvals**. Check the tool name and complete arguments before selecting **Approve** or **Reject**.
+Only the requesting user can decide while they have access to the chat. Removing access or deleting the chat
+cancels pending requests. Reconnecting or disabling writes invalidates outstanding requests.
+The original chat receives the result, including text, IDs, links and provider errors, capped at about
+12,000 characters. Binary attachments are omitted. People who can open that chat can see the result.
+After a restart, Dalang delivers any saved result still waiting to reach the chat. It never repeats the Workspace
+action automatically. If the action was interrupted before Dalang saved the result, its status is **Unknown**.
+Check Valid Workspace before dismissing it.
 
 ## Other MCP servers
 

@@ -145,7 +145,7 @@ export class Dispatcher {
    */
   gitEnvFor?: (name: string, projectId: string) => Record<string, string>;
   /** The other MCP servers (Settings → MCP) a turn sent by `authorKey` gets. Set by the app; unset, none. */
-  mcpServersFor?: (authorKey: string) => McpLaunch | Promise<McpLaunch>;
+  mcpServersFor?: (authorKey: string, convId: string, lifetime: AbortSignal) => McpLaunch | Promise<McpLaunch>;
   private rollouts = new Map<string, string>(); // Codex thread id -> its rollout file (the newest ROLLOUTS_KEPT)
   /** Per project, the memory extraction running last: they run one after another, each seeing what the one before kept. */
   private remembering = new Map<string, Promise<void>>();
@@ -507,6 +507,7 @@ export class Dispatcher {
     let lastMessage = '';
     let checkpoints = false;
     let mcpToken: string | null = null;
+    const mcpLifetime = new AbortController();
     try {
       this.store.setStatus(convId, 'running');
       if (!reviewer) conv = await this.holdBelowParents(conv);
@@ -545,7 +546,7 @@ export class Dispatcher {
         ? ['-c', `mcp_servers.dalang.url="${this.opts.mcpUrl}"`, '-c', 'mcp_servers.dalang.bearer_token_env_var="LZVR_MCP_TOKEN"',
           '-c', 'mcp_servers.dalang.default_tools_approval_mode="approve"']
         : [];
-      const servers = await this.mcpServersFor?.(item.author_key);
+      const servers = await this.mcpServersFor?.(item.author_key, convId, AbortSignal.any([ac.signal, mcpLifetime.signal]));
       const compactTokens = this.opts.contextCompactTokens ?? DEFAULT_COMPACT_TOKENS;
       if (servers && !claude) extraArgs.push(...servers.codexArgs);
       if (!claude) {
@@ -708,6 +709,7 @@ export class Dispatcher {
       if (e instanceof CeilingError) lastMessage = e.message;
       this.emit(convId, turnId, { type: 'process.exit', code: -1, stderr: String(e) });
     } finally {
+      mcpLifetime.abort();
       if (mcpToken) this.revokeMcpToken(mcpToken);
     }
     // From here the turn has ended: a shutdown now lets it finish up instead of queuing it to run again.

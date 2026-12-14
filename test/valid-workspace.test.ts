@@ -25,7 +25,9 @@ function boot(scope = 'read') {
     expect(r.statusCode).toBe(200);
     return new URL(r.json().url).searchParams;
   };
-  return { t, post, start, grants, launch: (author = 'owner') => t.dispatcher.mcpServersFor!(t.store.userKeyOf(author)) };
+  const conv = t.store.createConversation(t.store.createProject('shared', t.root).id);
+  const lifetime = new AbortController();
+  return { t, post, start, grants, lifetime, conv, launch: (author = 'owner') => t.dispatcher.mcpServersFor!(t.store.userKeyOf(author), conv.id, lifetime.signal) };
 }
 
 it('connects the owner with read access, refreshes once across turns and disconnects', async () => {
@@ -117,7 +119,7 @@ it('requires owner permission and personal consent for writes and invalidates pe
   const finish = (state: string | null) => t.app.inject({ method: 'POST', url: path + '/oauth/finish', headers,
     payload: { state, code: 'x', iss: 'https://workspace.val.id' } });
   expect((await finish(q.get('state'))).json()).toEqual({ connected: true, send: true, write: true });
-  expect((await launch('budi')).env.LZVR_MCPS_DALANG_VALIDWORKSPACE_TOKEN).toBe('secret-2');
+  expect(JSON.stringify(await launch('budi'))).not.toContain('secret-2');
   const pending = new URL((await begin()).json().url).searchParams;
   await set(false);
   expect((await launch('budi')).env).toEqual({});
@@ -217,4 +219,247 @@ it('does not substitute a shared credential when personal token refresh is unava
     url: 'https://shared.example/mcp', token: 'shared', command: '', args: [], env: {} }]));
   vi.stubGlobal('fetch', async () => Response.json({}, { status: 503 }));
   expect((await launch('budi')).env).toEqual({});
+});
+
+async function writeSession(interrupt = false, host = '127.0.0.1') {
+  const { t, launch, conv, lifetime } = boot('read write');
+  const local = await t.app.listen({ host, port: 0 });
+  const person = await mkUser(t, 'sari');
+  const headers = bearer(person.token);
+  const policy = (send: boolean) => t.app.inject({ method: 'PUT', url: path, headers: AUTH, payload: { send } });
+  await policy(true);
+  const signIn = async () => {
+    const r = await t.app.inject({ method: 'POST', url: path + '/oauth/start', headers, payload: { write: true } });
+    const state = new URL(r.json().url).searchParams.get('state');
+    return t.app.inject({ method: 'POST', url: path + '/oauth/finish', headers, payload: { state, code: 'code', iss: 'https://workspace.val.id' } });
+  };
+  await signIn();
+  const config = await launch('sari');
+  expect(JSON.stringify(config)).not.toContain('secret-2');
+  const url = '/mcp/valid-workspace';
+  expect(config.claudeServers.dalang_validworkspace).toMatchObject({ url: local + url });
+  const ticket = bearer(config.env.LZVR_MCPS_DALANG_VALIDWORKSPACE_TOKEN!);
+  const calls: unknown[] = [];
+  const provider = { before: (_method: string) => {}, result: { content: [{ type: 'text', text: 'done' }] } as object };
+  const oauth = globalThis.fetch;
+  vi.stubGlobal('fetch', async (input: URL | string, init: RequestInit) => {
+    if (String(input) !== 'https://workspace.val.id/mcp') return oauth(input, init);
+    if (init.method !== 'POST') return new Response(null, { status: 405 });
+    const { id, method, params } = JSON.parse(String(init.body));
+    if (id === undefined) return new Response(null, { status: 202 });
+    const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
+    provider.before(method);
+    if (method === 'initialize') return ok({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } });
+    if (method === 'tools/list') return ok({ tools: ['read', 'change', 'unmarked'].map(name => ({ name, inputSchema: { type: 'object' },
+      ...(name === 'unmarked' ? {} : { annotations: { readOnlyHint: name === 'read' } }) })) });
+    if (method === 'tools/call') {
+      calls.push({ ...params, auth: new Headers(init.headers).get('authorization') });
+      if (interrupt) throw Error('disconnected after submission');
+      return ok(provider.result);
+    }
+    throw Error(method);
+  });
+  const rpc = (method: string, params: object) => t.app.inject({ method: 'POST', url,
+    headers: { ...ticket, accept: 'application/json, text/event-stream' }, payload: { jsonrpc: '2.0', id: 1, method, params } });
+  const call = (name: string) => rpc('tools/call', { name, arguments: { message: 'original' } });
+  const base = '/api/valid-workspace/approvals';
+  const list = async (h = headers) => (await t.app.inject({ url: base, headers: h })).json();
+  const decide = (id: string, verb = 'approve', h = headers) => t.app.inject({ method: 'POST', url: base + '/' + id + '/' + verb,
+    headers: h, payload: { message: 'tampered' } });
+  vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+  return { t, list, decide, policy, calls, call, rpc, conv, lifetime, signIn, ticket, provider, launch };
+}
+
+it('proxies reads, queues writes and unmarked tools, and only sends the exact approved request once', async () => {
+  const { list, decide, calls, call, rpc, conv, lifetime, ticket, t } = await writeSession();
+  expect((await rpc('tools/list', {})).json().result.tools).toHaveLength(3);
+  expect((await call('read')).json().result.content[0].text).toBe('done');
+  expect((await call('change')).json().result.content[0].text).toContain('pending_approval');
+  await call('unmarked');
+  expect(calls).toHaveLength(1);
+  expect(await list(AUTH)).toEqual([]);
+  const pending = await list();
+  expect(pending).toHaveLength(2);
+  const a = pending.find((v: any) => v.tool === 'change');
+  expect(a).toMatchObject({ args: { message: 'original' }, conv: conv.id, status: 'pending' });
+  expect((await decide(a.id, 'approve', AUTH)).statusCode).toBe(404);
+  expect((await decide(a.id, 'approve', ticket)).statusCode).toBe(401);
+  expect((await decide(pending.find((v: any) => v.tool === 'unmarked').id, 'reject')).json().status).toBe('rejected');
+  expect(calls).toHaveLength(1);
+  const decisions = await Promise.all([decide(a.id), decide(a.id)]);
+  expect(decisions.map(r => r.statusCode).sort()).toEqual([200, 409]);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ name: 'change', arguments: { message: 'original' }, auth: 'Bearer secret-2' });
+  expect(await list()).toEqual([]);
+  expect(t.store.listQueue(conv.id)).toHaveLength(2);
+  lifetime.abort();
+  expect((await call('read')).statusCode).toBe(401);
+});
+
+it.each(['disable', 'reconnect'])('blocks stale approvals and turn credentials after %s', async mode => {
+  const { list, decide, calls, call, policy, signIn } = await writeSession();
+  await call('change');
+  const [pending] = await list();
+  if (mode === 'disable') await policy(false);
+  else await signIn();
+  expect((await decide(pending.id)).statusCode).toBe(409);
+  expect((await call('change')).statusCode).toBe(401);
+  expect(calls).toHaveLength(0);
+});
+
+it('never replays an interrupted write and lets the requester dismiss the unknown result', async () => {
+  const { list, decide, calls, call } = await writeSession(true);
+  await call('change');
+  const [a] = await list();
+  expect((await decide(a.id)).json().status).toBe('unknown');
+  expect((await decide(a.id)).statusCode).toBe(409);
+  expect((await decide(a.id, 'dismiss')).json().status).toBe('dismissed');
+  expect(calls).toHaveLength(1);
+  expect(await list()).toEqual([]);
+});
+
+it('does not let a turn approve itself via unauthenticated development mode', async () => {
+  const { t, list, call, calls } = await writeSession();
+  await call('change');
+  const [a] = await list();
+  t.cfg.authBypass = true;
+  const url = '/api/valid-workspace/approvals';
+  expect((await t.app.inject({ url })).statusCode).toBe(403);
+  expect((await t.app.inject({ method: 'POST', url: url + '/' + a.id + '/approve' })).statusCode).toBe(403);
+  expect(calls).toHaveLength(0);
+});
+
+it.each(['revoke', 'delete'])('withdraws pending requests and tickets when the chat becomes unavailable (%s)', async mode => {
+  const { t, conv, call, list, decide, calls } = await writeSession();
+  await call('change');
+  const [a] = await list();
+  if (mode === 'delete') t.store.deleteConversation(conv.id);
+  else t.store.setProjectAccess(conv.project_id, 'owner', []);
+  expect(await list()).toEqual([]);
+  expect((await decide(a.id)).statusCode).toBe(404);
+  expect((await decide(a.id, 'reject')).statusCode).toBe(404);
+  expect((await call('read')).statusCode).toBe(401);
+  expect(calls).toEqual([]);
+  expect(t.store.listQueue(conv.id)).toHaveLength(0);
+  expect(t.store.getKv('valid_workspace_approvals')).not.toContain(a.id);
+});
+
+it.each(['initialize', 'tools/call'])('rechecks access during an approved request at %s', async stage => {
+  const { t, conv, call, list, decide, calls, provider } = await writeSession();
+  await call('change');
+  const [a] = await list();
+  provider.before = method => { if (method === stage) t.store.setProjectAccess(conv.project_id, 'owner', []); };
+  const result = await decide(a.id);
+  expect(result.statusCode).toBe(404);
+  expect(result.body).not.toContain('original');
+  expect(calls).toHaveLength(stage === 'initialize' ? 0 : 1);
+  expect(t.store.listQueue(conv.id)).toHaveLength(0);
+  expect(t.dispatcher.kick).not.toHaveBeenCalled();
+});
+
+it('sends bounded provider text, structured IDs and error details back to the originating chat', async () => {
+  const { t, conv, call, list, decide, provider } = await writeSession();
+  for (const error of [false, true]) {
+    provider.result = { isError: error, structuredContent: { id: 'task-42', url: 'https://workspace.val.id/task/42' },
+      content: [{ type: 'text', text: (error ? 'Missing field' : 'Actual answer') + 'x'.repeat(50000) }] };
+    await call('unmarked');
+    const [a] = await list();
+    await decide(a.id);
+    const prompt = t.store.listQueue(conv.id).at(-1)!.prompt;
+    expect(prompt).toContain(error ? 'Missing field' : 'Actual answer');
+    expect(prompt).toContain('task-42');
+    expect(prompt).toContain('https://workspace.val.id/task/42');
+    expect(prompt).toContain('truncated');
+    expect(prompt.length).toBeLessThan(13000);
+  }
+});
+
+it('suppresses canonical equivalents of the Workspace endpoint without dropping other servers', async () => {
+  const { t, launch } = await writeSession();
+  const urls = ['https://WORKSPACE.val.id:443/a/../mcp', 'https://workspace.val.id/%2e/mcp?x=1',
+    'https://workspace.val.id./mcp/', 'https://workspace.val.id/%6dcp', 'https://workspace.val.id:0443/mcp',
+    'https://workspace.val.id/other'];
+  t.store.setKv('mcp_servers', JSON.stringify(urls.map((url, i) => ({ name: 'custom' + i, enabled: true, allUsers: true, url, token: 'custom-' + i }))));
+  const config = await launch('sari');
+  expect(Object.keys(config.claudeServers)).toEqual(['custom5', 'dalang_validworkspace']);
+  expect(Object.values(config.env).filter(v => v.startsWith('custom-'))).toEqual(['custom-5']);
+  expect(config.codexArgs.some(a => a.includes('custom0'))).toBe(false);
+});
+
+it('uses the real listener and honors an explicit reverse proxy MCP address', async () => {
+  const { t, launch } = await writeSession(false, '127.0.0.2');
+  t.cfg.mcpUrl = 'https://gateway.example/panel/mcp/';
+  const config = await launch('sari');
+  expect(config.claudeServers.dalang_validworkspace).toMatchObject({ url: 'https://gateway.example/panel/mcp/valid-workspace' });
+});
+
+it('cannot revive an in-flight approval by immediately restoring project access', async () => {
+  const { t, conv, call, list, decide, calls, provider } = await writeSession();
+  await call('change');
+  const [a] = await list();
+  provider.before = method => {
+    if (method === 'initialize') {
+      t.store.setProjectAccess(conv.project_id, 'owner', []);
+      t.store.setProjectAccess(conv.project_id, 'all', []);
+    }
+  };
+  expect((await decide(a.id)).statusCode).toBe(404);
+  expect(calls).toEqual([]);
+});
+
+it.each(['sent', 'failed'])('recovers a %s result after interrupted queue insertion without repeating the action', async status => {
+  const { t, conv, call, list, decide, calls, provider } = await writeSession();
+  provider.result = { isError: status === 'failed', content: [{ type: 'text', text: 'receipt-123' }] };
+  await call('change');
+  const [a] = await list();
+  const enqueue = t.store.enqueue.bind(t.store);
+  vi.spyOn(t.store, 'enqueue').mockImplementationOnce((...args) => {
+    enqueue(...args);
+    throw Error('interrupted before commit');
+  });
+  expect((await decide(a.id)).statusCode).toBe(500);
+  expect(t.store.listQueue(conv.id)).toEqual([]);
+  expect(await list()).toMatchObject([{ status: 'sending' }]);
+  expect(t.dispatcher.kick).not.toHaveBeenCalled();
+  expect((await decide(a.id)).statusCode).toBe(409);
+  await t.app.close();
+  const { buildApp } = await import('../src/app.js');
+  for (let i = 0; i < 2; i++) {
+    const app = buildApp(t);
+    try {
+      expect(t.store.resetRunning()).toContain(conv.id);
+      const queue = t.store.listQueue(conv.id);
+      expect(queue).toHaveLength(1);
+      expect(queue[0]!.prompt).toContain(status);
+      expect(queue[0]!.prompt).toContain('receipt-123');
+      expect(calls).toHaveLength(1);
+    } finally { await app.close(); }
+  }
+});
+
+it('terminates a stateful provider session and aborts its open SSE stream on close', async () => {
+  const { call } = await writeSession();
+  const upstream = globalThis.fetch;
+  const events: string[] = [];
+  vi.stubGlobal('fetch', async (input: URL | string, init: RequestInit) => {
+    const session = new Headers(init.headers).get('mcp-session-id');
+    if (init.method === 'GET') {
+      events.push('open ' + session);
+      return new Response(new ReadableStream({ start(controller) {
+        init.signal!.addEventListener('abort', () => {
+          events.push('abort');
+          controller.close();
+        }, { once: true });
+      } }), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (init.method === 'DELETE') {
+      events.push('delete ' + session);
+      return new Response(null, { status: 204 });
+    }
+    const response = await upstream(input, init);
+    if (JSON.parse(String(init.body)).method === 'initialize') response.headers.set('Mcp-Session-Id', 'session-1');
+    return response;
+  });
+  expect((await call('read')).json().result.content[0].text).toBe('done');
+  expect(events).toEqual(['open session-1', 'delete session-1', 'abort']);
 });

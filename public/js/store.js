@@ -22,6 +22,8 @@ export const dbApprovals = signal([]);
 export const sshApprovals = signal([]);
 /** ClickUp messages agents ask to send as you (your own ClickUp user), waiting for you; nobody else sees them. */
 export const clickupApprovals = signal([]);
+export const workspaceApprovals = signal([]);
+export const personalApprovals = computed(() => [...clickupApprovals.value, ...workspaceApprovals.value]);
 
 const wide = () => innerWidth > 1280;
 const pref = (k, v) => { try { const s = localStorage.getItem(k); return s == null ? v : JSON.parse(s); } catch { return v; } };
@@ -212,18 +214,24 @@ function clearSharedApprovals() {
   batch(() => { approvals.value = []; dbApprovals.value = []; sshApprovals.value = []; });
 }
 export function clearApprovals() {
-  batch(() => { clearSharedApprovals(); clickupApprovals.value = []; });
+  batch(() => { clearSharedApprovals(); clickupApprovals.value = []; workspaceApprovals.value = []; });
 }
 
 export async function refreshApprovals() {
   const user = me.value;
   if (!user) return;
   const stale = () => me.value !== user; // signed out or in as another meanwhile: the answer is not this session's
-  // ClickUp messages wait for whoever asked; the rest are anyone's to decide who may open what they are about.
+  // Personal changes wait for whoever asked; the rest are anyone's to decide who may open what they are about.
   try {
     const clickup = await api('/api/clickup/approvals');
     if (stale()) return;
     clickupApprovals.value = clickup;
+  } catch { /* retried on the next tick */ }
+  if (stale()) return;
+  try {
+    const workspace = await api('/api/valid-workspace/approvals');
+    if (stale()) return;
+    workspaceApprovals.value = workspace;
   } catch { /* retried on the next tick */ }
   if (stale()) return;
   try {

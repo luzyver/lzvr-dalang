@@ -40,6 +40,8 @@ export interface Config {
   contextCompactTokens?: number;
   /** When set, every Codex turn is given this MCP endpoint plus a token bound to its conversation. */
   mcpUrl?: string;
+  /** Explicit CLI endpoint even when Dalang MCP injection is off. Null selects the actual listener. */
+  mcpUrlOverride?: string | null;
   /** Mailer service base URL (`POST <url>/mail/send`) that delivers the sign-in codes. */
   mailerUrl?: string;
   /** Sender of the sign-in mail; the mailer's own default when unset. */
@@ -48,6 +50,11 @@ export interface Config {
   ownerEmails: string[];
   /** Local development only: every request is the owner, no sign-in. Refused unless HOST is a loopback address. */
   authBypass: boolean;
+}
+
+export function listenerMcpUrl(address: string, port: number): string {
+  const host = address === '0.0.0.0' ? '127.0.0.1' : address === '::' ? '::1' : address;
+  return `http://${isIP(host) === 6 ? '[' + host + ']' : host}:${port}/mcp`;
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
@@ -100,7 +107,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     forge: env.GIT_FORGE === 'github' || env.GIT_FORGE === 'gitlab' ? env.GIT_FORGE : undefined,
     limitBlockMs: blockMinutes * 60_000,
     drainMs: drainMinutes * 60_000,
-    mcpUrl: env.MCP_INJECT === '1' ? env.MCP_URL || `http://127.0.0.1:${port}/mcp` : undefined,
+    mcpUrl: env.MCP_INJECT === '1' ? env.MCP_URL || listenerMcpUrl(host, port) : undefined,
+    mcpUrlOverride: env.MCP_URL || null,
     limitRegex: env.LIMIT_REGEX ? new RegExp(env.LIMIT_REGEX, 'i') : undefined,
     origin: env.LZVR_ORIGIN || undefined,
     vapidSubject: env.LZVR_VAPID_SUBJECT || undefined,

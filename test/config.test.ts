@@ -65,6 +65,15 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, MCP_INJECT: '1', MCP_URL: 'http://127.0.0.1:9/mcp' }).mcpUrl).toBe('http://127.0.0.1:9/mcp');
   });
 
+  it('uses reachable MCP addresses for wildcard and explicit interfaces', () => {
+    const base = { LZVR_TOKEN: 'x'.repeat(32), WORKSPACE_ROOT: '/w', MCP_INJECT: '1' };
+    for (const [host, expected] of [['0.0.0.0', '127.0.0.1'], ['::', '[::1]'], ['::1', '[::1]'],
+      ['192.0.2.1', '192.0.2.1'], ['2001:db8::2', '[2001:db8::2]']]) {
+      expect(loadConfig({ ...base, HOST: host }).mcpUrl).toBe(`http://${expected}:9876/mcp`);
+    }
+    expect(loadConfig({ ...base, MCP_INJECT: '0', MCP_URL: 'https://panel.example/mcp' }).mcpUrlOverride).toBe('https://panel.example/mcp');
+  });
+
   it('lets cross-conversation MCP sends run automatically only when asked', () => {
     const base = { LZVR_TOKEN: 'x'.repeat(32), WORKSPACE_ROOT: '/w' };
     expect(loadConfig({ ...base, MCP_CROSS_SEND: 'auto' }).mcpCrossSend).toBe('auto');

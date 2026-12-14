@@ -15,7 +15,7 @@ import { join } from 'node:path';
 const PREFIX = 'enc1:';
 
 /** The KV entries that hold secrets. */
-export const SEALED_KEYS = ['ssh_hosts', 'db_connections', 'clickup', 'valid_workspace', 'mcp_servers', 'vapid'];
+export const SEALED_KEYS = ['ssh_hosts', 'db_connections', 'clickup', 'valid_workspace', 'valid_workspace_approvals', 'mcp_servers', 'vapid'];
 
 export class Sealer {
   private key: Buffer;

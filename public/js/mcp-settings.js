@@ -194,8 +194,8 @@ function ValidWorkspaceCard() {
     if (!await confirmDialog({
       title: send ? 'Allow write access for everyone?' : 'Disable write access for everyone?',
       message: send
-        ? 'Each user must authorize write access. Agents can then make changes without a separate approval for each action.'
-        : 'This disconnects everyone who granted write access. They can reconnect for reading. Running turns may retain access until their tokens expire.',
+        ? 'Each user must authorize write access. Each change will wait for approval from the user who requested it.'
+        : 'This disconnects everyone who granted write access. They can reconnect for reading. Pending changes cannot be approved after you disable writes.',
       confirmText: send ? 'Allow writes' : 'Disable writes',
     })) return;
     setStatus(await api(path, { method: 'PUT', body: { send } }));
@@ -211,7 +211,7 @@ function ValidWorkspaceCard() {
         ${status.connected && html`<${AsyncButton} class="btn ghost sm" onClick=${disconnect}>Disconnect<//>`}
       </div>
       <span class="dim small">${status.send
-        ? 'With write access, agents can make changes as you without asking for approval each time.'
+        ? 'Each change waits for your approval in the chat or in Approvals.'
         : 'The owner has disabled write access for everyone.'}</span>
       ${isOwner.value && html`<div class="row wrap">
         <${AsyncButton} class="btn ghost sm" onClick=${toggle}>${status.send ? 'Disable write access for everyone' : 'Allow write access for everyone'}<//>

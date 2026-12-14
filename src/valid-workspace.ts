@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pkce } from './clickup-mcp.js';
 import { VALID_WORKSPACE_SERVER, type McpServerConf } from './mcp-servers.js';
@@ -5,10 +6,19 @@ import type { Store } from './store.js';
 
 const issuer = 'https://workspace.val.id';
 const resource = issuer + '/mcp';
+/** Match the provider after the same host, default-port and dot-segment normalization used by HTTP clients. */
+export function isWorkspaceEndpoint(raw: string): boolean {
+  const url = URL.parse(raw);
+  if (!url || url.protocol !== 'https:' || url.port || url.hostname.replace(/\.$/, '') !== 'workspace.val.id') return false;
+  try {
+    const pathname = decodeURIComponent(url.pathname).replace(/\/+/g, '/').replace(/\/$/, '');
+    return pathname === '/mcp';
+  } catch { return false; }
+}
 const path = '/api/settings/valid-workspace';
 const key = 'valid_workspace';
 interface Grant { access: string; refresh: string; expires: number }
-interface Account { clientId: string; write: boolean; grant: Grant }
+interface Account { session?: string; clientId: string; write: boolean; grant: Grant }
 // null keeps the personal selection without credentials until the user signs in again.
 interface Saved { send: boolean; clients: Record<string, string>; users: Record<string, Account | null> }
 const userKey = (req: FastifyRequest) => req.user!.id ?? 'owner';
@@ -49,6 +59,14 @@ export function validWorkspaceRoutes(app: FastifyInstance, store: Store, origin?
     return { send: false, clients: {}, users };
   };
   const save = (value: Saved) => store.setKv(key, JSON.stringify(value));
+  // Connections created before approval support have no stable session ID yet.
+  const initial = load();
+  let changed = false;
+  for (const account of Object.values(initial.users)) if (account?.write && !account.session) {
+    account.session = randomUUID();
+    changed = true;
+  }
+  if (changed) save(initial);
   const pending = new Map<string, {
     state: string; verifier: string; expires: number; clientId: string; redirect: string; write: boolean;
   }>();
@@ -80,7 +98,7 @@ export function validWorkspaceRoutes(app: FastifyInstance, store: Store, origin?
     const saved = load();
     saved.send = req.body.send;
     if (!saved.send) {
-      // The CLI talks directly to the provider. Never give it a write token in read-only mode.
+      // Removing a write grant also invalidates outstanding tickets and approval requests.
       for (const [id, a] of Object.entries(saved.users)) if (a?.write) saved.users[id] = null;
       for (const [id, p] of pending) if (p.write) pending.delete(id);
     }
@@ -132,7 +150,7 @@ export function validWorkspaceRoutes(app: FastifyInstance, store: Store, origin?
       const grant = await exchange(p.clientId, p.write, { grant_type: 'authorization_code', code, code_verifier: p.verifier, redirect_uri: p.redirect });
       const saved = load();
       if (pending.get(id) !== p || (p.write && !saved.send)) throw new Error();
-      saved.users[id] = { clientId: p.clientId, write: p.write, grant };
+      saved.users[id] = { session: randomUUID(), clientId: p.clientId, write: p.write, grant };
       save(saved);
       return status(id);
     } catch { return reply.code(502).send({ error: 'Could not obtain access to Valid Workspace.' }); }
@@ -156,7 +174,7 @@ export function validWorkspaceRoutes(app: FastifyInstance, store: Store, origin?
     save(latest);
   }
   // An unavailable personal connection still takes precedence over a shared server for this turn.
-  async function connection(id: string): Promise<{ server?: McpServerConf } | undefined> {
+  async function connection(id: string): Promise<{ server?: McpServerConf; session?: string } | undefined> {
     if (!id) return;
     const saved = load();
     const account = saved.users[id];
@@ -169,7 +187,13 @@ export function validWorkspaceRoutes(app: FastifyInstance, store: Store, origin?
     const { users, send } = load();
     const current = users[id];
     if (!current || current.grant.expires <= Date.now() || (current.write && !send)) return {};
-    return { server: { name: VALID_WORKSPACE_SERVER, enabled: true, allUsers: false, url: resource, token: current.grant.access, command: '', args: [], env: {} } };
+    if (current.write && !current.session) return {};
+    return { session: current.write ? current.session : undefined, server: { name: VALID_WORKSPACE_SERVER, enabled: true, allUsers: false, url: resource, token: current.grant.access, command: '', args: [], env: {} } };
   }
-  return { connection, forget };
+  function active(id: string, session: string) {
+    const saved = load();
+    const account = saved.users[id];
+    return Boolean(session && saved.send && account?.write && account.session === session);
+  }
+  return { connection, active, forget };
 }

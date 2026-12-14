@@ -401,7 +401,7 @@ Known limits:
 | `LIMIT_REGEX` | built in | Case-insensitive regex that recognises a usage-limit error (see below). |
 | `MCP_CROSS_SEND` | `approve` | `auto` lets one chat message another through MCP without approval. |
 | `MCP_INJECT` | off | `1` gives every Codex turn this gateway's `/mcp` (see [MCP](integrations.md#mcp)). Off by default; turn it on only after checking it works with your Codex version. |
-| `MCP_URL` | `http://127.0.0.1:<PORT>/mcp` | Where Codex should reach `/mcp` when `MCP_INJECT=1`. |
+| `MCP_URL` | Listener address and port with `/mcp`, using loopback for wildcard binds | Address reachable by the CLI. The Valid Workspace approval proxy appends `/valid-workspace` to this path even when `MCP_INJECT` is off. |
 | `AUTO_MEMORY` | on | `0` stops keeping facts from each finished turn in the project memory (see [Project memory](design.md#project-memory)); what agents and people save is still kept and shown. |
 | `CONTEXT_COMPACT_TOKENS` | `100000` | Native compaction window for chat turns, from `100000` to `1000000` tokens. `0` leaves the CLI's own settings unchanged; it does not disable native compaction. See [Active chat context](design.md#active-chat-context). |
 | `AUTO_TITLE` | on | `0` turns off generated chat titles: the chat's agent gives each new chat a short title from its first prompt (one small read-only request, counted against the account's usage), else the first prompt is the title. |

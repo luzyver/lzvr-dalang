@@ -673,7 +673,8 @@ export class Store {
     if (held) this.run('INSERT OR IGNORE INTO held_chats (conversation_id) VALUES (?)', convId);
     else this.run('DELETE FROM held_chats WHERE conversation_id=?', convId);
   }
-  private atomically(fn: () => void): void {
+  /** Run synchronous store changes in a single, nestable SQLite transaction. */
+  atomically(fn: () => void): void {
     this.db.exec('SAVEPOINT atomically');
     try { fn(); this.db.exec('RELEASE atomically'); } catch (e) { this.db.exec('ROLLBACK TO atomically; RELEASE atomically'); throw e; }
   }
