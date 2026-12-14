@@ -887,7 +887,7 @@ function DownloadDialog({ format, result, ctx, name, all }) {
     }
   };
   const hint = all && scope === 'all'
-    ? `All rows: the statement runs again (read-only, up to 30 minutes) and the browser saves the file as it comes.${format.id === 'xlsx' ? ' Excel holds at most 1 048 575 rows; CSV has no limit.' : ''}`
+    ? `All rows: the statement runs again (read-only, up to 30 minutes) and the browser saves the file as it comes.${['mongodb', 'redis'].includes(ctx.driver) ? ' MongoDB and Redis downloads support up to 1 000 000 rows.' : ''}${format.id === 'xlsx' ? ' Excel holds at most 1 048 575 data rows.' : ''}`
     : `${result.rows.length} displayed row${result.rows.length === 1 ? '' : 's'}.${result.truncated && !all ? ' Only the displayed rows can be downloaded for this query.' : ''}`;
   return html`<div class="dialog-body">
     <div class="dialog-head"><h2>Download ${format.label.replace(/ \(.*/, '')}</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
@@ -1570,6 +1570,8 @@ function ConnectionForm({ conn }) {
   </div>`;
 }
 
+const approvalLogLabel = { unknown: 'outcome unknown', pending: 'held for approval' };
+
 function AgentLog({ id }) {
   const [list, setList] = useState(null);
   useEffect(() => { api(`/api/db/connections/${id}/log`).then(setList).catch((e) => { toast(e.message, 'err'); setList([]); }); }, [id]);
@@ -1578,16 +1580,16 @@ function AgentLog({ id }) {
     <div class="dialog-head"><h2>Agent queries: ${connOf(id)?.label ?? id}</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
     ${list == null ? html`<div class="pane-loading"><${Spinner} /></div>`
       : !list.length ? html`<${Empty} icon="bot" title="No agent queries yet">The last 200 queries agents run here are listed.<//>`
-        : html`<div class="sql-log">${list.map((q, i) => html`<div key=${i} class=${cx('sql-log-item', !q.ok && 'failed')}>
+        : html`<div class="sql-log">${list.map((q, i) => html`<div key=${i} class=${cx('sql-log-item', q.ok === false && 'failed')}>
           <div class="small dim row wrap"><${Icon} name=${q.ok ? 'circle-check' : 'circle-alert'} class="tiny" />
             <span>${new Date(q.at).toLocaleString()}</span><span>· ${q.who || 'an agent'}</span>
             ${q.database && html`<span>· on <span class="mono">${q.database}</span></span>`}
             ${q.conv && html`<a href=${`/#c=${q.conv}`} target="_blank">· its chat</a>`}
-            <span>· ${q.ok ? `${q.rows} rows` : 'failed'} · ${q.ms} ms</span>
+            <span>· ${approvalLogLabel[q.approvalStatus] ?? (q.ok ? `${q.rows} rows` : 'failed')} · ${q.ms} ms</span>
             ${q.backup && html`<a onClick=${guarded(() => downloadFile(`/api/db/connections/${id}/backups/${q.backup}`, `${id}-${q.backup}`))}
               title="The rows it was about to change, kept before it ran">· backup (${q.backupRows} rows)</a>`}</div>
           <pre class="mono">${q.sql}</pre>
-          ${q.error && html`<div class="small err">${q.error}</div>`}
+          ${q.error && html`<div class=${cx('small', q.ok === false ? 'err' : 'dim')}>${q.error}</div>`}
         </div>`)}</div>`}
   </div>`;
 }

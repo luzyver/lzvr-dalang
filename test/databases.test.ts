@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as databases from '../src/databases.js';
 import { agentRefusal, type DbConnection, findUnsafe, loadConnections, onDatabase, planBackup, previewEdits, QueryError, readBackup, statementsOf } from '../src/databases.js';
 import { createDbApproval, dbTarget, readDbApprovals, recoverDbApprovals } from '../src/database-routes.js';
+import { Store } from '../src/store.js';
 import { AUTH, until } from './helpers.js';
 import { bearer, mkUser, setupApp } from './setup-app.js';
 
@@ -24,8 +25,8 @@ function sampleDb(): string {
   return file;
 }
 
-async function boot() {
-  const t = setupApp();
+async function boot(store?: Store) {
+  const t = setupApp({}, {}, store);
   opened.push({ close: () => t.app.close() });
   await t.app.listen({ host: '127.0.0.1', port: 0 });
   const port = (t.app.server.address() as { port: number }).port;
@@ -397,6 +398,47 @@ describe('SQL editor connections', () => {
       expect(parts['xl/workbook.xml']).toContain('name="users"');
     });
 
+    it('expires an issued ticket when the export times out before the file is fetched', async () => {
+      const t = await boot();
+      await t.put('app', {});
+      let expire!: (error: Error) => void;
+      const timeout = new Promise<never>((_, reject) => { expire = reject; });
+      const stream = vi.spyOn(databases, 'streamStatement').mockImplementationOnce(async (_c, _sql, _o, sink) => {
+        await Promise.race([sink.columns([{ name: 'n', type: 'integer' }]), timeout]);
+      });
+      try {
+        const res = await t.app.inject({ method: 'POST', url: '/api/db/connections/app/export', headers: AUTH,
+          payload: { sql: 'SELECT 1', format: 'csv' } });
+        expect(res.statusCode).toBe(200);
+        expire(new Error('SQLite query timed out'));
+        await new Promise(resolve => setImmediate(resolve));
+        const download = await fetch(`http://127.0.0.1:${t.port}/api/db/export?ticket=${res.json().ticket}`,
+          { signal: AbortSignal.timeout(2000) });
+        expect(download.status).toBe(401);
+      } finally { stream.mockRestore(); }
+    });
+
+    it('interrupts a claimed download if the query fails after sending the header', async () => {
+      const t = await boot();
+      await t.put('app', {});
+      let expire!: (error: Error) => void;
+      const timeout = new Promise<never>((_, reject) => { expire = reject; });
+      const stream = vi.spyOn(databases, 'streamStatement').mockImplementationOnce(async (_c, _sql, _o, sink) => {
+        await sink.columns([{ name: 'n', type: 'integer' }]);
+        await timeout;
+      });
+      try {
+        const res = await t.app.inject({ method: 'POST', url: '/api/db/connections/app/export', headers: AUTH,
+          payload: { sql: 'SELECT 1', format: 'csv' } });
+        const download = await fetch(`http://127.0.0.1:${t.port}/api/db/export?ticket=${res.json().ticket}`);
+        expect(download.status).toBe(200);
+        const reader = download.body!.getReader();
+        expect((await reader.read()).done).toBe(false);
+        expire(new Error('SQLite query timed out'));
+        await expect(reader.read()).rejects.toThrow();
+      } finally { stream.mockRestore(); }
+    });
+
     it('runs read-only, answers its errors, and lets a ticket be used once', async () => {
       const t = await boot();
       await t.put('app', {});
@@ -689,6 +731,178 @@ describe('SQL editor connections for agents', () => {
     } finally { probe.mockRestore(); }
   });
 
+  it('keeps an approved SQLite write unknown when its acknowledgement is lost after commit', async () => {
+    const t = await boot();
+    await t.put('app', { agent: 'approve' });
+    const conv = t.store.createConversation(t.store.createProject('proj', t.root).id);
+    const agent = await t.agent('owner', conv.id);
+    const sql = "UPDATE users SET note = coalesce(note, '') || 'x' WHERE id = 1";
+    expect(JSON.parse((await agent.call('db_query', { connection: 'app', sql })).text)).toMatchObject({ status: 'pending_approval', approval_id: 1 });
+    vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+    const decide = (verb: string) => t.app.inject({ method: 'POST', url: '/api/db/approvals/1/' + verb, headers: AUTH });
+    const run = databases.runScript;
+    let committed = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const spy = vi.spyOn(databases, 'runScript').mockImplementationOnce(async (...args) => {
+      await run(...args);
+      committed = true;
+      await gate;
+      throw new QueryError('worker disconnected', [], 0, false, true);
+    });
+    const decision = decide('approve').then(response => response.json());
+    try {
+      await until(() => committed);
+      expect(readDbApprovals(t.store)[0]?.status).toBe('executing');
+      expect((await decide('approve')).statusCode).toBe(409);
+      release();
+      const result = await decision;
+      expect(result).toMatchObject({ status: 'unknown', backup: expect.any(String), outcome: expect.stringMatching(/unknown/i) });
+      expect(readDbApprovals(t.store)[0]).toMatchObject(result);
+      const [notice] = t.store.listQueue(conv.id);
+      for (const message of [result.outcome, notice?.prompt]) {
+        expect(message).toMatch(/(?:verify|check) the database/i);
+        expect(message).toMatch(/do not (?:rerun|replay|retry|run).*write/i);
+        expect(message).not.toMatch(/failed|committed|and it ran/i);
+      }
+      const log = (await t.app.inject({ url: '/api/db/connections/app/log', headers: AUTH })).json();
+      expect(log).toMatchObject([{ ok: null, approvalStatus: 'unknown', backup: result.backup }, { ok: null, approvalStatus: 'pending' }]);
+      recoverDbApprovals(t.store);
+      expect(JSON.parse((await agent.call('db_approval', { approval_id: 1 })).text)).toMatchObject({ status: 'unknown', outcome: result.outcome });
+      for (const verb of ['approve', 'reject']) expect((await decide(verb)).statusCode).toBe(409);
+      expect((await decide('dismiss')).json()).toMatchObject({ status: 'dismissed', outcome: result.outcome });
+      expect((await decide('approve')).statusCode).toBe(409);
+      expect(spy).toHaveBeenCalledTimes(1);
+      const db = new DatabaseSync(t.file, { readOnly: true });
+      try { expect(db.prepare('SELECT note FROM users WHERE id=1').get()?.note).toBe('x'); } finally { db.close(); }
+    } finally { release(); await decision; spy.mockRestore(); }
+  });
+
+  it.each(['log', 'enqueue', 'kick', 'failed SQL'] as const)('recovers the database approval result after a fault in %s without replay', async (fault) => {
+    const t = await boot();
+    await t.put('app', { agent: 'approve' });
+    const conv = t.store.createConversation(t.store.createProject('proj', t.root).id);
+    const insert = "INSERT INTO users (name) VALUES ('cy')";
+    const sql = fault === 'failed SQL' ? insert + '; INSERT INTO missing_table VALUES (1)' : insert;
+    createDbApproval(t.store, { conn: 'app', target: dbTarget(loadConnections(t.store)[0]!), sql, who: 'owner', conv: conv.id });
+    const kick = vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {
+      if (fault === 'kick') throw Error('kick unavailable');
+    });
+    if (fault === 'enqueue' || fault === 'failed SQL') {
+      const enqueue = t.store.enqueue.bind(t.store);
+      vi.spyOn(t.store, 'enqueue').mockImplementation((...args) => {
+        enqueue(...args);
+        throw Error('enqueue interrupted');
+      });
+    }
+    if (fault === 'log') {
+      const set = t.store.setKv.bind(t.store);
+      vi.spyOn(t.store, 'setKv').mockImplementation((key, value) => {
+        if (key === 'db_log:app') throw Error('log unavailable');
+        set(key, value);
+      });
+    }
+    const approve = () => t.app.inject({ method: 'POST', url: '/api/db/approvals/1/approve', headers: AUTH });
+    const expected = fault === 'failed SQL'
+      ? { status: 'failed', outcome: expect.stringContaining('missing_table') }
+      : { status: 'approved', outcome: '1 row(s) affected' };
+    const response = await approve();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject(expected);
+    if (fault === 'failed SQL') {
+      const [entry] = (await t.app.inject({ url: '/api/db/connections/app/log', headers: AUTH })).json();
+      expect(entry).toMatchObject({ ok: false, error: expect.stringContaining('missing_table') });
+    }
+    expect((await approve()).statusCode).toBe(409);
+    expect(t.store.listQueue(conv.id)).toHaveLength(['log', 'kick'].includes(fault) ? 1 : 0);
+    if (fault === 'log') expect(kick).toHaveBeenCalledWith(conv.id);
+
+    const snapshot = join(t.base, 'restart.db');
+    t.store.db.prepare('VACUUM INTO ?').run(snapshot);
+    const restarted = new Store(snapshot);
+    try {
+      recoverDbApprovals(restarted);
+      recoverDbApprovals(restarted);
+      expect(readDbApprovals(restarted)[0]).toMatchObject(expected);
+      expect(restarted.listQueue(conv.id)).toMatchObject([{ prompt: expect.stringContaining(
+        fault === 'failed SQL' ? 'missing_table' : '1 row(s) affected'), on_behalf: 'owner' }]);
+      expect(restarted.resetRunning()).toContain(conv.id);
+    } finally { restarted.db.close(); }
+    expect((await t.query('app', "SELECT count(*) FROM users WHERE name='cy'")).json().results[0].rows).toEqual([[1]]);
+  });
+
+  it('retries an interrupted notification while the server is running', async () => {
+    const t = await boot();
+    await t.put('app', { agent: 'approve' });
+    const conv = t.store.createConversation(t.store.createProject('proj', t.root).id);
+    createDbApproval(t.store, { conn: 'app', target: dbTarget(loadConnections(t.store)[0]!), sql: "INSERT INTO users (name) VALUES ('cy')", who: 'owner', conv: conv.id });
+    vi.spyOn(t.store, 'enqueue').mockImplementationOnce(() => { throw Error('temporary queue failure'); });
+    const kick = vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {})
+      .mockImplementationOnce(() => { throw Error('temporary dispatcher failure'); });
+    expect((await t.app.inject({ method: 'POST', url: '/api/db/approvals/1/approve', headers: AUTH })).json().status).toBe('approved');
+    await until(() => kick.mock.calls.filter(([id]) => id === conv.id).length === 2);
+    expect(t.store.listQueue(conv.id)).toMatchObject([{ prompt: expect.stringContaining('1 row(s) affected') }]);
+    expect((await t.query('app', "SELECT count(*) FROM users WHERE name='cy'")).json().results[0].rows).toEqual([[1]]);
+  });
+
+  it('starts with corrupt approval storage, preserves it across HTTP and MCP requests, and resumes after repair', async () => {
+    const store = new Store();
+    const original = '  ["private-sql-fixture", BROKEN';
+    store.setKv('db_approvals', original);
+    const diagnostic = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const t = await boot(store);
+      expect(diagnostic.mock.calls.flat().join(' ')).toMatch(/db_approvals/);
+      expect(diagnostic.mock.calls.flat().join(' ')).not.toContain('private-sql-fixture');
+      expect(store.getKv('db_approvals')).toBe(original);
+      await t.put('app', { agent: 'approve' });
+      const agent = await t.agent();
+      const list = () => t.app.inject({ url: '/api/db/approvals', headers: AUTH });
+      const decide = (verb: string) => t.app.inject({ method: 'POST', url: '/api/db/approvals/7/' + verb, headers: AUTH });
+      const insert = () => agent.call('db_query', { connection: 'app', sql: "INSERT INTO users (name) VALUES ('cy')" });
+      for (const raw of [original, '{"private-sql-fixture":[]}', '[{"status":"pending","id":7}]']) {
+        store.setKv('db_approvals', raw);
+        for (const res of [await list(), await decide('approve'), await decide('reject'), await decide('dismiss')]) {
+          expect(res.statusCode).toBe(503);
+          expect(res.body).toMatch(/approval.*unavailable/i);
+          expect(res.body).not.toContain('private-sql-fixture');
+        }
+        for (const result of [await insert(), await agent.call('db_approval', { approval_id: 7 })]) {
+          expect(result.isError).toBe(true);
+          expect(result.text).toMatch(/approval.*unavailable/i);
+          expect(result.text).not.toContain('private-sql-fixture');
+        }
+        expect(store.getKv('db_approvals')).toBe(raw);
+      }
+      expect(JSON.parse((await agent.call('db_query', { connection: 'app', sql: 'SELECT count(*) FROM users' })).text).results[0].rows).toEqual([[2]]);
+
+      const interrupted = { id: 7, conn: 'app', sql: 'DELETE FROM users', status: 'executing', conv: null, who: 'owner', at: 1 };
+      store.setKv('db_approvals', JSON.stringify([interrupted]));
+      expect(JSON.parse((await agent.call('db_approval', { approval_id: 7 })).text)).toMatchObject({ status: 'unknown' });
+      expect((await decide('approve')).statusCode).toBe(409);
+      expect(JSON.parse((await insert()).text)).toMatchObject({ status: 'pending_approval', approval_id: 8 });
+      expect((await list()).json().map((a: { id: number }) => a.id)).toEqual([8, 7]);
+      expect((await t.query('app', 'SELECT count(*) FROM users')).json().results[0].rows).toEqual([[2]]);
+    } finally { diagnostic.mockRestore(); }
+  });
+
+  it('delivers a terminal notification after startup storage is repaired without an approval request', async () => {
+    const store = new Store();
+    store.setKv('db_approvals', '{');
+    const diagnostic = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const t = await boot(store);
+      const conv = store.createConversation(store.createProject('proj', t.root).id);
+      const kick = vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+      const receipt = '1 row(s) affected';
+      const approval = { id: 1, conn: 'app', sql: 'DELETE FROM users', status: 'approved', at: 1, who: 'owner', conv: conv.id, outcome: receipt };
+      store.setKv('db_approvals', JSON.stringify([{ ...approval, pendingNotification: receipt }]));
+      await until(() => kick.mock.calls.some(([id]) => id === conv.id), 12_000);
+      expect(readDbApprovals(store)).toEqual([approval]);
+      expect(store.listQueue(conv.id)).toMatchObject([{ prompt: receipt }]);
+    } finally { diagnostic.mockRestore(); }
+  });
+
   it('persists executing before writes, recovers an interrupted approval and refuses its replay', async () => {
     const t = await boot();
     await t.put('app', { agent: 'approve' });
@@ -734,6 +948,21 @@ describe('SQL editor connections for agents', () => {
     }
     const db = new DatabaseSync(t.file, { readOnly: true });
     try { expect(db.prepare('SELECT count(*) AS n FROM users').get()!.n).toBe(2); } finally { db.close(); }
+  });
+
+  it('preserves an undelivered unknown outcome when the approval is dismissed', async () => {
+    const t = await boot();
+    await t.put('app', { agent: 'approve' });
+    const conv = t.store.createConversation(t.store.createProject('proj', t.root).id);
+    const a = createDbApproval(t.store, { conn: 'app', target: dbTarget(loadConnections(t.store)[0]!), sql: 'DELETE FROM users', who: 'owner', conv: conv.id });
+    const receipt = 'The write outcome is unknown. Verify the database. Do not replay this write.';
+    t.store.setKv('db_approvals', JSON.stringify([{ ...a, status: 'unknown', outcome: receipt, pendingNotification: receipt }]));
+    vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+    expect((await t.app.inject({ method: 'POST', url: '/api/db/approvals/1/dismiss', headers: AUTH })).json()).toMatchObject({ status: 'dismissed', outcome: receipt });
+    recoverDbApprovals(t.store);
+    const messages = t.store.listQueue(conv.id).map(item => item.prompt).join('\n');
+    expect(messages.split(receipt)).toHaveLength(2);
+    expect(messages).toContain('dismissed');
   });
 
   it('allows only someone who may open the connection to dismiss an unknown database approval', async () => {

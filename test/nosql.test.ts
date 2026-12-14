@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { ObjectId } from 'mongodb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AggregationCursor, Collection, MongoClient, ObjectId } from 'mongodb';
 import { agentRefusal, findUnsafe, statementsOf } from '../src/databases.js';
-import { aggregateArgs, parseMongo, pipelineWrites, redisDb, redisWords } from '../src/nosql.js';
+import { aggregateArgs, mongoScript, parseMongo, pipelineWrites, redisDb, redisWords } from '../src/nosql.js';
 
 describe('mongosh-style commands', () => {
   it('reads a collection, its calls and mongosh\'s literals, without running anything', () => {
@@ -73,6 +73,47 @@ show dbs`, 'mongodb')).toEqual(['db.a.find({\n  x: 1;\n})', 'db.b.find({ s: "db.
     expect(writes('db.u.aggregate({ $match: {} }, { $limit: 1 })')).toBe(false);
     expect(aggregateArgs(parseMongo('db.u.aggregate({ $match: {} }, { $limit: 1 })').calls[0]!.args).options).toEqual({});
     expect(aggregateArgs(parseMongo('db.u.aggregate([{ $match: {} }], { allowDiskUse: true })').calls[0]!.args).options).toEqual({ allowDiskUse: true });
+  });
+});
+
+describe('MongoDB aggregate execution', () => {
+  const run = (sql: string, readOnly = true) => mongoScript({
+    id: 'test', label: 'Test', driver: 'mongodb', host: 'localhost', port: 27017, database: 'test',
+    user: '', password: '', ssl: 'disable', file: '', access: 'all', readOnly, agent: 'off',
+  }, [sql], { readOnly, limit: 2, timeoutMs: 1000 });
+
+  beforeEach(() => {
+    vi.spyOn(MongoClient.prototype, 'connect').mockImplementation(async function (this: MongoClient) { return this; });
+    vi.spyOn(AggregationCursor.prototype, 'toArray').mockResolvedValue([]);
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('passes chained stages in order, including repeated limits, before the extra-row truncation check', async () => {
+    const aggregate = vi.spyOn(Collection.prototype, 'aggregate');
+    vi.mocked(AggregationCursor.prototype.toArray).mockResolvedValue([{ n: 1 }, { n: 2 }, { n: 3 }]);
+    const [result] = await run('db.u.aggregate([{ $match: {} }], { allowDiskUse: true }).limit(8).sort({ n: -1 }).skip(1).project({ n: 1 }).limit(4).toArray()');
+    expect(aggregate).toHaveBeenCalledWith([
+      { $match: {} }, { $limit: 8 }, { $sort: { n: -1 } }, { $skip: 1 }, { $project: { n: 1 } }, { $limit: 4 }, { $limit: 3 },
+    ], { allowDiskUse: true, maxTimeMS: 1000 });
+    expect(result).toMatchObject({ rows: [[1], [2]], truncated: true });
+  });
+
+  it('refuses unsupported modifiers before running the aggregation', async () => {
+    const aggregate = vi.spyOn(Collection.prototype, 'aggregate');
+    await expect(run('db.u.aggregate([]).count()')).rejects.toThrow(/count/);
+    await expect(run('db.u.aggregate([]).limit(1, 2)')).rejects.toThrow(/limit/);
+    await expect(run('db.u.aggregate([]).toArray().skip(1)')).rejects.toThrow(/toArray/);
+    expect(aggregate).not.toHaveBeenCalled();
+  });
+
+  it('keeps write stages terminal and honors read-only mode for variadic pipelines', async () => {
+    const aggregate = vi.spyOn(Collection.prototype, 'aggregate');
+    const sql = 'db.u.aggregate({ $match: {} }, { $out: "copy" })';
+    await expect(run(sql)).rejects.toMatchObject({ readOnlyRefusal: true });
+    await expect(run(sql + '.limit(1)', false)).rejects.toThrow(/limit/);
+    expect(aggregate).not.toHaveBeenCalled();
+    await run(sql + '.pretty().toArray()', false);
+    expect(aggregate).toHaveBeenCalledWith([{ $match: {} }, { $out: 'copy' }], { maxTimeMS: 1000 });
   });
 });
 

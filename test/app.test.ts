@@ -261,7 +261,8 @@ describe('conversations and prompts', () => {
     expect((await archive()).statusCode).toBe(409);
     t.store.setApprovalStatus(approval, 'rejected');
     for (const key of ['db_approvals', 'ssh_approvals']) {
-      t.store.setKv(key, JSON.stringify([{ conv: leaf.id, status: 'pending' }]));
+      const request = key === 'db_approvals' ? { id: 1, conn: 'app', sql: 'DELETE FROM users', who: 'owner', at: 1 } : {};
+      t.store.setKv(key, JSON.stringify([{ ...request, conv: leaf.id, status: 'pending' }]));
       expect((await archive()).statusCode).toBe(409);
       t.store.setKv(key, '[]');
     }
