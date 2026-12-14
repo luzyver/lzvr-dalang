@@ -10,6 +10,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import {
   AGENT_MODES, agentRefusal, countRows, type DbConnection, DEFAULT_PORT, DRIVERS, editRows, findUnsafe, listDatabases, loadConnections, onDatabase,
   planBackup, previewEdits, QueryError, type QueryResult, readBackup, readDdl, readSchema, type RowEdit, runScript, saveConnections, SSL_MODES,
@@ -45,7 +46,8 @@ const view = ({ password, ssh, ...c }: DbConnection) => ({
  * to change were kept in (`backupRows` of them).
  */
 export interface DbLogEntry {
-  at: number; who: string; conv: string | null; database?: string; sql: string; ok: boolean; rows: number; ms: number; error?: string;
+  at: number; who: string; conv: string | null; database?: string; sql: string; ok: boolean | null; rows: number; ms: number; error?: string;
+  approvalStatus?: 'pending' | 'unknown';
   backup?: string; backupRows?: number;
 }
 
@@ -121,25 +123,53 @@ export function logDbQuery(store: Store, id: string, entry: DbLogEntry): void {
 }
 
 /** A script an agent wanted to write with, on an 'approve' connection, waiting for an admin (or decided). */
-export interface DbApproval {
-  id: number; conn: string; database?: string; sql: string; who: string; conv: string | null; at: number;
-  status: 'pending' | 'executing' | 'unknown' | 'approved' | 'rejected' | 'failed' | 'dismissed'; decidedBy?: string; decidedAt?: number;
-  /** Fingerprint of the effective target when requested; absent on legacy requests, which cannot run. */
-  target?: string;
-  /** What running it gave (or why it failed). */
-  outcome?: string;
-  /** Its statements that hit every row (UPDATE/DELETE without WHERE, TRUNCATE), described: the card warns about them. */
-  unsafe?: string[];
-  /** The backup file taken before it ran. */
-  backup?: string;
-}
+const dbApproval = z.object({
+  id: z.int().positive(), conn: z.string(), database: z.string().optional(), sql: z.string(), who: z.string(),
+  conv: z.string().nullable(), at: z.number(),
+  status: z.enum(['pending', 'executing', 'unknown', 'approved', 'rejected', 'failed', 'dismissed']),
+  decidedBy: z.string().optional(), decidedAt: z.number().optional(),
+  // Legacy requests have no target fingerprint and cannot run.
+  target: z.string().optional(), outcome: z.string().optional(), unsafe: z.array(z.string()).optional(), backup: z.string().optional(),
+  pendingNotification: z.string().optional(),
+});
+export type DbApproval = z.infer<typeof dbApproval>;
+const approvalList = z.array(dbApproval);
 const APPROVALS = 'db_approvals';
+class ApprovalStorageUnavailable extends Error {
+  readonly statusCode = 503;
+  constructor() { super('Database approvals unavailable. Repair the stored db_approvals data.'); }
+}
+const warned = new WeakSet<Store>();
+type Deliver = (a: DbApproval) => void;
+const deferredRecovery = new WeakMap<Store, Deliver>();
+
+function loadDbApprovals(store: Store): DbApproval[] {
+  const raw = store.getKv(APPROVALS);
+  let rows: unknown;
+  try { rows = JSON.parse(raw ?? '[]'); } catch { /* Parser messages may contain stored SQL. */ }
+  const parsed = approvalList.safeParse(rows);
+  if (!parsed.success || new Set(parsed.data.map(a => a.id)).size !== parsed.data.length) {
+    const error = new ApprovalStorageUnavailable();
+    if (!warned.has(store)) console.warn(error.message);
+    warned.add(store);
+    throw error;
+  }
+  warned.delete(store);
+  // Preserve additional record fields when saving a later decision.
+  return rows as DbApproval[];
+}
+
 export function readDbApprovals(store: Store): DbApproval[] {
-  try { return JSON.parse(store.getKv(APPROVALS) ?? '[]'); } catch { return []; }
+  const list = loadDbApprovals(store);
+  const deliver = deferredRecovery.get(store);
+  if (!deliver) return list;
+  // Complete startup recovery before accepting the first operation after a repair.
+  recoverApprovalList(store, list, deliver);
+  return loadDbApprovals(store);
 }
 /** Keeps every unresolved one and the last 200 decided, including dismissed requests. */
 function saveDbApprovals(store: Store, list: DbApproval[]): void {
-  const unresolved = (a: DbApproval) => ['pending', 'executing', 'unknown'].includes(a.status);
+  const unresolved = (a: DbApproval) => !!a.pendingNotification || ['pending', 'executing', 'unknown'].includes(a.status);
   const decided = list.filter((a) => !unresolved(a)).slice(-LOG_MAX);
   store.setKv(APPROVALS, JSON.stringify(list.filter((a) => unresolved(a) || decided.includes(a))));
 }
@@ -153,13 +183,38 @@ export function dbTarget(connection: DbConnection, database?: string): string {
 }
 
 /** A process restart cannot tell whether a dispatched write committed. Never replay that approval. */
-export function recoverDbApprovals(store: Store): void {
-  const list = readDbApprovals(store);
+export function recoverDbApprovals(store: Store, deliver = (a: DbApproval) => enqueueDbNotification(store, a)): void {
+  let list: DbApproval[];
+  try { list = loadDbApprovals(store); } catch (e) {
+    if (!(e instanceof ApprovalStorageUnavailable)) throw e;
+    deferredRecovery.set(store, deliver);
+    return;
+  }
+  recoverApprovalList(store, list, deliver);
+}
+
+function recoverApprovalList(store: Store, list: DbApproval[], deliver: Deliver): void {
   for (const a of list) if (a.status === 'executing') {
     a.status = 'unknown';
     a.outcome = 'Execution was interrupted. Check the database and backup before requesting any further write; this approval cannot run again.';
   }
   saveDbApprovals(store, list);
+  deferredRecovery.delete(store); // Delivery also reads the list.
+  // Startup drains the resulting queue once the dispatcher is ready.
+  for (const a of list) if (a.pendingNotification) deliver(a);
+}
+
+function enqueueDbNotification(store: Store, a: DbApproval): void {
+  if (!a.pendingNotification) return;
+  store.atomically(() => {
+    const list = readDbApprovals(store);
+    const saved = list.find(x => x.id === a.id);
+    if (!saved?.pendingNotification) return;
+    if (saved.conv && store.getConversation(saved.conv)) store.enqueue(saved.conv, saved.pendingNotification, [], '', saved.who);
+    delete saved.pendingNotification;
+    saveDbApprovals(store, list);
+  });
+  delete a.pendingNotification;
 }
 
 export function createDbApproval(store: Store, a: Omit<DbApproval, 'id' | 'at' | 'status' | 'target'> & { target: string }): DbApproval {
@@ -172,7 +227,7 @@ export function createDbApproval(store: Store, a: Omit<DbApproval, 'id' | 'at' |
 function updateDbApproval(store: Store, id: number, patch: Partial<DbApproval>): void {
   const list = readDbApprovals(store);
   const a = list.find((x) => x.id === id);
-  if (!a) return;
+  if (!a) throw new Error(`Database approval ${id} disappeared`);
   Object.assign(a, patch);
   saveDbApprovals(store, list);
 }
@@ -248,7 +303,37 @@ const EDIT = {
 
 export function databaseRoutes(app: FastifyInstance, d: { store: Store; stateDir: string; dispatcher: Dispatcher; noteFailure?: (ip: string) => void }): void {
   const { store } = d;
-  recoverDbApprovals(store);
+  const retries = new Set<NodeJS.Timeout>();
+  function deliver(a: DbApproval, kick = true, delay = 1000): void {
+    if (!a.conv) return;
+    try {
+      enqueueDbNotification(store, a);
+      if (kick) d.dispatcher.kick(a.conv);
+    } catch (e) {
+      app.log.warn({ err: e, approval: a.id }, 'Retrying database approval notification');
+      const timer = setTimeout(() => {
+        retries.delete(timer);
+        deliver(a, true, Math.min(delay * 2, 60_000));
+      }, delay).unref();
+      retries.add(timer);
+    }
+  }
+  app.addHook('onClose', async () => { for (const timer of retries) clearTimeout(timer); });
+  let starting = true;
+  recoverDbApprovals(store, a => deliver(a, !starting));
+  starting = false;
+  if (deferredRecovery.has(store)) {
+    // Recover outstanding notifications even when nobody opens the approvals panel after repair.
+    const timer = setInterval(() => {
+      try {
+        if (deferredRecovery.has(store)) readDbApprovals(store);
+        clearInterval(timer);
+      } catch (e) {
+        if (!(e instanceof ApprovalStorageUnavailable)) app.log.error('Database approval recovery failed');
+      }
+    }, 5000).unref();
+    app.addHook('onClose', async () => { clearInterval(timer); deferredRecovery.delete(store); });
+  }
   /** Downloads whose statement runs, waiting for the browser to fetch the file: ticket -> who takes the response. */
   const exportTickets = new Map<string, { format: ExportFormat; take: (raw: ServerResponse) => void }>();
   /** The connection, if this caller may open it (one they may not does not exist for them). */
@@ -491,10 +576,9 @@ export function databaseRoutes(app: FastifyInstance, d: { store: Store; stateDir
           const drop = (why: string) => { clearTimeout(timer); exportTickets.delete(ticket); rej(new Error(why)); };
           const timer = setTimeout(() => drop('the download was not fetched in time'), EXPORT_TICKET_MS);
           ac.signal.addEventListener('abort', () => drop('cancelled'), { once: true });
-          exportTickets.set(ticket, { format: b.format, take: (r) => { clearTimeout(timer); res(r); } });
+          exportTickets.set(ticket, { format: b.format, take: (r) => { clearTimeout(timer); out = r; res(r); } });
           opened();
         });
-        out = raw;
         raw.on('close', () => { if (!raw.writableFinished) ac.abort(); });
         sink = exportSink(b.format, { driver: c.driver, table: b.table ?? null, sheet: b.sheet }, raw);
         await sink.columns(cols);
@@ -512,8 +596,11 @@ export function databaseRoutes(app: FastifyInstance, d: { store: Store; stateDir
     } catch (e) {
       return reply.code(400).send({ error: ac.signal.aborted ? 'cancelled' : (e as Error).message });
     } finally { reply.raw.off('close', gone); }
-    // Failing once the file is being written breaks the download off (the browser shows it failed).
-    run.catch(() => { (out as ServerResponse | null)?.destroy(); });
+    // Revoke a waiting ticket, or interrupt the response if the browser already claimed it.
+    run.catch(() => {
+      ac.abort();
+      out?.destroy();
+    });
     return { ticket };
   });
 
@@ -586,34 +673,30 @@ export function databaseRoutes(app: FastifyInstance, d: { store: Store; stateDir
   app.get<{ Querystring: { status?: string } }>('/api/db/approvals', (req) =>
     readDbApprovals(store).filter((a) => (req.query.status ? a.status === req.query.status : ['pending', 'executing', 'unknown'].includes(a.status)) && visibleApproval(req.user!, a)).reverse());
 
-  /** Tells the chat the agent asked from what became of its write, so it can go on. */
-  const tellChat = (a: DbApproval, text: string) => {
-    if (!a.conv || !store.getConversation(a.conv)) return;
-    store.enqueue(a.conv, text, [], '', a.who);
-    d.dispatcher.kick(a.conv);
-  };
   const where = (a: DbApproval) => `connection "${a.conn}"${a.database ? `, database "${a.database}"` : ''}`;
   const fence = '`'.repeat(3);
   const sqlBlock = (a: DbApproval) => `\n\n${fence}sql\n${a.sql}\n${fence}`;
-  // Approvals whose write is running now: another Approve (a second admin, a double click) or a Reject must wait for it.
-  const running = new Set<number>();
   const decide = (verb: 'approve' | 'reject' | 'dismiss') => async (req: { params: { id: string }; user?: AuthUser }, reply: any) => {
     const a = readDbApprovals(store).find((x) => x.id === Number(req.params.id));
     if (!a || !visibleApproval(req.user!, a)) return reply.code(404).send({ error: 'not found' });
-    if (running.has(a.id)) return reply.code(409).send({ error: 'already being run' });
+    if (a.status === 'executing') return reply.code(409).send({ error: 'already being run' });
     if (a.status !== (verb === 'dismiss' ? 'unknown' : 'pending')) return reply.code(409).send({ error: `already ${a.status}` });
     const done = (patch: Partial<DbApproval>) => {
       Object.assign(a, { decidedBy: req.user!.name, decidedAt: Date.now(), ...patch });
       updateDbApproval(store, a.id, a);
     };
+    const finish = (patch: Partial<DbApproval>, notification: string) => {
+      // Dismissal can arrive while delivery of the unknown outcome is waiting for a retry.
+      const pendingNotification = [a.pendingNotification, notification].filter(Boolean).join('\n\n');
+      done({ ...patch, ...(a.conv && { pendingNotification }) });
+      deliver(a);
+    };
     if (verb === 'dismiss') {
-      done({ status: 'dismissed' }); // Close the request without claiming the interrupted write failed or succeeded.
-      tellChat(a, `[SQL editor] An admin dismissed your interrupted write on ${where(a)}. Its outcome remains unknown; dismissal does not run it again. Check the database and backup before requesting any further write.${sqlBlock(a)}`);
+      finish({ status: 'dismissed' }, `[SQL editor] An admin dismissed your interrupted write on ${where(a)}. Its outcome remains unknown; dismissal does not run it again. Check the database and backup before requesting any further write.${sqlBlock(a)}`);
       return a;
     }
     if (verb === 'reject') {
-      done({ status: 'rejected' });
-      tellChat(a, `[SQL editor] An admin rejected your write on ${where(a)}; it did not run. Do not run it again unless you are asked to.${sqlBlock(a)}`);
+      finish({ status: 'rejected' }, `[SQL editor] An admin rejected your write on ${where(a)}; it did not run. Do not run it again unless you are asked to.${sqlBlock(a)}`);
       return a;
     }
     const c = find(req.user!, a.conn);
@@ -626,16 +709,18 @@ export function databaseRoutes(app: FastifyInstance, d: { store: Store; stateDir
       return reply.code(409).send({ error: 'the database target changed or was not recorded; reject this request and ask for a new approval' });
     }
     done({ status: 'executing' }); // durable before any remote work, including the backup
-    running.add(a.id);
     const t0 = Date.now();
     let backup: DbBackup | null = null;
     // Whether the write itself started (a refusal or a failed backup runs none of it).
     let started = false;
-    const log = (ok: boolean, rows: number, error?: string) => logDbQuery(store, c.id, {
+    const log = (ok: boolean | null, rows: number, error?: string) => logDbQuery(store, c.id, {
       at: t0, who: `${a.who || 'an agent'} (approved by ${req.user!.name})`, conv: a.conv, ...(a.database && { database: a.database }),
-      sql: a.sql.slice(0, 4000), ok, rows, ms: Date.now() - t0, ...(error && { error }),
+      sql: a.sql.slice(0, 4000), ok, rows, ms: Date.now() - t0, ...(error && { error }), ...(ok === null && { approvalStatus: 'unknown' }),
       ...(backup?.file && { backup: backup.file, backupRows: backup.rows }),
     });
+    let results: QueryResult[] | undefined;
+    let error: string | undefined;
+    let status: 'approved' | 'failed' | 'unknown' = 'approved';
     try {
       const refused = agentRefusal(a.sql, c.driver, false);
       if (refused) throw new Error(refused);
@@ -644,20 +729,30 @@ export function databaseRoutes(app: FastifyInstance, d: { store: Store; stateDir
         backup = await backupWrite(d.stateDir, target, { ...(a.database && { database: a.database }), sql: a.sql, who: a.who, conv: a.conv, approval: a.id });
       } catch (e) { throw new Error(`the backup of what it changes failed, so it did not run: ${(e as Error).message}`); }
       started = true;
-      const results = await runScript(target, a.sql, { readOnly: false, limit: 50, timeoutMs: PANEL_TIMEOUT_MS, maxCell: 2000 });
-      const outcome = [describeResults(results), describeBackup(backup)].filter(Boolean).join('\n');
-      log(true, results.reduce((n, r) => n + r.rows.length, 0));
-      done({ status: 'approved', outcome, ...(backup?.file && { backup: backup.file }) });
-      tellChat(a, `[SQL editor] An admin approved your write on ${where(a)} and it ran.${sqlBlock(a)}\n\nResult:\n${outcome}`);
+      results = await runScript(target, a.sql, { readOnly: false, limit: 50, timeoutMs: PANEL_TIMEOUT_MS, maxCell: 2000 });
     } catch (e) {
-      const msg = (e as Error).message;
-      log(false, 0, msg);
-      const outcome = [msg, describeBackup(backup)].filter(Boolean).join('\n');
-      done({ status: 'failed', outcome, ...(backup?.file && { backup: backup.file }) });
-      tellChat(a, `[SQL editor] An admin approved your write on ${where(a)}, but it failed. ${started ? 'Statements before the failing one did run.' : 'None of it ran.'}${sqlBlock(a)}\n\nError: ${outcome}`);
-    } finally {
-      running.delete(a.id);
+      if (started && c.driver === 'sqlite' && e instanceof QueryError && e.outcomeUnknown) {
+        status = 'unknown';
+        error = 'The write outcome is unknown. Verify the database and check any available backup. Do not replay this write.';
+      } else {
+        status = 'failed';
+        error = e instanceof Error ? e.message : String(e);
+      }
     }
+
+    const outcome = [results ? describeResults(results) : error, describeBackup(backup)].filter(Boolean).join('\n');
+    const approved = `[SQL editor] An admin approved your write on ${where(a)}`;
+    let notification: string;
+    if (status === 'unknown') {
+      notification = `${approved}. ${outcome}${sqlBlock(a)}`;
+    } else if (status === 'failed') {
+      notification = `${approved}, but it failed. ${started ? 'Statements before the failing one did run.' : 'None of it ran.'}${sqlBlock(a)}\n\nError: ${outcome}`;
+    } else {
+      notification = `${approved} and it ran.${sqlBlock(a)}\n\nResult:\n${outcome}`;
+    }
+    finish({ status, outcome, ...(backup?.file && { backup: backup.file }) }, notification);
+    try { log(status === 'unknown' ? null : status === 'approved', results?.reduce((n, r) => n + r.rows.length, 0) ?? 0, error); }
+    catch (e) { app.log.warn({ err: e, approval: a.id }, 'Database approval query logging failed'); }
     return a;
   };
   app.post<{ Params: { id: string } }>('/api/db/approvals/:id/approve', decide('approve'));

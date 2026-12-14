@@ -353,6 +353,19 @@ async function mongoStatement(client: MongoClient, c: DbConnection, sql: string,
     case 'aggregate': {
       const { pipeline, options } = aggregateArgs(a);
       const writes = pipelineWrites(pipeline);
+      for (const step of steps) {
+        const { name, args } = step;
+        if (name === 'pretty' || name === 'toArray') {
+          // The grid already materializes and formats the result.
+          if (args.length) throw refuse(`.${name}() takes no arguments`);
+          if (name === 'toArray' && step !== steps.at(-1)) throw refuse('.toArray() must end the aggregate chain');
+          continue;
+        }
+        if (!['sort', 'skip', 'limit', 'project', 'projection'].includes(name)) throw refuse(`.${name}() after .aggregate() is not supported here`);
+        if (writes) throw refuse(`.${name}() cannot add a stage after $out or $merge`);
+        if (args.length !== 1) throw refuse(`.${name}() requires one argument`);
+        pipeline.push({ [name === 'projection' ? '$project' : `$${name}`]: args[0] });
+      }
       if (!writes) pipeline.push({ $limit: o.limit + 1 });
       const docs = await coll.aggregate(pipeline, { ...options, maxTimeMS: o.timeoutMs }).toArray();
       if (writes) return writeResult(sql, 0, ms(), 'the pipeline wrote its output');

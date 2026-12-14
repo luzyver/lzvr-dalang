@@ -645,7 +645,7 @@ function databaseTools(server: McpServer, store: Store, push: Push, stateDir: st
     const c = get(connection);
     if (!c) return none(connection);
     const t0 = Date.now();
-    const log = (ok: boolean, rows: number, error?: string, extra: Partial<DbLogEntry> = {}) =>
+    const log = (ok: boolean | null, rows: number, error?: string, extra: Partial<DbLogEntry> = {}) =>
       logDbQuery(store, c.id, {
         at: t0, who: by.who, conv: by.conv, ...(database && { database }), sql: sql.slice(0, 4000), ok, rows, ms: Date.now() - t0, ...(error && { error }), ...extra,
       });
@@ -687,7 +687,7 @@ function databaseTools(server: McpServer, store: Store, push: Push, stateDir: st
       if (requestedTarget && e instanceof QueryError && e.readOnlyRefusal && c.agent === 'approve' && !c.readOnly) {
         const flagged = findUnsafe(sql, c.driver).map(describeUnsafe);
         const a = createDbApproval(store, { conn: c.id, target: requestedTarget, ...(database && { database }), sql, who: by.who, conv: by.conv, ...(flagged.length && { unsafe: flagged }) });
-        log(false, 0, `held for approval #${a.id}`);
+        log(null, 0, `held for approval #${a.id}`, { approvalStatus: 'pending' });
         void push.notify({ title: 'Database write needs approval', body: `${c.label}: ${sql.replace(/\s+/g, ' ').slice(0, 100)}`, convId: by.conv ?? '', audience: { database: c.id } });
         return text({
           status: 'pending_approval', approval_id: a.id,

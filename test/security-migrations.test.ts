@@ -81,7 +81,7 @@ describe('security migrations and restart recovery', () => {
         { id: 1, status: 'executing', at: 1, who: 'owner', conv: null },
         { id: 2, status: 'pending', at: 2, who: 'owner', conv: null },
         ...Array.from({ length: 205 }, (_, i) => ({ id: i + 3, status: 'approved', at: i + 3, who: 'owner', conv: null })),
-      ]));
+      ].map(a => key === 'db_approvals' ? { ...a, conn: 'app', sql: 'DELETE FROM users' } : a)));
     }
     store = f.open();
     expect(readDbApprovals(store)[0]?.status).toBe('executing');

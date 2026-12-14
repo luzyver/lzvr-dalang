@@ -32,7 +32,9 @@ function field(text: string, [name, min, max]: (typeof FIELDS)[number]): Set<num
 }
 
 export function parseCron(expr: string): Cron {
-  const text = SHORTHANDS[expr.trim().toLowerCase()] ?? expr.trim();
+  const input = expr.trim();
+  const key = input.toLowerCase();
+  const text = Object.hasOwn(SHORTHANDS, key) ? SHORTHANDS[key]! : input;
   const parts = text.split(/\s+/);
   if (parts.length !== 5) throw new CronError('a schedule has 5 fields: minute hour day-of-month month day-of-week');
   const [minute, hour, dom, month, dow] = parts.map((p, i) => field(p, FIELDS[i]!));

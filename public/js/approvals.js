@@ -33,7 +33,11 @@ export function ApprovalCard({ a, showTarget }) {
 export function DbApprovalCard({ a, showChat }) {
   const decide = (verb) => guarded(async () => {
     const r = await api(`/api/db/approvals/${a.id}/${verb}`, { method: 'POST' });
-    if (verb === 'approve') toast(r.status === 'approved' ? `Ran it: ${r.outcome.split('\n').join(', ')}` : `It failed: ${r.outcome}`, r.status === 'approved' ? 'ok' : 'err');
+    if (verb === 'approve') {
+      if (r.status === 'approved') toast(`Ran it: ${r.outcome.split('\n').join(', ')}`, 'ok');
+      else if (r.status === 'unknown') toast(r.outcome, 'err');
+      else toast(`It failed: ${r.outcome}`, 'err');
+    }
     await refreshApprovals();
   });
   return html`<div class="card approval">

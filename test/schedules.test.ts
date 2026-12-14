@@ -68,6 +68,9 @@ describe('scheduled prompts', () => {
     expect(bad.json().error).toMatch(/minute/);
     expect((await t.call('POST', `/api/conversations/${t.conv.id}/schedules`, { prompt: 'x', cron: '0 0 31 2 *' })).json().error).toMatch(/never/);
     expect((await t.call('GET', '/api/schedules/preview?cron=nope')).statusCode).toBe(400);
+    for (const invalid of ['constructor', '__proto__']) {
+      expect((await t.call('GET', `/api/schedules/preview?cron=${invalid}`)).statusCode).toBe(400);
+    }
     const p = (await t.call('GET', `/api/schedules/preview?cron=${encodeURIComponent('*/5 * * * *')}`)).json();
     expect(p.next).toHaveLength(3);
     expect(p.next[1] - p.next[0]).toBe(5 * 60_000);

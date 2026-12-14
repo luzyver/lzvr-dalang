@@ -41,7 +41,7 @@ export interface AppExtras {
   filesDir?: string;
 }
 
-export function setupApp(env: Record<string, string> = {}, extra: AppExtras = {}) {
+export function setupApp(env: Record<string, string> = {}, extra: AppExtras = {}, store = new Store()) {
   const base = mkdtempSync(join(tmpdir(), 'lzvr-app-'));
   const root = join(base, 'ws');
   mkdirSync(join(root, 'proj'), { recursive: true });
@@ -51,7 +51,6 @@ export function setupApp(env: Record<string, string> = {}, extra: AppExtras = {}
     origin: 'http://localhost:9876', mcpCrossSend: 'approve', ownerEmails: [], authBypass: false,
     ...extra.cfg,
   };
-  const store = new Store();
   // As in production: the secret entries are stored encrypted.
   store.sealKv(new Sealer('test-secret-key'), SEALED_KEYS);
   const dispatcher = new Dispatcher(store, { homes: extra.homes ?? [join(base, 'home')], command: FAKE, contextCompactTokens: cfg.contextCompactTokens, env, filesDir: extra.filesDir });

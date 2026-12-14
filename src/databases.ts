@@ -9,7 +9,9 @@
  * statement cannot loosen the next. A database user with SELECT rights only is safer still.
  */
 import { elasticQuery, elasticRun, elasticSchema, elasticStream, elasticTest } from './elasticsearch.js';
-import { DatabaseSync } from 'node:sqlite';
+import { checkEditCount } from './sqlite-operations.js';
+import { runSqlite, SqliteWriteUnconfirmed } from './sqlite-process.js';
+import { cells } from './database-cells.js';
 import mysql from 'mysql2';
 import pg from 'pg';
 import Cursor from 'pg-cursor';
@@ -97,7 +99,7 @@ export interface RunOpts {
   timeoutMs: number;
   /** Longer text values are cut. */
   maxCell?: number;
-  /** Aborting it cancels the statement running on the server (PostgreSQL, MySQL/MariaDB; SQLite runs to the end). */
+  /** Aborting it cancels the statement running on the server (PostgreSQL, MySQL/MariaDB; SQLite terminates its query process). */
   signal?: AbortSignal;
   /** PostgreSQL: the schema an unqualified name is looked up in first (search_path), before public. */
   schema?: string;
@@ -212,39 +214,6 @@ export function splitStatements(script: string, driver: Driver = 'postgres', loo
 }
 
 export const statementsOf = (script: string, driver?: Driver, loose = false) => splitStatements(script, driver, loose).map((s) => script.slice(s.from, s.to).trim());
-
-// ---------- values ----------
-
-// ignoreBOM: a leading BOM stays in the text, so a backup keeps every byte.
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-/** The text in bytes that hold text (a blob column of settings or JSON): valid UTF-8 without control characters. */
-function textOf(v: Uint8Array): string | null {
-  try {
-    const s = utf8.decode(v);
-    return /[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s) ? null : s;
-  } catch { return null; }
-}
-
-/** A value as JSON can carry it: dates and big numbers as text, bytes as their text or \x hex, long text cut. */
-function cell(v: unknown, maxCell: number): unknown {
-  if (v === null || v === undefined) return null;
-  if (typeof v === 'bigint') return v.toString();
-  if (v instanceof Date) return Number.isNaN(v.getTime()) ? String(v) : v.toISOString();
-  if (v instanceof Uint8Array) {
-    const s = textOf(v);
-    if (s === null) {
-      // An unbounded maxCell (a backup) keeps every byte.
-      const max = Number.isFinite(maxCell) ? 256 : Infinity;
-      const hex = Buffer.from(v.subarray(0, max)).toString('hex');
-      return `\\x${hex}${v.length > max ? '…' : ''}`;
-    }
-    v = s;
-  }
-  if (typeof v === 'object') v = JSON.stringify(v);
-  if (typeof v === 'string' && v.length > maxCell) return `${v.slice(0, maxCell)}…`;
-  return v;
-}
-const cells = (row: unknown[], maxCell: number) => row.map((v) => cell(v, maxCell));
 
 // ---------- PostgreSQL ----------
 
@@ -443,39 +412,16 @@ async function myScript(c: DbConnection, statements: string[], o: RunOpts): Prom
 
 // ---------- SQLite ----------
 
-function sqliteOpen(c: DbConnection, readOnly: boolean, timeoutMs: number): DatabaseSync {
-  if (!c.file) throw new Error('no database file set');
-  return new DatabaseSync(c.file, { readOnly, timeout: Math.min(timeoutMs, 10_000), open: true } as any);
-}
-
-function sqliteScript(c: DbConnection, statements: string[], o: RunOpts): QueryResult[] {
+async function sqliteScript(c: DbConnection, statements: string[], o: RunOpts): Promise<QueryResult[]> {
   const results: QueryResult[] = [];
-  const db = sqliteOpen(c, o.readOnly, o.timeoutMs);
   try {
-    for (const sql of statements) {
-      checkAborted(o);
-      const t0 = Date.now();
-      const st = db.prepare(sql);
-      const cols = st.columns();
-      if (!cols.length) {
-        const r = st.run();
-        results.push({ sql, columns: [], rows: [], affected: Number(r.changes), truncated: false, ms: Date.now() - t0 });
-        continue;
-      }
-      (st as any).setReturnArrays?.(true);
-      const rows: unknown[][] = [];
-      for (const row of st.iterate() as Iterable<any>) {
-        rows.push(Array.isArray(row) ? row : Object.values(row));
-        if (rows.length > o.limit) break;
-      }
-      results.push({
-        sql, columns: cols.map((col) => ({ name: col.name, type: col.type ?? '' })),
-        rows: rows.slice(0, o.limit).map((r) => cells(r, o.maxCell ?? 20_000)), affected: null, truncated: rows.length > o.limit,
-        ms: Date.now() - t0,
-      });
-    }
+    await runSqlite({ mode: 'script', file: c.file, statements, limit: o.limit, readOnly: o.readOnly,
+      timeoutMs: o.timeoutMs, maxCell: o.maxCell ?? 20_000 }, o.signal, (event) => {
+      if (event.kind === 'result') results.push(event.result);
+      return true;
+    });
     return results;
-  } catch (e) { throw withResults(e, results, o); } finally { db.close(); }
+  } catch (e) { throw withResults(e, results); }
 }
 
 // ---------- running ----------
@@ -485,7 +431,7 @@ function sqliteScript(c: DbConnection, statements: string[], o: RunOpts): QueryR
  * the database refused it because the run was read-only (it tried to write).
  */
 export class QueryError extends Error {
-  constructor(message: string, readonly results: QueryResult[], readonly index: number, readonly readOnlyRefusal = false) { super(message); }
+  constructor(message: string, readonly results: QueryResult[], readonly index: number, readonly readOnlyRefusal = false, readonly outcomeUnknown = false) { super(message); }
 }
 
 /** PostgreSQL 25006, MySQL/MariaDB 1792 (and 1290, --read-only), SQLite SQLITE_READONLY (8). */
@@ -499,7 +445,7 @@ function withResults(e: unknown, results: QueryResult[], o?: RunOpts): QueryErro
   const message = o?.signal?.aborted ? 'cancelled' : err.message || err.code || String(e);
   // MongoDB and Redis hand their results so far along with the error.
   const done = (e as { partial?: QueryResult[] }).partial ?? results;
-  return new QueryError(message, [...done], done.length, refusedAsReadOnly(err as never));
+  return new QueryError(message, [...done], done.length, refusedAsReadOnly(err as never), e instanceof SqliteWriteUnconfirmed);
 }
 
 // ---------- through SSH ----------
@@ -595,32 +541,18 @@ export async function streamStatement(c: DbConnection, sql: string, o: Omit<RunO
     return;
   }
   if (c.driver === 'sqlite') {
-    const db = sqliteOpen(c, true, ro.timeoutMs);
-    try {
-      const stmt = db.prepare(st);
-      const cols = stmt.columns();
-      if (!cols.length) throw noRows();
-      (stmt as any).setReturnArrays?.(true);
-      let started = false;
-      const start = async () => { if (!started) { started = true; await sink.columns(cols.map((col) => ({ name: col.name, type: col.type ?? '' }))); } };
-      let batch: unknown[][] = [];
-      for (const row of stmt.iterate() as Iterable<any>) {
-        batch.push(cells(Array.isArray(row) ? row : Object.values(row), maxCell));
-        if (batch.length >= STREAM_BATCH) {
-          await start();
-          const more = await sink.rows(batch);
-          batch = [];
-          if (!more) return;
-          checkAborted(ro);
-        }
-      }
-      await start();
-      if (batch.length) await sink.rows(batch);
-    } finally { db.close(); }
+    await runSqlite({ mode: 'stream', file: c.file, sql: st, batchSize: STREAM_BATCH,
+      timeoutMs: ro.timeoutMs, maxCell }, ro.signal, async (event, active) => {
+      if (event.kind !== 'batch') return true;
+      if (event.columns) await sink.columns(event.columns);
+      if (!active()) return false;
+      return event.rows.length ? sink.rows(event.rows) : true;
+    });
     return;
   }
   if (isNoSql(c.driver)) {
     const [r] = await runScript(c, st, { ...ro, limit: NOSQL_STREAM_MAX });
+    if (r && (r.truncated || r.rows.length > NOSQL_STREAM_MAX)) throw new Error(`The result exceeds the ${NOSQL_STREAM_MAX}-row download limit. Narrow the query and download again.`);
     if (!r?.columns.length) throw noRows();
     await sink.columns(r.columns);
     for (let i = 0; i < r.rows.length; i += STREAM_BATCH) if (!await sink.rows(r.rows.slice(i, i + STREAM_BATCH))) break;
@@ -787,17 +719,7 @@ export async function readSchema(c: DbConnection, timeoutMs = 30_000, only?: str
   if (c.driver === 'redis') return redisSchema(c, timeoutMs, only);
   const o: RunOpts = { readOnly: true, limit: MAX_TABLES * 50, timeoutMs, maxCell: 500 };
   if (c.driver === 'sqlite') {
-    const db = sqliteOpen(c, true, timeoutMs);
-    try {
-      if (only && only !== 'main') return { schemas: [] };
-      const tables = (db.prepare('SELECT name, type FROM sqlite_master WHERE type IN (\'table\', \'view\') AND name NOT LIKE \'sqlite_%\' ORDER BY name').all() as { name: string; type: string }[]).slice(0, MAX_TABLES);
-      const withColumns = !!only || tables.length <= INLINE_COLUMNS;
-      return { schemas: [{ name: 'main', loaded: withColumns, tables: tables.map((t) => ({
-        name: t.name, kind: t.type === 'view' ? 'view' as const : 'table' as const,
-        columns: withColumns ? (db.prepare(`PRAGMA table_info(${JSON.stringify(t.name)})`).all() as any[])
-          .map((col) => ({ name: col.name, type: col.type || '', nullable: !col.notnull, pk: col.pk > 0 })) : [],
-      })) }] };
-    } finally { db.close(); }
+    return runSqlite({ mode: 'schema', file: c.file, timeoutMs, only, maxTables: MAX_TABLES, inlineColumns: INLINE_COLUMNS });
   }
   const skip = SYSTEM_SCHEMAS[c.driver].map((s) => `'${s}'`).join(',');
   const my = isMy(c.driver);
@@ -894,9 +816,7 @@ export async function editRows(c: DbConnection, schema: string, table: string, e
   if (isNoSql(c.driver)) throw new Error('rows are edited in SQL databases only');
   const ref = tableRef(c, schema, table);
   const stmts = edits.map((e) => editSql(c.driver, ref, e));
-  const check = (i: number, n: number) => {
-    if (stmts[i]!.one && n !== 1) throw new Error(`change ${i + 1} matched ${n} rows instead of 1, so nothing was saved (was the row changed or deleted meanwhile?)`);
-  };
+  const check = (i: number, n: number) => checkEditCount(stmts[i]!.one, i, n);
   let total = 0;
   if (c.driver === 'postgres') {
     const client = pgClient(c, timeoutMs);
@@ -913,17 +833,7 @@ export async function editRows(c: DbConnection, schema: string, table: string, e
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { await client.end().catch(() => {}); }
   }
   if (c.driver === 'sqlite') {
-    const db = sqliteOpen(c, false, timeoutMs);
-    try {
-      db.exec('BEGIN');
-      for (const [i, s] of stmts.entries()) {
-        const n = Number(db.prepare(s.sql).run(...s.params).changes);
-        check(i, n);
-        total += n;
-      }
-      db.exec('COMMIT');
-      return total;
-    } catch (e) { try { db.exec('ROLLBACK'); } catch { /* not in a transaction */ } throw e; } finally { db.close(); }
+    return runSqlite({ mode: 'edit', file: c.file, timeoutMs, statements: stmts });
   }
   const conn = myConnection(c);
   // Each statement within the time PostgreSQL gets (a row lock held elsewhere would otherwise wait for ever).
@@ -957,12 +867,7 @@ export async function readDdl(c: DbConnection, schema: string, name: string): Pr
   if (c.driver === 'redis') throw new Error('Redis keys have no DDL');
   const q = (n: string) => quoteIdent(c.driver, n);
   if (c.driver === 'sqlite') {
-    const db = sqliteOpen(c, true, 10_000);
-    try {
-      const rows = db.prepare('SELECT type, sql FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL ORDER BY type = \'table\' DESC, type = \'view\' DESC, name').all(name) as { sql: string }[];
-      if (!rows.length) throw new Error(`no such table: ${name}`);
-      return `${rows.map((r) => r.sql.trim()).join(';\n\n')};\n`;
-    } finally { db.close(); }
+    return runSqlite({ mode: 'ddl', file: c.file, timeoutMs: 10_000, name });
   }
   if (isMy(c.driver)) {
     const [r] = await runScript(c, `SHOW CREATE TABLE ${q(schema)}.${q(name)}`, { readOnly: true, limit: 1, timeoutMs: 15_000, maxCell: 1_000_000 });

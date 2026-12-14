@@ -275,7 +275,7 @@ connections belong to the panel.
   selection or the statement at the cursor, `Ctrl Shift Enter` the whole console, statement by statement, stopping at
   the first error (the results before it stay). A statement returns at most the row limit (100, 500, 1000 or All, which is at most
   100 000; the rest is never fetched) and stops after two minutes; **Cancel** stops it sooner (PostgreSQL `pg_cancel_backend`, MySQL/MariaDB
-  `KILL QUERY`; SQLite runs to the end). `Shift Alt F` formats the selection or the console (sql-formatter). **History**
+  `KILL QUERY`, and termination of the SQLite query process). `Shift Alt F` formats the selection or the console (sql-formatter). **History**
   lists the last 300 runs of this browser, to insert or run again. Results stay in tabs below the console: a query
   on another table adds a tab, one on the same table (or the same query again) refreshes its tab, and statements
   that return no rows share an **Output** tab (at most 12 tabs; the oldest go). The maximize button (or
@@ -287,7 +287,10 @@ connections belong to the panel.
   runs its statement again, read-only, and writes the file as it reads (a batch at a time, never the whole result in
   memory), with no row limit and for up to 30 minutes; the browser saves it as it comes, and cancelling the download
   there cancels the statement. Excel stops at its last row (1 048 576); MongoDB and Redis results are read whole
-  first, up to 1 000 000 rows. Consoles are kept in the browser. Every run opens its own connection, so a
+  first. If the result exceeds 1 000 000 rows, the download reports the limit before creating a file.
+  On Node 22, external SQLite scripts and exports require 22.16 or later for statement column metadata.
+  Each gateway runs up to four external SQLite jobs at a time and queues up to sixteen more in arrival order.
+  A full queue rejects new jobs before execution. Consoles are kept in the browser. Every run opens its own connection, so a
   transaction lasts one run: `BEGIN; ...; COMMIT;` in one go.
 - **Every row at once**: an `UPDATE` or `DELETE` without a `WHERE` of its own (one in a string, a comment or a
   subquery does not count), and `TRUNCATE`, does not run straight away. The server holds the whole script and the
@@ -321,10 +324,13 @@ connections belong to the panel.
   `--append-system-prompt`, Codex: `developer_instructions`).
 - **Approval target and recovery**: a database approval records its original connection target. If that target changes,
   or an old approval has no target record, reject it and request a fresh approval. Before dispatch, its status is saved
-  as `executing`. After an interrupted execution it becomes `unknown`, remains visible, and cannot run again. Check
+  as `executing`. If execution is interrupted, the approval becomes `unknown` and cannot run again. For SQLite,
+  this includes a timeout or a lost worker connection after dispatch and before confirmation. Check
   the database and any backup to establish what happened before asking for another write. Anyone who may open it can **Dismiss**
   an `unknown` request to remove it from the active list. Its status becomes `dismissed`, with the original outcome
   retained in the recent approval history; dismissal neither runs the write nor confirms success or failure.
+  If Dalang cannot parse the stored approval history, it logs a warning and keeps the original data for repair.
+  The gateway can still start and serve database reads. Approvals resume after the stored history is valid again.
 - **Backups before an agent's write**: before an agent's write runs (on **Read and write**, or when someone approves
   it), Dalang reads the rows its `UPDATE`, `DELETE`, `TRUNCATE` and `DROP TABLE` statements are about to change (the
   same `WHERE`, joins and `WITH`; MongoDB: the documents its updates, deletes and drops match, only the one picked for
