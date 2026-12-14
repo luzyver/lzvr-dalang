@@ -3,7 +3,6 @@
 // in the Approvals view.
 import { useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
-import { showLogin } from './session.js';
 import { api } from './api.js';
 import { AsyncButton, Empty, Icon } from './ui.js';
 import { approvals, clickupApprovals, workspaceApprovals, workspaceApprovalError, refreshWorkspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
@@ -198,8 +197,7 @@ export function ApprovalsView() {
     <div class="thread"><div class="page">
       ${issue && html`<div class="card approval" role="status"><div class="card-body">
         <strong>Valid Workspace</strong>
-        ${issue === 'signin' ? html`<p>Requests made without signing in belong to the Dalang owner. Sign in as owner to review them.</p>
-          <button class="btn primary sm" onClick=${() => showLogin('', true)}>Sign in as owner</button>`
+        ${issue === 'denied' ? html`<p>Access denied. Check your Dalang credentials before trying again.</p>`
           : html`<p>${workspace.length ? 'Could not refresh Workspace approvals. Showing the last known requests.' : 'Could not load Workspace approvals.'}</p>
           <button class="btn sm" onClick=${refreshWorkspaceApprovals}>Try again</button>`}
       </div></div>`}

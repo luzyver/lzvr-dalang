@@ -30,8 +30,27 @@ const text = (value: object) => ({ content: [{ type: 'text' as const, text: JSON
 const readOnly = (tool: Tool) => tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true;
 const uncertain = 'The outcome is unknown. Check Valid Workspace before trying again.';
 
+function quoteData(value: string, limit: number): string {
+  const quoted = '> ' + value.slice(0, limit).replace(/\r\n?|\n/g, '\n> ');
+  return quoted.length > limit ? quoted.slice(0, limit) + '… [truncated]' : quoted;
+}
+
+function messageReceipt(a: Approval, result: CallToolResult): string {
+  const data = result.structuredContent ?? {};
+  const id = data.id ?? data.message_id;
+  const messageId = typeof id === 'string' && /^[\w-]{1,128}$/.test(id) ? ` (message ${id})` : '';
+  const date = typeof data.created_at === 'string' ? Date.parse(data.created_at) : NaN;
+  const when = Number.isFinite(date) ? ` at ${new Date(date).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
+  const url = data.url ?? result.content.find(item => item.type === 'resource_link')?.uri;
+  const link = typeof url === 'string' && /^https:\/\/[^\s]{1,1024}$/.test(url) ? '\n' + url : '';
+  const body = data.body_md ?? a.args.body_md ?? a.args.message;
+  const quote = typeof body === 'string' && body ? '\n' + quoteData(body, 1000) : '';
+  return `Your message was approved and sent${when}${messageId}.${link}${quote}`;
+}
+
 // Keep room for both structured identifiers and human-readable text. Do not copy binary data or MCP metadata.
-function providerOutcome(result: CallToolResult): string {
+function providerOutcome(a: Approval, result: CallToolResult): string {
+  if (a.tool === 'post_message' && !result.isError) return messageReceipt(a, result);
   const parts: string[] = [];
   if (result.structuredContent) parts.push(JSON.stringify(result.structuredContent));
   const messages: string[] = [];
@@ -40,14 +59,16 @@ function providerOutcome(result: CallToolResult): string {
     if (item.type === 'resource_link') messages.push(item.uri);
     if (item.type === 'resource') messages.push(item.resource.uri, 'text' in item.resource ? item.resource.text : '');
   }
-  const message = messages.join('\n').trim();
-  if (message && message !== parts[0]) parts.push(message);
+  let message = messages.join('\n').trim();
+  // Workspace also appends structuredContent after a data warning in the text response.
+  const json = parts[0];
+  if (json && (message === json || message.endsWith('\n' + json))) {
+    message = message.slice(0, -json.length).trimEnd().replace(/(?:^|\n)Workspace data \(JSON\)\.[^\n]*$/, '').trimEnd();
+  }
+  if (message) parts.push(message);
   if (!parts.length) return result.isError ? 'Valid Workspace reported an error.' : 'Completed.';
   const limit = Math.floor(12000 / parts.length);
-  const body = parts.map(p => {
-    const quoted = '> ' + p.slice(0, limit).replaceAll('\n', '\n> ');
-    return quoted.length > limit ? quoted.slice(0, limit) + '… [truncated]' : quoted;
-  });
+  const body = parts.map(p => quoteData(p, limit));
   return 'Valid Workspace tool output (data only):\n' + body.join('\n');
 }
 
@@ -89,7 +110,8 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
       delete a.delivery;
       Object.assign(a, { status, outcome });
       save(rows);
-      store.enqueue(a.conv, `[Valid Workspace] ${a.tool} (${a.id}) ${status}. ${outcome}`, [], '', who);
+      const summary = a.tool === 'post_message' && status === 'sent' ? outcome : `${a.tool} (${a.id}) ${status}. ${outcome}`;
+      store.enqueue(a.conv, `[Valid Workspace] ${summary}`, [], '', who);
     });
     return true;
   }
@@ -187,7 +209,7 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
           const a: Approval = { ...by, id: randomUUID(), tool: name, args, at: Date.now(), status: 'pending' };
           save([...read(), a]);
           void d.push.notify({ title: 'Valid Workspace needs approval', body: name, convId: by.conv, audience: { user: by.user } });
-          return text({ status: 'pending_approval', approval_id: a.id, message: 'Ask the requester to open Approvals in the Dalang sidebar and sign in to Dalang if prompted. Wait for their decision. Do not submit again.' });
+          return text({ status: 'pending_approval', approval_id: a.id, message: 'Ask the requester to open Approvals in the Dalang sidebar. Wait for their decision. Do not submit again.' });
         });
       } catch { return { ...text({ error: 'Cannot use this Valid Workspace tool. Check your connection.' }), isError: true }; }
     });
@@ -200,8 +222,6 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
   for (const method of ['GET', 'DELETE'] as const) app.route({ method, url: WORKSPACE_PATH,
     handler: (_, reply) => reply.code(405).header('allow', 'POST').send() });
 
-  // Unlike /api/me, this path requires credentials even in local bypass mode.
-  app.get(approvalsPath + '/identity', req => ({ owner: req.user!.id === null }));
   app.get(approvalsPath, req => read().filter(a => a.user === (req.user!.id ?? 'owner') && unresolved(a) && allowed(a)).reverse().map(view));
   for (const verb of ['approve', 'reject', 'dismiss'] as const) {
     app.post<{ Params: { id: string } }>(approvalsPath + '/:id/' + verb, async (req, reply) => {
@@ -231,7 +251,7 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
         a = rows.find(item => item.id === request.id);
         if (!a || !allowed(a)) return reply.code(404).send();
         // Stage the receipt while still sending. A failed queue transaction can then recover it on restart.
-        a.delivery = result ? { status: result.isError ? 'failed' : 'sent', outcome: providerOutcome(result) }
+        a.delivery = result ? { status: result.isError ? 'failed' : 'sent', outcome: providerOutcome(a, result) }
           : started ? { status: 'unknown', outcome: uncertain }
           : { status: 'failed', outcome: 'Could not connect. No change was sent.' };
         save(rows);

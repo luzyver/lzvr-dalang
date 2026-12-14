@@ -225,8 +225,12 @@ The cooldown also applies to unknown addresses. Delivery runs in the background:
 server and does not change the public response.
 `MAIL_FROM` sets the sender (default: the mailer's). Without `MAILER_URL` the screen falls back to the access token.
 
-**Local development:** `AUTH_BYPASS=true` skips sign-in entirely: every request is the owner. It is refused at start
+**Local development:** `AUTH_BYPASS=true` lets requests without credentials act as the owner. It is refused at start
 unless `HOST` is a loopback address (`127.0.0.1`, `::1`, `localhost`). Never set it on the VM.
+An invalid or expired token is rejected. The panel stays on the sign-in screen when a session expires.
+With bypass enabled, any person or process that can reach the local panel without credentials can see and
+decide the owner's ClickUp and Valid Workspace approvals. This includes local agents. Keep bypass off on
+shared machines. Signed-in members still see only their own approvals.
 
 ## Users
 

@@ -4,7 +4,17 @@ import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { publicApi, tokenStore } from './api.js';
 import { Logo, Spinner } from './ui.js';
-import { loginMessage, signingInForApprovals, startSession } from './session.js';
+import { loginMessage, startSession } from './session.js';
+
+export async function checkLoginToken(token) {
+  // Not api(): a 401 there would rebuild this screen and lose the message below.
+  const res = await fetch('/api/projects', { headers: { authorization: `Bearer ${token}` } }).catch(() => null);
+  if (!res) throw new Error('Cannot reach the server');
+  if (res.ok) return;
+  if (res.status === 401 || res.status === 403) throw new Error('Wrong token');
+  if (res.status === 429) throw new Error('Too many attempts, wait a minute');
+  throw new Error('Could not verify your account. Try again later.');
+}
 
 export function Login() {
   const [email, setEmail] = useState('');
@@ -18,7 +28,7 @@ export function Login() {
   const [status, setStatus] = useState({ email: true });
   useEffect(() => {
     publicApi('/api/auth/status').then((s) => {
-      if (s.bypass && !signingInForApprovals.value) { startSession(); return; } // AUTH_BYPASS (local development): nothing to sign in with
+      // Only bootSession may start anonymously. A rejected login must stay on this screen.
       setStatus(s);
       if (!s.email) setUseToken(true);
     }).catch(() => {});
@@ -50,22 +60,6 @@ export function Login() {
       }
     });
   };
-  const finishLogin = async (token, verifiedByEmail = false) => {
-    const ownerRequired = signingInForApprovals.value;
-    if (ownerRequired || !verifiedByEmail) {
-      // Check before persisting a credential. A member can also get a 200 listing their own approvals.
-      const check = ownerRequired ? '/api/valid-workspace/approvals/identity' : '/api/projects';
-      const res = await fetch(check, { headers: { authorization: `Bearer ${token}` } }).catch(() => null);
-      if (!res) throw new Error('Cannot reach the server');
-      if (res.status === 429) throw new Error('Too many attempts, wait a minute');
-      if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'Wrong token' : 'Could not verify your account');
-      if (ownerRequired && (await res.json()).owner !== true) {
-        throw new Error('This account is not the Dalang owner. Use the owner’s email or access token.');
-      }
-    }
-    tokenStore.set(token);
-    startSession();
-  };
   const verify = (e) => {
     e.preventDefault();
     if (!code.trim()) return;
@@ -73,14 +67,19 @@ export function Login() {
       const r = await publicApi('/api/auth/otp/verify', { email: email.trim(), code: code.trim() }).catch((err) => {
         throw new Error(/too many|429/i.test(err.message) ? 'Too many attempts, wait a minute' : 'Wrong or expired code');
       });
-      await finishLogin(r.token, true);
+      tokenStore.set(r.token);
+      startSession();
     });
   };
   const signInToken = (e) => {
     e.preventDefault();
     const t = token.trim();
     if (!t) return;
-    run(() => finishLogin(t));
+    run(async () => {
+      await checkLoginToken(t);
+      tokenStore.set(t);
+      startSession();
+    });
   };
 
   // One form: Send code mails the code, Sign in (or Enter) trades it in.
@@ -107,7 +106,7 @@ export function Login() {
   return html`<div class="login-screen">
     <div class="login">
       <${Logo} size=${44} />
-      <div><h1>Sign in to Dalang</h1><p class="dim">${signingInForApprovals.value ? 'Sign in as the Dalang owner to review Workspace requests made without signing in.' : 'The control room for your coding agents.'}</p></div>
+      <div><h1>Sign in to Dalang</h1><p class="dim">The control room for your coding agents.</p></div>
       ${useToken ? tokenForm : emailForm}
       ${status.email && html`<button class="btn ghost sm" type="button" onClick=${() => { setUseToken(!useToken); setError(''); }}>
         ${useToken ? 'Sign in with email' : 'Use an access token'}</button>`}

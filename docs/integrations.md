@@ -203,7 +203,8 @@ Changes and tools with missing or conflicting read-only hints wait for personal 
 **Approvals**. Check the tool name and complete arguments before selecting **Approve** or **Reject**.
 Only the requesting user can decide while they have access to the chat. Removing access or deleting the chat
 cancels pending requests. Reconnecting or disabling writes invalidates outstanding requests.
-The original chat receives the result, including text, IDs, links and provider errors, capped at about
+For a sent message, the original chat receives a short confirmation with the time, message ID and link
+when available, plus up to 1,000 characters of quoted text. Other results include text, IDs, links and provider errors, capped at about
 12,000 characters. Binary attachments are omitted. People who can open that chat can see the result.
 After a restart, Dalang delivers any saved result still waiting to reach the chat. It never repeats the Workspace
 action automatically. If the action was interrupted before Dalang saved the result, its status is **Unknown**.

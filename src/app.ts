@@ -189,12 +189,18 @@ export function buildApp(
     const agentConv = m && path === '/mcp' ? dispatcher.mcpConversation(m[1]!) : null;
     if (agentConv) { req.mcpConv = agentConv; req.mcpAuthor = dispatcher.mcpAuthor(m![1]!); return; }
 
-    // Local development (AUTH_BYPASS): whoever calls is the owner. loadConfig refuses it unless HOST is loopback.
-    // A local agent can reach the development panel too. Require a real user for personal approvals.
-    if (cfg.authBypass && req.routeOptions.url?.startsWith('/api/valid-workspace/approvals')) {
-      return reply.code(403).send({ error: 'Sign in to manage Valid Workspace approvals.' });
+    // Local bypass is anonymous only. Browsers trim the panel's empty "Bearer " header.
+    // A supplied credential that failed resolution must never inherit the owner's identity.
+    if (cfg.authBypass) {
+      const auth = req.headers.authorization?.trim();
+      if (!auth || auth === 'Bearer') {
+        req.user = { id: null, name: 'owner', main: false };
+        return;
+      }
+      if (/^\/api\/(clickup|valid-workspace)\/approvals(?:\/|$)/.test(req.routeOptions.url ?? '')) {
+        return reply.code(403).send({ error: 'Invalid credentials for personal approvals.' });
+      }
     }
-    if (cfg.authBypass) { req.user = { id: null, name: 'owner', main: false }; return; }
 
     noteFailure(req.ip);
     return reply.code(401).send({ error: 'unauthorized' });
@@ -265,7 +271,7 @@ export function buildApp(
   const chatAccess = (req: FastifyRequest, convId: string) => {
     const user = req.user!;
     const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
-    const bypass = cfg.authBypass && (!token || !resolveUser(token, Date.now()));
+    const bypass = cfg.authBypass && !token;
     const expires = token && store.getSession(sessionHash(token), Date.now())?.expires_at;
     const valid = () => {
       const current = bypass ? user : token && resolveUser(token, Date.now());

@@ -10,9 +10,7 @@ export const session = signal('checking');
 export const loginMessage = signal('');
 let timer = 0;
 
-export const signingInForApprovals = signal(false);
-export function showLogin(message = '', forApprovals = false) {
-  signingInForApprovals.value = forApprovals;
+export function showLogin(message = '') {
   clearInterval(timer);
   tokenStore.clear();
   batch(() => {
@@ -39,10 +37,6 @@ export async function startSession() {
   const sql = location.pathname.startsWith('/sql');
   batch(() => {
     me.value = user;
-    if (signingInForApprovals.value) {
-      route.value = { view: 'approvals' };
-      signingInForApprovals.value = false;
-    }
     if (code) route.value = { view: 'code', id: fromHash[1] };
     else if (sql) route.value = { view: 'sql' };
     session.value = 'in';

@@ -241,7 +241,7 @@ export function refreshWorkspaceApprovals({ poll = false } = {}) {
   }, err => {
     if (me.value === user) batch(() => {
       if (err.status === 403 || err instanceof Unauthorized) workspaceApprovals.value = [];
-      workspaceApprovalError.value = err.status === 403 ? 'signin' : 'unavailable';
+      workspaceApprovalError.value = err.status === 403 ? 'denied' : 'unavailable';
     });
   }).finally(() => {
     if (workspaceRequest === request) workspaceRequest = null;
@@ -259,7 +259,9 @@ export async function refreshApprovals({ poll = false } = {}) {
     const clickup = await api('/api/clickup/approvals');
     if (stale()) return;
     clickupApprovals.value = clickup;
-  } catch { /* retried on the next tick */ }
+  } catch (err) {
+    if (!stale() && err.status === 403) clickupApprovals.value = [];
+  }
   if (stale()) return;
   try {
     const [chats, dbs, ssh] = await Promise.all([api('/api/approvals'), api('/api/db/approvals'), api('/api/ssh/approvals')]);

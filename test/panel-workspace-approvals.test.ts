@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('shows a sign-in requirement instead of hiding a blocked Workspace list and clears stale cards', async () => {
+it('shows an access error instead of hiding a blocked Workspace list and clears stale cards', async () => {
   vi.stubGlobal('innerWidth', 1440);
   vi.stubGlobal('localStorage', { getItem: () => null });
   // @ts-expect-error The panel modules are plain JavaScript.
@@ -16,7 +16,7 @@ it('shows a sign-in requirement instead of hiding a blocked Workspace list and c
   store.workspaceApprovals.value = [{ id: 'old' }];
   await store.refreshApprovals();
   expect(store.workspaceApprovals.value).toEqual([]);
-  expect(store.workspaceApprovalError.value).toBe('signin');
+  expect(store.workspaceApprovalError.value).toBe('denied');
   status = 200;
   await store.refreshApprovals();
   expect(store.workspaceApprovalError.value).toBe('');

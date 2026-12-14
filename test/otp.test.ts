@@ -1,9 +1,10 @@
+import { createClickUpApproval } from '../src/clickup-approvals.js';
 import { describe, expect, it, vi } from 'vitest';
 import { sessionHash } from '../src/auth.js';
 import { loadConfig } from '../src/config.js';
 import type { Mail } from '../src/otp.js';
 import { AUTH } from './helpers.js';
-import { bearer, setupApp } from './setup-app.js';
+import { bearer, mkUser, setupApp } from './setup-app.js';
 
 function withMail(cfg: Record<string, unknown> = {}, sendMail?: (m: Mail) => Promise<void>) {
   const sent: Mail[] = [];
@@ -168,7 +169,51 @@ describe('email sign-in (OTP)', () => {
 });
 
 describe('AUTH_BYPASS', () => {
-  it('makes every request the owner', async () => {
+  it('keeps ClickUp approvals separate for local owner and member sessions', async () => {
+    const t = setupApp({}, { cfg: { authBypass: true } });
+    const member = await mkUser(t, 'sari');
+    const own = (user: string) => createClickUpApproval(t.store, { user, content: 'draft', conv: null, who: user });
+    const ownerCard = own('owner');
+    const memberCard = own(member.id);
+    const url = '/api/clickup/approvals';
+    const headers = { authorization: 'Bearer ' + member.token };
+    expect((await t.app.inject({ url })).json()).toMatchObject([{ id: ownerCard.id }]);
+    expect((await t.app.inject({ url, headers })).json()).toMatchObject([{ id: memberCard.id }]);
+    expect((await t.app.inject({ url, headers: { authorization: 'Bearer expired' } })).statusCode).toBe(403);
+    for (const verb of ['approve', 'reject', 'dismiss']) {
+      expect((await t.app.inject({ method: 'POST', url: `${url}/${memberCard.id}/${verb}` })).statusCode).toBe(404);
+      expect((await t.app.inject({ method: 'POST', url: `${url}/${ownerCard.id}/${verb}`, headers })).statusCode).toBe(404);
+    }
+    expect((await t.app.inject({ method: 'POST', url: `${url}/${ownerCard.id}/reject` })).json().status).toBe('rejected');
+    await t.app.close();
+  });
+
+  it('rejects an expired member session before resolving identity or queueing a chat as owner', async () => {
+    const t = setupApp({}, { cfg: { authBypass: true } });
+    const member = await mkUser(t, 'sari');
+    const conv = t.store.createConversation(t.store.createProject('shared', t.root).id);
+    const kick = vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+    const send = (headers: Record<string, string>) => t.app.inject({
+      method: 'POST', url: `/api/conversations/${conv.id}/prompts`, headers, payload: { prompt: 'hello' },
+    });
+    t.store.createSession(sessionHash('expired'), Date.now() - 1000, member.id);
+    const expired = bearer('expired');
+    for (const url of ['/api/me', '/api/projects']) {
+      expect((await t.app.inject({ url, headers: expired })).statusCode).toBe(401);
+    }
+    expect((await send(expired)).statusCode).toBe(401);
+    expect(t.store.listQueue(conv.id)).toEqual([]);
+    expect(kick).not.toHaveBeenCalled();
+    expect((await send(bearer(member.token))).statusCode).toBe(202);
+    expect(t.store.popQueue(conv.id)).toMatchObject({ author: member.name, author_key: member.id });
+    for (const anonymous of [{}, bearer('')]) {
+      expect((await send(anonymous)).statusCode).toBe(202);
+      expect(t.store.popQueue(conv.id)).toMatchObject({ author: 'owner', author_key: 'owner' });
+    }
+    await t.app.close();
+  });
+
+  it('makes an anonymous local request the owner', async () => {
     const t = setupApp({}, { cfg: { authBypass: true } });
     expect((await t.app.inject({ url: '/api/me' })).json()).toEqual({ name: 'owner', main: false });
     expect((await t.app.inject({ url: '/api/auth/status' })).json()).toMatchObject({ bypass: true });
