@@ -1,25 +1,35 @@
 let unauthorizedHandler = () => {};
 export const setUnauthorizedHandler = (fn) => { unauthorizedHandler = fn; };
-export const handleUnauthorized = () => unauthorizedHandler();
+let sessionVersion = 0;
 
 export const tokenStore = {
   get() { try { return localStorage.getItem('lzvr_token') || ''; } catch { return ''; } },
-  set(t) { try { localStorage.setItem('lzvr_token', t); } catch { /* private mode: login lasts until reload */ memoryToken = t; } },
-  clear() { try { localStorage.removeItem('lzvr_token'); } catch { /* ignore */ } memoryToken = ''; },
+  set(t) { sessionVersion++; try { localStorage.setItem('lzvr_token', t); } catch { /* private mode: login lasts until reload */ memoryToken = t; } },
+  clear() { sessionVersion++; try { localStorage.removeItem('lzvr_token'); } catch { /* ignore */ } memoryToken = ''; },
 };
 let memoryToken = '';
 export const currentToken = () => tokenStore.get() || memoryToken;
 
 export class Unauthorized extends Error {}
 
+/** A late 401 must not sign out a newer session, even if it reused the same access token. */
+export async function sessionFetch(path, options = {}) {
+  const version = sessionVersion;
+  const token = currentToken();
+  const headers = { ...options.headers, authorization: `Bearer ${token}` };
+  const res = await fetch(path, { ...options, headers });
+  if (res.status === 401 && version === sessionVersion && token === currentToken()) unauthorizedHandler();
+  return res;
+}
+
 /** `signal`: aborting it stops waiting (fetch rejects with an AbortError) and closes the request. */
 export async function api(path, { method = 'GET', body, form, signal } = {}) {
-  const headers = { authorization: `Bearer ${currentToken()}` };
+  const headers = {};
   let payload;
   if (form) payload = form;
   else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
-  const res = await fetch(path, { method, headers, body: payload, signal });
-  if (res.status === 401) { handleUnauthorized(); throw new Unauthorized(); }
+  const res = await sessionFetch(path, { method, headers, body: payload, signal });
+  if (res.status === 401) throw new Unauthorized();
   if (!res.ok) {
     let msg = res.statusText;
     let detail;
@@ -45,8 +55,8 @@ export async function publicApi(path, body) {
 
 /** A file from the API as a Blob: an <img> or a link cannot send the bearer token itself. */
 export async function fetchBlob(path) {
-  const res = await fetch(path, { headers: { authorization: `Bearer ${currentToken()}` } });
-  if (res.status === 401) { handleUnauthorized(); throw new Unauthorized(); }
+  const res = await sessionFetch(path);
+  if (res.status === 401) throw new Unauthorized();
   if (!res.ok) {
     let message = res.statusText;
     try { message = (await res.json()).error || message; } catch { /* not JSON */ }

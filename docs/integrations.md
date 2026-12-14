@@ -178,9 +178,41 @@ Existing OAuth connections are retained. After upgrading, save a personal API ke
 
 The agent in the chat needs `MCP_INJECT=1` to reach the gateway. A history request has a budget of 250 ClickUp requests and reports unread channels when it reaches that budget.
 
+## Valid Workspace
+
+Each user opens **Settings → MCP → Valid Workspace → Connect read-only** and signs in at
+`workspace.val.id`. Open the panel over HTTPS or on localhost. If you set `LZVR_ORIGIN`, use that address.
+Dalang registers the OAuth client automatically and uses PKCE. No API key is required.
+
+Dalang stores tokens encrypted per user ID and refreshes them before a turn when needed. Codex and Claude Code
+get the `dalang_validworkspace` server at `https://workspace.val.id/mcp` with the sender's credentials. A user without
+a connection gets no personal server. **Disconnect** only removes your connection. Deleting a Dalang user
+also removes that user's connection. Queued and resumed prompts keep the original sender's ID. Older prompts
+without a verified ID run without a personal connection.
+
+If a custom server already uses the personal server's name or token variable, Dalang adds a numeric suffix
+to the personal server's name. Custom names and credentials stay unchanged. A personal connection takes
+precedence over a custom server named `validworkspace`. If authorization is revoked, Dalang forgets the
+tokens and asks you to sign in again. It keeps that shared server out of your turns while you reconnect.
+
+Write access is off by default. The owner can select **Allow write access for everyone**. Each user must then
+choose **Connect with write access** and consent in Valid Workspace. Existing read-only connections stay read-only.
+For write-enabled accounts, Dalang gives the CLI a local, per-turn MCP ticket. The OAuth token stays on
+the server. Dalang checks the tool metadata from Valid Workspace. Explicitly read-only tools run immediately.
+Changes and tools with missing or conflicting read-only hints wait for personal approval in the chat and
+**Approvals**. Check the tool name and complete arguments before selecting **Approve** or **Reject**.
+Only the requesting user can decide while they have access to the chat. Removing access or deleting the chat
+cancels pending requests. Reconnecting or disabling writes invalidates outstanding requests.
+For a sent message, the original chat receives a short confirmation with the time, message ID and link
+when available, plus up to 1,000 characters of quoted text. Other results include text, IDs, links and provider errors, capped at about
+12,000 characters. Binary attachments are omitted. People who can open that chat can see the result.
+After a restart, Dalang delivers any saved result still waiting to reach the chat. It never repeats the Workspace
+action automatically. If the action was interrupted before Dalang saved the result, its status is **Unknown**.
+Check Valid Workspace before dismissing it.
+
 ## Other MCP servers
 
-For the owner, **Settings → MCP** has a tab for ClickUp, one for every other MCP server the agents get next to this
+For the owner, **Settings → MCP** has tabs for ClickUp and Valid Workspace, one for every other MCP server the agents get next to this
 gateway's own (for Codex and Claude Code alike), and **Add**: an HTTP server (URL and an optional bearer token) or a
 command started over stdio (command, arguments, environment). **Add** offers Context7, Playwright and Sentry
 filled in; every field can be changed. In a server's tab a switch turns it off without forgetting it.

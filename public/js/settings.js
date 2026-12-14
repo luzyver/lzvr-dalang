@@ -1,5 +1,5 @@
 // The Settings dialog: appearance and this device for everyone; defaults, project memory, accounts and users;
-// Git & forges for everyone (the owner: the server's setup) and MCP (everyone: their own ClickUp; the owner: other servers too).
+// Git & forges for everyone (the owner: the server's setup) and MCP (everyone: their own ClickUp and Valid Workspace; the owner: other servers too).
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';

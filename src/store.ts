@@ -130,6 +130,8 @@ export interface QueueItem {
   from_turn: number | null;
   /** Set on the turn a restart cut off, queued again so it continues in the same session after the restart. */
   resume?: boolean;
+  /** Sender at enqueue time. Never infer a missing ID from a potentially reused name on dispatch. */
+  author_key: string;
   /** Stable account key to recheck before a scheduled prompt starts or resumes. */
   schedule_creator?: string;
   /**
@@ -198,7 +200,7 @@ const likeTerm = (t: string) => `%${t.replace(/[\\%_]/g, '\\$&')}%`;
 type ScheduleRow = Omit<Schedule, 'enabled'> & { enabled: number };
 const toSchedule = <T extends ScheduleRow>(r: T): Omit<T, 'enabled'> & { enabled: boolean } => ({ ...r, enabled: !!r.enabled });
 
-interface QueueRow { schedule_creator: string; id: number; conversation_id: string; prompt: string; attachments: string; author: string; on_behalf: string; from_conv: string; from_turn: number | null; resume: number; kind: string }
+interface QueueRow { author_key: string; schedule_creator: string; id: number; conversation_id: string; prompt: string; attachments: string; author: string; on_behalf: string; from_conv: string; from_turn: number | null; resume: number; kind: string }
 const toItem = ({ resume, kind, schedule_creator, ...r }: QueueRow): QueueItem =>
   ({ ...r, ...(schedule_creator && { schedule_creator }), attachments: JSON.parse(r.attachments) as string[], ...(resume ? { resume: true } : {}), ...(kind === 'report' ? { kind } : {}) });
 
@@ -301,6 +303,10 @@ export class Store {
             SELECT CASE WHEN MIN(creator_key)='' THEN 'revoked' ELSE MIN(creator_key) END FROM schedules
             WHERE conversation_id=${table}.conversation_id AND prompt=${table}.prompt AND created_by=${table}.author
           ), '') WHERE author<>''`);
+        }
+        if (this.ensureColumn(table, 'author_key', "TEXT NOT NULL DEFAULT ''")) {
+          // Even a pre-existing schedule_creator may be a text match from an earlier upgrade.
+          this.run(`UPDATE ${table} SET author_key='owner' WHERE author='owner'`);
         }
       }
     });
@@ -613,22 +619,24 @@ export class Store {
   setBackend(id: string, backend: Backend): void {
     this.run("UPDATE conversations SET backend=?, thread_id=NULL, model='', effort='' WHERE id=? AND backend<>?", backend, id, backend);
   }
-  enqueue(convId: string, prompt: string, attachments: string[], author = '', onBehalf = author, fromConv = '', kind: QueueItem['kind'] = undefined, scheduleCreator = ''): number {
-    const r = this.run(`INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,kind,schedule_creator)
-      VALUES (?,?,?,?,?,?,(SELECT MAX(id) FROM turns WHERE conversation_id=?),?,?)`,
-      convId, prompt, JSON.stringify(attachments), author, onBehalf, fromConv, fromConv, kind ?? '', scheduleCreator);
+  enqueue(convId: string, prompt: string, attachments: string[], author = '', onBehalf = author, fromConv = '', kind: QueueItem['kind'] = undefined, scheduleCreator = '', authorKey = scheduleCreator || this.userKeyOf(author)): number {
+    const r = this.run(`INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,kind,schedule_creator,author_key)
+      VALUES (?,?,?,?,?,?,(SELECT MAX(id) FROM turns WHERE conversation_id=?),?,?,?)`,
+      convId, prompt, JSON.stringify(attachments), author, onBehalf, fromConv, fromConv, kind ?? '', scheduleCreator, authorKey);
     return Number(r.lastInsertRowid);
   }
   /** Queue a turn a restart cut off again, ahead of what was waiting behind it (see QueueItem.resume). */
   requeueResume(item: QueueItem): void {
     this.atomically(() => {
-      this.run('INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator) VALUES (?,?,?,?,?,?,?,1,?,?)',
-        item.conversation_id, item.prompt, JSON.stringify(item.attachments), item.author, item.on_behalf, item.from_conv, item.from_turn ?? null, item.kind ?? '', item.schedule_creator ?? '');
+      this.run('INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key) VALUES (?,?,?,?,?,?,?,1,?,?,?)',
+        item.conversation_id, item.prompt, JSON.stringify(item.attachments), item.author, item.on_behalf, item.from_conv, item.from_turn ?? null, item.kind ?? '', item.schedule_creator ?? '', item.author_key);
       this.endRunning(item.conversation_id); // queued again already: a crash before the turn is gone must not add a second
     });
   }
-  listQueue(convId: string): QueueItem[] {
-    return this.all<QueueRow>('SELECT * FROM queue WHERE conversation_id=? ORDER BY resume DESC, id', convId).map(toItem);
+  listQueue(convId: string): Omit<QueueItem, 'author_key'>[] {
+    // The panel and MCP list the queue. Only the dispatcher needs the account ID.
+    return this.all<QueueRow>('SELECT * FROM queue WHERE conversation_id=? ORDER BY resume DESC, id', convId)
+      .map(toItem).map(({ author_key, ...item }) => item);
   }
   /** The chat a queued prompt waits in, or null. */
   queueConversation(id: number): string | null {
@@ -648,8 +656,8 @@ export class Store {
     }
     if (!row) return null;
     this.atomically(() => {
-      this.run(`INSERT OR REPLACE INTO running_items (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator)
-        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator FROM queue WHERE id=?`, row.id);
+      this.run(`INSERT OR REPLACE INTO running_items (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key)
+        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key FROM queue WHERE id=?`, row.id);
       this.run('DELETE FROM queue WHERE id=?', row.id);
     });
     return toItem(row);
@@ -665,7 +673,8 @@ export class Store {
     if (held) this.run('INSERT OR IGNORE INTO held_chats (conversation_id) VALUES (?)', convId);
     else this.run('DELETE FROM held_chats WHERE conversation_id=?', convId);
   }
-  private atomically(fn: () => void): void {
+  /** Run synchronous store changes in a single, nestable SQLite transaction. */
+  atomically(fn: () => void): void {
     this.db.exec('SAVEPOINT atomically');
     try { fn(); this.db.exec('RELEASE atomically'); } catch (e) { this.db.exec('ROLLBACK TO atomically; RELEASE atomically'); throw e; }
   }
@@ -921,8 +930,8 @@ export class Store {
    */
   resetRunning(): string[] {
     this.atomically(() => {
-      this.run(`INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator)
-        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,1,kind,schedule_creator FROM running_items WHERE resume=0 ORDER BY rowid`);
+      this.run(`INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key)
+        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,1,kind,schedule_creator,author_key FROM running_items WHERE resume=0 ORDER BY rowid`);
       this.run('DELETE FROM running_items');
     });
     // Close each stale turn in the event stream too, or a replaying client would show it as still live.

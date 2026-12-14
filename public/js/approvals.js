@@ -5,7 +5,7 @@ import { useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, Empty, Icon } from './ui.js';
-import { approvals, clickupApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
+import { approvals, clickupApprovals, workspaceApprovals, workspaceApprovalError, refreshWorkspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
 
 const size = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
@@ -101,30 +101,85 @@ function ClickUpWhere({ d }) {
   </div>`;
 }
 
-/** A change to ClickUp an agent wants to make as you (a task, a comment, time, a Doc): what it does, then Approve makes it. */
-function ClickUpChangeCard({ a, showChat }) {
+const workspaceLabel = key => key.replaceAll('_', ' ').replace(/\bids?\b/g, word => word === 'ids' ? 'IDs' : 'ID').replace(/^./, c => c.toUpperCase());
+
+const WORKSPACE_PREVIEW_ROWS = 6;
+
+// Count all leaf fields, but only build labels and rows for the visible preview.
+function workspacePreview({ tool, args }, body) {
+  const details = [];
+  let remaining = 0;
+  function visit(value, label) {
+    if (value !== null && typeof value === 'object') {
+      const list = Array.isArray(value);
+      const keys = list ? null : Object.keys(value);
+      const size = list ? value.length : keys.length;
+      for (let i = 0; i < size; i++) {
+        const key = list ? i : keys[i];
+        const child = details.length === WORKSPACE_PREVIEW_ROWS ? '' :
+          list ? `${label} [${i + 1}]` : `${label} / ${workspaceLabel(key)}`;
+        visit(value[key], child);
+      }
+      if (size) return;
+      value = list ? 'Empty list' : 'Empty object';
+    }
+    if (details.length === WORKSPACE_PREVIEW_ROWS) remaining++;
+    else details.push({ label, value: value === '' ? 'Empty text' : String(value) });
+  }
+  // A long mention list must never push the message destination out of the preview.
+  const pinStream = tool === 'post_message' && Object.hasOwn(args, 'stream_id');
+  if (pinStream) visit(args.stream_id, 'Stream ID');
+  for (const key of Object.keys(args)) {
+    if (pinStream && key === 'stream_id') continue;
+    if (key !== body && key !== 'idempotency_key') visit(args[key], workspaceLabel(key));
+  }
+  return { details, remaining };
+}
+
+/** The exact, immutable request remains available under Technical details. */
+export function WorkspaceApprovalCard({ a, showChat }) {
+  const args = a.args;
+  const body = a.tool === 'post_message' && ['body_md', 'message'].find(key => typeof args[key] === 'string');
+  const action = {
+    title: workspaceLabel(a.tool),
+    message: body ? args[body] : undefined,
+    ...workspacePreview(a, body),
+  };
+  return html`<${ChangeCard} a=${{ ...a, action }} showChat=${showChat} workspace />`;
+}
+
+function ChangeCard({ a, showChat, workspace = false }) {
+  const message = workspace && a.tool === 'post_message';
+  const service = workspace ? 'Valid Workspace' : 'ClickUp';
+  const provider = workspace ? 'valid-workspace' : 'clickup';
   const decide = (verb) => guarded(async () => {
-    const r = await api(`/api/clickup/approvals/${a.id}/${verb}`, { method: 'POST' });
-    if (verb === 'approve') toast(r.status === 'sent' ? 'Done in ClickUp' : `It may not have been done: ${r.outcome}`, r.status === 'sent' ? 'ok' : 'err');
+    const r = await api(`/api/${provider}/approvals/${a.id}/${verb}`, { method: 'POST' });
+    if (verb === 'approve') toast(r.status === 'sent' ? `Done in ${service}` : `It may not have been done: ${r.outcome}`, r.status === 'sent' ? 'ok' : 'err');
     await refreshApprovals();
   });
   const pending = a.status === 'pending';
   return html`<div class="card approval">
-    <div class="card-icon"><${Icon} name="circle-check" /></div>
+    <div class="card-icon"><${Icon} name=${message ? 'message-square' : 'circle-check'} /></div>
     <div class="card-body">
-      <strong>${a.who || 'An agent'} wants to change ClickUp as you
+      <strong>${a.who || 'An agent'} wants to ${message ? 'send a Valid Workspace message' : `change ${service}`} as you
         ${showChat && a.conv && html` from <a onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</a>`}</strong>
-      <div>${a.action.title}${a.action.url && html` <a class="small" href=${a.action.url} target="_blank" rel="noopener">open</a>`}</div>
-      ${a.action.details.length > 0 && html`<div class="small">
-        ${a.action.details.map((d) => html`<div><span class="dim">${d.label}</span> <span style="white-space: pre-wrap">${d.value}</span></div>`)}
+      ${!message && html`<div>${a.action.title}${a.action.url && html` <a class="small" href=${a.action.url} target="_blank" rel="noopener">open</a>`}</div>`}
+      ${a.action.details.length > 0 && html`<div class=${workspace ? 'small workspace-preview' : 'small'}>
+        ${a.action.details.map((d) => html`<div><span class="dim">${d.label}</span> <span style="white-space: pre-wrap; overflow-wrap: anywhere">${d.value}</span></div>`)}
       </div>`}
+      ${a.action.message !== undefined && html`<div class="card-text workspace-message">${a.action.message || 'Empty message'}</div>`}
+      ${workspace && html`<details class="workspace-details small">
+        <summary>Technical details${a.action.remaining > 0 && ` (${a.action.remaining} more ${a.action.remaining === 1 ? 'item' : 'items'})`}</summary>
+        <div class="mono">${a.tool}</div>
+        <pre class="card-text mono">${JSON.stringify(a.args, null, 2)}</pre>
+      </details>`}
       ${!pending ? html`<p class="sql-warning">${a.status === 'sending' ? 'Being done now. It cannot be done twice.' : a.outcome}</p>
-      ${a.status === 'unknown' && html`<span class="dim small">Dismiss closes this request without doing it again. Check ClickUp for whether it was done.</span>
+      ${a.status === 'unknown' && html`<span class="dim small">Dismiss closes this request without doing it again. Check ${service} for whether it was done.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('dismiss')}>Dismiss<//>
-      </div>`}` : html`<span class="dim small">Approve makes this change now as you; others see it at once. The outcome goes back to the chat.</span>
+      </div>`}` : html`<span class="dim small">${message ? 'Approve sends this message once using your account.' : 'Approve runs this action once using your account.'} Everyone with access to the chat can see the result.</span>
       <div class="card-actions">
-        <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>Approve<//>
+        <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>${message ? 'Approve and send' : 'Approve'}<//>
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('reject')}>Reject<//>
       </div>`}
     </div>
@@ -136,7 +191,7 @@ function ClickUpChangeCard({ a, showChat }) {
  * Approve sends it. A change (a.action) has a card of its own.
  */
 export function ClickUpApprovalCard(props) {
-  return props.a.action ? html`<${ClickUpChangeCard} ...${props} />` : html`<${ClickUpMessageCard} ...${props} />`;
+  return props.a.action ? html`<${ChangeCard} ...${props} />` : html`<${ClickUpMessageCard} ...${props} />`;
 }
 
 function ClickUpMessageCard({ a, showChat }) {
@@ -180,21 +235,31 @@ export function ApprovalsView() {
   const writes = dbApprovals.value;
   const commands = sshApprovals.value;
   const clickups = clickupApprovals.value;
+  const workspace = workspaceApprovals.value;
+  const issue = workspaceApprovalError.value;
   return html`<main class="main">
     <header class="chat-head">
       <button class="icon-btn sidebar-toggle" aria-label="Show sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
       <div class="crumbs"><span class="crumb-title">Approvals</span></div>
     </header>
     <div class="thread"><div class="page">
-      ${(list.length > 0 || (!writes.length && !commands.length && !clickups.length)) && html`<p class="dim">Chats can message each other through the MCP gateway. Messages that need a human wait here.</p>`}
+      ${issue && html`<div class="card approval" role="status"><div class="card-body">
+        <strong>Valid Workspace</strong>
+        ${issue === 'denied' ? html`<p>Access denied. Check your Dalang credentials before trying again.</p>`
+          : html`<p>${workspace.length ? 'Could not refresh Workspace approvals. Showing the last known requests.' : 'Could not load Workspace approvals.'}</p>
+          <button class="btn sm" onClick=${refreshWorkspaceApprovals}>Try again</button>`}
+      </div></div>`}
+      ${(list.length > 0 || (!issue && !writes.length && !commands.length && !clickups.length && !workspace.length)) && html`<p class="dim">Chats can message each other through the MCP gateway. Messages that need a human wait here.</p>`}
       ${list.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} showTarget />`)}
       ${writes.length > 0 && html`<p class="dim">Database writes agents asked for on connections set to "write with approval" in the SQL editor.</p>`}
       ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} showChat />`)}
       ${commands.length > 0 && html`<p class="dim">Commands agents asked to run on SSH hosts set to "every command after approval" (SSH Hosts).</p>`}
       ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} showChat />`)}
+      ${workspace.length > 0 && html`<p class="dim">Valid Workspace changes awaiting your decision.</p>`}
+      ${workspace.map((a) => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} showChat />`)}
       ${clickups.length > 0 && html`<p class="dim">ClickUp messages agents asked to send and changes they asked to make as you (Settings → MCP → ClickUp, "Allow sending").</p>`}
       ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} showChat />`)}
-      ${!list.length && !writes.length && !commands.length && !clickups.length && html`<${Empty} icon="inbox" title="Nothing waiting">New requests show up here and in the chat they are meant for.<//>`}
+      ${!issue && !list.length && !writes.length && !commands.length && !clickups.length && !workspace.length && html`<${Empty} icon="inbox" title="Nothing waiting">New requests show up here and in the chat they are meant for.<//>`}
     </div></div>
   </main>`;
 }

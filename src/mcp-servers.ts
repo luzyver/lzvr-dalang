@@ -28,6 +28,7 @@ export interface McpLaunch { codexArgs: string[]; claudeServers: Record<string, 
 const KEY = 'mcp_servers';
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 // Taken by this gateway's own server (`dalang`) and by the panel's other tabs in Settings → MCP.
+export const VALID_WORKSPACE_SERVER = 'dalang_validworkspace';
 const RESERVED_NAMES = new Set(['dalang', 'clickup', 'add']);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 // Variables a server's env may not set: they go into the agent's own environment too.
@@ -40,9 +41,9 @@ export function loadMcpServers(store: Store): McpServerConf[] {
   } catch { return []; }
 }
 
-/** The servers a turn gets: `author` is who sent its prompt ('owner' for the owner, see QueueItem.author). */
-export function mcpServersFor(store: Store, author: string): McpServerConf[] {
-  return loadMcpServers(store).filter((s) => s.enabled && (author === 'owner' || s.allUsers));
+/** The servers a turn gets: use the identity captured in QueueItem.author_key. */
+export function mcpServersFor(store: Store, authorKey: string): McpServerConf[] {
+  return loadMcpServers(store).filter((s) => s.enabled && (authorKey === 'owner' || s.allUsers));
 }
 
 /** The variable a server's bearer token is passed in. */
@@ -50,7 +51,14 @@ const tokenVar = (name: string) => `LZVR_MCPS_${name.toUpperCase().replace(/-/g,
 /** A TOML string; a JSON string is a valid TOML basic string. */
 const toml = (s: string) => JSON.stringify(s);
 
-export function mcpLaunch(servers: McpServerConf[]): McpLaunch {
+export function mcpLaunch(servers: McpServerConf[], personal?: McpServerConf): McpLaunch {
+  if (personal) {
+    // Hyphens and underscores are distinct server names but normalize to the same token variable.
+    const taken = new Set(servers.map(s => tokenVar(s.name)));
+    let name = personal.name;
+    for (let i = 2; taken.has(tokenVar(name)); i++) name = `${personal.name}_${i}`;
+    servers = [...servers, { ...personal, name }];
+  }
   const codexArgs: string[] = [];
   const claudeServers: Record<string, object> = {};
   const env: Record<string, string> = {};
@@ -60,9 +68,13 @@ export function mcpLaunch(servers: McpServerConf[]): McpLaunch {
       c('url', toml(s.url));
       const headers: Record<string, string> = {};
       if (s.token) {
-        env[tokenVar(s.name)] = s.token;
-        c('bearer_token_env_var', toml(tokenVar(s.name)));
-        headers.Authorization = `Bearer \${${tokenVar(s.name)}}`;
+        // Custom servers can also collide with each other after normalization.
+        const base = tokenVar(s.name);
+        let variable = base;
+        for (let i = 2; Object.hasOwn(env, variable); i++) variable = `${base}_${i}`;
+        env[variable] = s.token;
+        c('bearer_token_env_var', toml(variable));
+        headers.Authorization = `Bearer \${${variable}}`;
       }
       claudeServers[s.name] = { type: 'http', url: s.url, headers };
     } else {

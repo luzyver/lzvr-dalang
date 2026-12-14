@@ -13,6 +13,51 @@ function fresh() {
 }
 
 describe('Store', () => {
+  it('never promotes a schedule match from an earlier upgrade into a personal sender ID', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dalang-staged-')), 'state.db');
+    const old = new Store(file);
+    const conv = old.createConversation(old.createProject('shared', '/workspace').id);
+    const original = old.createUser('reader', 'first');
+    old.enqueue(conv.id, 'same text', [], original.name);
+    old.popQueue(conv.id);
+    old.enqueue(conv.id, 'same text', [], original.name);
+    old.deleteUser(original.id);
+    const other = old.createUser('reader', 'second');
+    old.createSchedule(conv.id, { createdBy: other.name, enabled: true, nextRunAt: 42, cron: '@hourly', prompt: 'same text' });
+    old.db.exec('ALTER TABLE queue DROP COLUMN schedule_creator; ALTER TABLE running_items DROP COLUMN schedule_creator');
+    old.db.close();
+
+    // Run the previous schedule migration, then simulate upgrading from that version.
+    const interim = new Store(file);
+    expect(interim.listQueue(conv.id)[0]?.schedule_creator).toBe(other.id);
+    interim.db.exec('ALTER TABLE queue DROP COLUMN author_key; ALTER TABLE running_items DROP COLUMN author_key');
+    interim.db.close();
+    const upgraded = new Store(file);
+    try {
+      upgraded.resetRunning();
+      expect(upgraded.popQueue(conv.id)).toMatchObject({ resume: true, author_key: '' });
+      expect(upgraded.popQueue(conv.id)).toMatchObject({ author_key: '' });
+    } finally { upgraded.db.close(); }
+  });
+
+  it('does not infer personal credentials from names in legacy queued and interrupted prompts', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dalang-queue-')), 'state.db');
+    const old = new Store(file);
+    const conv = old.createConversation(old.createProject('shared', '/workspace').id);
+    old.createUser('reader', 'token');
+    old.enqueue(conv.id, 'running', [], 'reader');
+    old.popQueue(conv.id);
+    old.enqueue(conv.id, 'waiting', [], 'reader');
+    old.db.exec('ALTER TABLE queue DROP COLUMN author_key; ALTER TABLE running_items DROP COLUMN author_key');
+    old.db.close();
+    const upgraded = new Store(file);
+    try {
+      upgraded.resetRunning();
+      expect(upgraded.popQueue(conv.id)).toMatchObject({ prompt: 'running', resume: true, author_key: '' });
+      expect(upgraded.popQueue(conv.id)).toMatchObject({ prompt: 'waiting', author_key: '' });
+    } finally { upgraded.db.close(); }
+  });
+
   it('binds old schedules and their waiting prompts when opening an existing store', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'dalang-schedules-')), 'state.db');
     const old = new Store(file);
@@ -265,6 +310,7 @@ describe('Store', () => {
     const before = new Store(file);
     const project = before.createProject('p', '/w/p');
     const conv = before.createConversation(project.id);
+    const sender = before.createUser('budi', 'token');
     before.enqueue(conv.id, 'task', ['a.txt'], 'budi', 'budi', '');
     before.enqueue(conv.id, 'next', []);
     const item = before.popQueue(conv.id)!;
@@ -276,6 +322,7 @@ describe('Store', () => {
     expect(after.listQueue(conv.id)).toMatchObject([{ prompt: 'task', attachments: ['a.txt'], author: 'budi', resume: true }, { prompt: 'next' }]);
     after.resetRunning();
     expect(after.listQueue(conv.id)).toHaveLength(2);
+    expect(after.popQueue(conv.id)?.author_key).toBe(sender.id);
   });
 
   it('does not queue again a prompt whose turn ended, that shutdown queued already, or that a crash cut off before', () => {

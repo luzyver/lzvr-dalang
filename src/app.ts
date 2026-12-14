@@ -1,3 +1,5 @@
+import { workspaceApprovalRoutes, WORKSPACE_PATH } from './workspace-approvals.js';
+import { isWorkspaceEndpoint, validWorkspaceRoutes } from './valid-workspace.js';
 import { ArchiveCleanup } from './archive-cleanup.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -173,6 +175,8 @@ export function buildApp(
     else if (f && f.count >= maxFailures) return reply.code(429).header('retry-after', Math.ceil((f.resetAt - now) / 1000)).send({ error: 'too many attempts' });
 
     if (path.startsWith('/api/auth/')) return; // login endpoints; their handlers report failures via noteFailure
+    if (req.routeOptions.url === WORKSPACE_PATH) return; // the route checks a separate, single-turn ticket
+    if (req.headers.authorization?.startsWith('Bearer vw_turn_')) return reply.code(401).send({ error: 'unauthorized' });
     if (path === '/api/terminals/socket') return; // a browser WebSocket cannot send the token: its route checks a ticket
     if (path === '/api/db/export') return; // nor can a download link: its route checks a ticket too
     if (path === '/api/files/view') return; // nor can a new tab: same
@@ -185,8 +189,18 @@ export function buildApp(
     const agentConv = m && path === '/mcp' ? dispatcher.mcpConversation(m[1]!) : null;
     if (agentConv) { req.mcpConv = agentConv; req.mcpAuthor = dispatcher.mcpAuthor(m![1]!); return; }
 
-    // Local development (AUTH_BYPASS): whoever calls is the owner. loadConfig refuses it unless HOST is loopback.
-    if (cfg.authBypass) { req.user = { id: null, name: 'owner', main: false }; return; }
+    // Local bypass is anonymous only. Browsers trim the panel's empty "Bearer " header.
+    // A supplied credential that failed resolution must never inherit the owner's identity.
+    if (cfg.authBypass) {
+      const auth = req.headers.authorization?.trim();
+      if (!auth || auth === 'Bearer') {
+        req.user = { id: null, name: 'owner', main: false };
+        return;
+      }
+      if (/^\/api\/(clickup|valid-workspace)\/approvals(?:\/|$)/.test(req.routeOptions.url ?? '')) {
+        return reply.code(403).send({ error: 'Invalid credentials for personal approvals.' });
+      }
+    }
 
     noteFailure(req.ip);
     return reply.code(401).send({ error: 'unauthorized' });
@@ -224,7 +238,19 @@ export function buildApp(
   mcpServerRoutes(app, { store });
   databaseRoutes(app, { store, stateDir: cfg.stateDir, dispatcher, noteFailure });
   sshRoutes(app, { store, dispatcher });
-  dispatcher.mcpServersFor = (author) => mcpLaunch(mcpServersFor(store, author));
+  const workspace = validWorkspaceRoutes(app, store, cfg.origin);
+  const workspaceApprovals = workspaceApprovalRoutes(app, { workspace, store, dispatcher, push, cfg });
+  dispatcher.mcpServersFor = async (authorKey, convId, lifetime) => {
+    const personal = await workspace.connection(authorKey);
+    const servers = mcpServersFor(store, authorKey);
+    // A shared server with the old integration name must not shadow a personal connection.
+    if (!personal) return mcpLaunch(servers);
+    const selected = servers.filter(s => s.name !== 'validworkspace' && !isWorkspaceEndpoint(s.url));
+    const server = personal.server && personal.session
+      ? workspaceApprovals.proxy(personal.server, authorKey, personal.session, convId, lifetime)
+      : personal.server;
+    return mcpLaunch(selected, server);
+  };
   const ghCommand = cfg.ghCommand ?? ['gh'];
   const glabCommand = cfg.glabCommand ?? ['glab'];
   const gitUsers = deps.gitUsers ?? new GitUsers({
@@ -245,7 +271,7 @@ export function buildApp(
   const chatAccess = (req: FastifyRequest, convId: string) => {
     const user = req.user!;
     const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
-    const bypass = cfg.authBypass && (!token || !resolveUser(token, Date.now()));
+    const bypass = cfg.authBypass && !token;
     const expires = token && store.getSession(sessionHash(token), Date.now())?.expires_at;
     const valid = () => {
       const current = bypass ? user : token && resolveUser(token, Date.now());
@@ -551,6 +577,8 @@ export function buildApp(
     if (!store.deleteUser(req.params.id)) return notFound(reply);
     gitUsers.remove(req.params.id);
     forgetClickUp(store, req.params.id);
+    workspace.forget(req.params.id);
+    workspaceApprovals.forget(req.params.id);
     forgetClickUpApprovals(store, cfg.stateDir, req.params.id);
     return reply.code(204).send();
   });
@@ -664,6 +692,7 @@ export function buildApp(
     return family.some((c) => c.status === 'running' || dispatcher.isRunning(c.id))
       || store.listApprovals('pending').some((a) => ids.has(a.to_conv) || (includeSender && ids.has(a.from_conv)))
       || readDbApprovals(store).some(unresolved) || readSshApprovals(store).some(unresolved)
+      || workspaceApprovals.blocks(ids)
       || readClickUpApprovals(store).some((a) => a.conv && ids.has(a.conv) && isUnresolvedClickUpApproval(a));
   };
 
@@ -870,7 +899,7 @@ export function buildApp(
       files.push(real);
     }
     for (const file of files) store.attachUpload(file, conv.project_id);
-    const queueId = store.enqueue(conv.id, req.body.prompt, files, req.user!.name);
+    const queueId = store.enqueue(conv.id, req.body.prompt, files, req.user!.name, req.user!.name, '', undefined, '', req.user!.id ?? 'owner');
     store.setDraft(conv.id, ''); // sent now, so the saved draft must not come back into the composer
     dispatcher.kick(conv.id);
     return reply.code(202).send({ queueId });

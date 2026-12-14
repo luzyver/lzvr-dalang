@@ -22,6 +22,9 @@ export const dbApprovals = signal([]);
 export const sshApprovals = signal([]);
 /** ClickUp messages agents ask to send as you (your own ClickUp user), waiting for you; nobody else sees them. */
 export const clickupApprovals = signal([]);
+export const workspaceApprovals = signal([]);
+export const workspaceApprovalError = signal('');
+export const personalApprovals = computed(() => [...clickupApprovals.value, ...workspaceApprovals.value]);
 
 const wide = () => innerWidth > 1280;
 const pref = (k, v) => { try { const s = localStorage.getItem(k); return s == null ? v : JSON.parse(s); } catch { return v; } };
@@ -182,6 +185,7 @@ export function goHome() {
 }
 
 export function openView(view) {
+  if (view === 'approvals') void refreshWorkspaceApprovals();
   batch(() => {
     route.value = { view };
     ui.sidebarOpen.value = false;
@@ -212,25 +216,59 @@ function clearSharedApprovals() {
   batch(() => { approvals.value = []; dbApprovals.value = []; sshApprovals.value = []; });
 }
 export function clearApprovals() {
-  batch(() => { clearSharedApprovals(); clickupApprovals.value = []; });
+  batch(() => { clearSharedApprovals(); clickupApprovals.value = []; workspaceApprovals.value = []; workspaceApprovalError.value = ''; });
 }
 
-export async function refreshApprovals() {
+// A new session must start empty even if its first poll fails.
+me.subscribe(clearApprovals);
+
+let workspaceRequest;
+export function refreshWorkspaceApprovals({ poll = false } = {}) {
+  const user = me.value;
+  if (!user) return;
+  const current = workspaceRequest;
+  if (current?.user === user) {
+    // A slow poll still gets to publish. Changes during it need just one fresh read afterwards.
+    if (poll) return current.promise;
+    return current.followUp ??= current.promise.then(() => {
+      if (me.value === user) return refreshWorkspaceApprovals({ poll: true });
+    });
+  }
+  const request = { user };
+  workspaceRequest = request;
+  request.promise = api('/api/valid-workspace/approvals').then(workspace => {
+    if (me.value === user) batch(() => { workspaceApprovals.value = workspace; workspaceApprovalError.value = ''; });
+  }, err => {
+    if (me.value === user) batch(() => {
+      if (err.status === 403 || err instanceof Unauthorized) workspaceApprovals.value = [];
+      workspaceApprovalError.value = err.status === 403 ? 'denied' : 'unavailable';
+    });
+  }).finally(() => {
+    if (workspaceRequest === request) workspaceRequest = null;
+  });
+  return request.promise;
+}
+
+export async function refreshApprovals({ poll = false } = {}) {
   const user = me.value;
   if (!user) return;
   const stale = () => me.value !== user; // signed out or in as another meanwhile: the answer is not this session's
-  // ClickUp messages wait for whoever asked; the rest are anyone's to decide who may open what they are about.
+  const workspace = refreshWorkspaceApprovals({ poll });
+  // Personal changes wait for whoever asked; the rest are anyone's to decide who may open what they are about.
   try {
     const clickup = await api('/api/clickup/approvals');
     if (stale()) return;
     clickupApprovals.value = clickup;
-  } catch { /* retried on the next tick */ }
+  } catch (err) {
+    if (!stale() && err.status === 403) clickupApprovals.value = [];
+  }
   if (stale()) return;
   try {
     const [chats, dbs, ssh] = await Promise.all([api('/api/approvals'), api('/api/db/approvals'), api('/api/ssh/approvals')]);
     if (stale()) return;
     batch(() => { approvals.value = chats; dbApprovals.value = dbs; sshApprovals.value = ssh; });
   } catch { /* retried on the next tick */ }
+  await workspace;
 }
 
 export function openSettings(section = 'appearance') {

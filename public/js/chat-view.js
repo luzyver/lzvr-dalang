@@ -6,12 +6,12 @@ import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { Icon } from './ui.js';
 import {
-  approvals, clickupApprovals, dbApprovals, sshApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
+  approvals, clickupApprovals, workspaceApprovals, refreshWorkspaceApprovals, dbApprovals, sshApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
 } from './store.js';
 import { historyPage, startStream, ThreadModel } from './stream.js';
 import { Block, Live } from './thread.js';
 import { Composer } from './composer.js';
-import { ApprovalCard, ClickUpApprovalCard, DbApprovalCard, SshApprovalCard } from './approvals.js';
+import { ApprovalCard, ClickUpApprovalCard, WorkspaceApprovalCard, DbApprovalCard, SshApprovalCard } from './approvals.js';
 import { MemoryButton } from './memory.js';
 import { tokens, usageText, usageTitle } from './format.js';
 
@@ -183,7 +183,10 @@ export function ChatView({ id, focusEvent }) {
         refreshQueue(id).catch(() => {});
         refreshConv(id, true).catch(() => {});
       }
-      if (events.some((e) => e.type === 'turn.status')) refreshGit(id).catch(() => {});
+      if (events.some((e) => e.type === 'turn.status')) {
+        refreshGit(id).catch(() => {});
+        void refreshWorkspaceApprovals();
+      }
       if (events.some((e) => e.type === 'conversation.title')) refreshConv(id).catch(() => {});
     };
     const take = (events) => {
@@ -279,6 +282,7 @@ export function ChatView({ id, focusEvent }) {
         ${waiting.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} />`)}
         ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} />`)}
         ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} />`)}
+        ${workspaceApprovals.value.filter(a => a.conv === id).map(a => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} />`)}
         ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} />`)}
         ${running && html`<${Live} live=${model.live} since=${model.startedAt} />`}
       </div>

@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { batch, signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
-import { api, currentToken, downloadFile, handleUnauthorized } from './api.js';
+import { api, downloadFile, sessionFetch } from './api.js';
 import { confirmDialog, ContextMenu, Icon } from './ui.js';
 import { guarded, toast } from './store.js';
 import { copyText } from './code.js';
@@ -96,9 +96,9 @@ export async function uploadInto(convId, dir, files, { onDone } = {}) {
     const send = async (replace) => {
       const form = new FormData();
       form.append('file', file, file.name);
-      const res = await fetch(`/api/conversations/${convId}/fs/upload?dir=${encodeURIComponent(dir)}${replace ? '&replace=1' : ''}`,
-        { method: 'POST', headers: { authorization: `Bearer ${currentToken()}` }, body: form });
-      if (res.status === 401) { handleUnauthorized(); throw new Error('signed out'); }
+      const res = await sessionFetch(`/api/conversations/${convId}/fs/upload?dir=${encodeURIComponent(dir)}${replace ? '&replace=1' : ''}`,
+        { method: 'POST', body: form });
+      if (res.status === 401) throw new Error('signed out');
       const body = await res.json().catch(() => ({}));
       return { status: res.status, body };
     };

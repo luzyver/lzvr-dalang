@@ -6,6 +6,16 @@ import { publicApi, tokenStore } from './api.js';
 import { Logo, Spinner } from './ui.js';
 import { loginMessage, startSession } from './session.js';
 
+export async function checkLoginToken(token) {
+  // Not api(): a 401 there would rebuild this screen and lose the message below.
+  const res = await fetch('/api/projects', { headers: { authorization: `Bearer ${token}` } }).catch(() => null);
+  if (!res) throw new Error('Cannot reach the server');
+  if (res.ok) return;
+  if (res.status === 401 || res.status === 403) throw new Error('Wrong token');
+  if (res.status === 429) throw new Error('Too many attempts, wait a minute');
+  throw new Error('Could not verify your account. Try again later.');
+}
+
 export function Login() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -18,7 +28,7 @@ export function Login() {
   const [status, setStatus] = useState({ email: true });
   useEffect(() => {
     publicApi('/api/auth/status').then((s) => {
-      if (s.bypass) { startSession(); return; } // AUTH_BYPASS (local development): nothing to sign in with
+      // Only bootSession may start anonymously. A rejected login must stay on this screen.
       setStatus(s);
       if (!s.email) setUseToken(true);
     }).catch(() => {});
@@ -66,10 +76,9 @@ export function Login() {
     const t = token.trim();
     if (!t) return;
     run(async () => {
-      // Not api(): a 401 there would rebuild this screen and lose the message below.
-      const res = await fetch('/api/projects', { headers: { authorization: `Bearer ${t}` } }).catch(() => null);
-      if (res && res.ok) { tokenStore.set(t); startSession(); return; }
-      throw new Error(!res ? 'Cannot reach the server' : res.status === 429 ? 'Too many attempts, wait a minute' : 'Wrong token');
+      await checkLoginToken(t);
+      tokenStore.set(t);
+      startSession();
     });
   };
 

@@ -1,7 +1,7 @@
 // Signing in and out, and loading what the app needs once signed in.
 import { batch, signal } from '../vendor/signals.js';
 import { api, currentToken, publicApi, setUnauthorizedHandler, tokenStore, Unauthorized } from './api.js';
-import { clearApprovals, loadProjects, me, openChat, openSettings, refreshApprovals, route, toast } from './store.js';
+import { loadProjects, me, openChat, openSettings, refreshApprovals, route, toast } from './store.js';
 import { disableNotifications, restoreNotifications } from './notifications.js';
 import { refreshScheduleCount } from './schedules.js';
 
@@ -15,7 +15,6 @@ export function showLogin(message = '') {
   tokenStore.clear();
   batch(() => {
     me.value = null;
-    clearApprovals();
     route.value = { view: 'home' };
     loginMessage.value = message;
     session.value = 'out';
@@ -52,7 +51,7 @@ export async function startSession() {
   clearInterval(timer);
   // Agents start sub-agents and chats change status on their own: keep the sidebar current while the panel is in view.
   timer = setInterval(() => {
-    refreshApprovals();
+    refreshApprovals({ poll: true });
     if (document.visibilityState === 'visible') loadProjects().catch(() => {});
   }, 15000);
   if (fromHash && !code && !sql) openChat(fromHash[1]);

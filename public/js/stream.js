@@ -1,6 +1,6 @@
 // A chat's event stream (SSE over fetch, so the token goes in a header) and the thread model that folds the events
 // into what the panel shows: prompts, groups of tool steps, answers and notes.
-import { api, currentToken, handleUnauthorized } from './api.js';
+import { api, sessionFetch } from './api.js';
 import { toDate } from './format.js';
 
 /** Split an SSE text buffer into complete events; returns the unfinished remainder. */
@@ -32,11 +32,11 @@ export function startStream(convId, onEvents, after = 0) {
   (async () => {
     while (!ac.signal.aborted) {
       try {
-        const res = await fetch(`/api/conversations/${convId}/events?compact=1`, {
-          headers: { authorization: `Bearer ${currentToken()}`, 'last-event-id': String(last) },
+        const res = await sessionFetch(`/api/conversations/${convId}/events?compact=1`, {
+          headers: { 'last-event-id': String(last) },
           signal: ac.signal,
         });
-        if (res.status === 401) { handleUnauthorized(); return; }
+        if (res.status === 401) return;
         if (!res.ok) throw new Error(String(res.status));
         const reader = res.body.getReader();
         const dec = new TextDecoder();
