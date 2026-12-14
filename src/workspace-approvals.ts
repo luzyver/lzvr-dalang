@@ -187,7 +187,7 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
           const a: Approval = { ...by, id: randomUUID(), tool: name, args, at: Date.now(), status: 'pending' };
           save([...read(), a]);
           void d.push.notify({ title: 'Valid Workspace needs approval', body: name, convId: by.conv, audience: { user: by.user } });
-          return text({ status: 'pending_approval', approval_id: a.id, message: 'Wait for the person to decide. Do not submit again.' });
+          return text({ status: 'pending_approval', approval_id: a.id, message: 'Ask the requester to open Approvals in the Dalang sidebar and sign in to Dalang if prompted. Wait for their decision. Do not submit again.' });
         });
       } catch { return { ...text({ error: 'Cannot use this Valid Workspace tool. Check your connection.' }), isError: true }; }
     });
@@ -200,6 +200,8 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
   for (const method of ['GET', 'DELETE'] as const) app.route({ method, url: WORKSPACE_PATH,
     handler: (_, reply) => reply.code(405).header('allow', 'POST').send() });
 
+  // Unlike /api/me, this path requires credentials even in local bypass mode.
+  app.get(approvalsPath + '/identity', req => ({ owner: req.user!.id === null }));
   app.get(approvalsPath, req => read().filter(a => a.user === (req.user!.id ?? 'owner') && unresolved(a) && allowed(a)).reverse().map(view));
   for (const verb of ['approve', 'reject', 'dismiss'] as const) {
     app.post<{ Params: { id: string } }>(approvalsPath + '/:id/' + verb, async (req, reply) => {

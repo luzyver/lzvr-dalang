@@ -221,11 +221,12 @@ it('does not substitute a shared credential when personal token refresh is unava
   expect((await launch('budi')).env).toEqual({});
 });
 
-async function writeSession(interrupt = false, host = '127.0.0.1') {
+async function writeSession(interrupt = false, host = '127.0.0.1', bypass = false) {
   const { t, launch, conv, lifetime } = boot('read write');
   const local = await t.app.listen({ host, port: 0 });
   const person = await mkUser(t, 'sari');
-  const headers = bearer(person.token);
+  t.cfg.authBypass = bypass;
+  const headers = bypass ? {} : bearer(person.token);
   const policy = (send: boolean) => t.app.inject({ method: 'PUT', url: path, headers: AUTH, payload: { send } });
   await policy(true);
   const signIn = async () => {
@@ -234,7 +235,7 @@ async function writeSession(interrupt = false, host = '127.0.0.1') {
     return t.app.inject({ method: 'POST', url: path + '/oauth/finish', headers, payload: { state, code: 'code', iss: 'https://workspace.val.id' } });
   };
   await signIn();
-  const config = await launch('sari');
+  const config = await launch(bypass ? 'owner' : 'sari');
   expect(JSON.stringify(config)).not.toContain('secret-2');
   const url = '/mcp/valid-workspace';
   expect(config.claudeServers.dalang_validworkspace).toMatchObject({ url: local + url });
@@ -462,4 +463,17 @@ it('terminates a stateful provider session and aborts its open SSE stream on clo
   });
   expect((await call('read')).json().result.content[0].text).toBe('done');
   expect(events).toEqual(['open session-1', 'delete session-1', 'abort']);
+});
+
+it('requires an authenticated owner to recover a bypass approval, even when a member can list their own', async () => {
+  const { t, call, list, calls } = await writeSession(false, '127.0.0.1', true);
+  await call('change');
+  expect(await list(AUTH)).toMatchObject([{ status: 'pending' }]);
+  const member = bearer((await mkUser(t, 'another')).token);
+  expect(await list(member)).toEqual([]);
+  const url = '/api/valid-workspace/approvals/identity';
+  expect((await t.app.inject({ url, headers: member })).json()).toEqual({ owner: false });
+  expect((await t.app.inject({ url, headers: bearer('invalid') })).statusCode).toBe(403);
+  expect((await t.app.inject({ url, headers: AUTH })).json()).toEqual({ owner: true });
+  expect(calls).toHaveLength(0);
 });

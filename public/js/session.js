@@ -1,7 +1,7 @@
 // Signing in and out, and loading what the app needs once signed in.
 import { batch, signal } from '../vendor/signals.js';
 import { api, currentToken, publicApi, setUnauthorizedHandler, tokenStore, Unauthorized } from './api.js';
-import { clearApprovals, loadProjects, me, openChat, openSettings, refreshApprovals, route, toast } from './store.js';
+import { loadProjects, me, openChat, openSettings, refreshApprovals, route, toast } from './store.js';
 import { disableNotifications, restoreNotifications } from './notifications.js';
 import { refreshScheduleCount } from './schedules.js';
 
@@ -10,12 +10,13 @@ export const session = signal('checking');
 export const loginMessage = signal('');
 let timer = 0;
 
-export function showLogin(message = '') {
+export const signingInForApprovals = signal(false);
+export function showLogin(message = '', forApprovals = false) {
+  signingInForApprovals.value = forApprovals;
   clearInterval(timer);
   tokenStore.clear();
   batch(() => {
     me.value = null;
-    clearApprovals();
     route.value = { view: 'home' };
     loginMessage.value = message;
     session.value = 'out';
@@ -38,6 +39,10 @@ export async function startSession() {
   const sql = location.pathname.startsWith('/sql');
   batch(() => {
     me.value = user;
+    if (signingInForApprovals.value) {
+      route.value = { view: 'approvals' };
+      signingInForApprovals.value = false;
+    }
     if (code) route.value = { view: 'code', id: fromHash[1] };
     else if (sql) route.value = { view: 'sql' };
     session.value = 'in';
@@ -52,7 +57,7 @@ export async function startSession() {
   clearInterval(timer);
   // Agents start sub-agents and chats change status on their own: keep the sidebar current while the panel is in view.
   timer = setInterval(() => {
-    refreshApprovals();
+    refreshApprovals({ poll: true });
     if (document.visibilityState === 'visible') loadProjects().catch(() => {});
   }, 15000);
   if (fromHash && !code && !sql) openChat(fromHash[1]);

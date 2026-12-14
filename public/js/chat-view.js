@@ -6,7 +6,7 @@ import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { Icon } from './ui.js';
 import {
-  approvals, clickupApprovals, workspaceApprovals, dbApprovals, sshApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
+  approvals, clickupApprovals, workspaceApprovals, refreshWorkspaceApprovals, dbApprovals, sshApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
 } from './store.js';
 import { historyPage, startStream, ThreadModel } from './stream.js';
 import { Block, Live } from './thread.js';
@@ -183,7 +183,10 @@ export function ChatView({ id, focusEvent }) {
         refreshQueue(id).catch(() => {});
         refreshConv(id, true).catch(() => {});
       }
-      if (events.some((e) => e.type === 'turn.status')) refreshGit(id).catch(() => {});
+      if (events.some((e) => e.type === 'turn.status')) {
+        refreshGit(id).catch(() => {});
+        void refreshWorkspaceApprovals();
+      }
       if (events.some((e) => e.type === 'conversation.title')) refreshConv(id).catch(() => {});
     };
     const take = (events) => {

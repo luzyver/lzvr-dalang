@@ -3,9 +3,10 @@
 // in the Approvals view.
 import { useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
+import { showLogin } from './session.js';
 import { api } from './api.js';
 import { AsyncButton, Empty, Icon } from './ui.js';
-import { approvals, clickupApprovals, workspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
+import { approvals, clickupApprovals, workspaceApprovals, workspaceApprovalError, refreshWorkspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
 
 const size = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
@@ -188,13 +189,21 @@ export function ApprovalsView() {
   const commands = sshApprovals.value;
   const clickups = clickupApprovals.value;
   const workspace = workspaceApprovals.value;
+  const issue = workspaceApprovalError.value;
   return html`<main class="main">
     <header class="chat-head">
       <button class="icon-btn sidebar-toggle" aria-label="Show sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
       <div class="crumbs"><span class="crumb-title">Approvals</span></div>
     </header>
     <div class="thread"><div class="page">
-      ${(list.length > 0 || (!writes.length && !commands.length && !clickups.length && !workspace.length)) && html`<p class="dim">Chats can message each other through the MCP gateway. Messages that need a human wait here.</p>`}
+      ${issue && html`<div class="card approval" role="status"><div class="card-body">
+        <strong>Valid Workspace</strong>
+        ${issue === 'signin' ? html`<p>Requests made without signing in belong to the Dalang owner. Sign in as owner to review them.</p>
+          <button class="btn primary sm" onClick=${() => showLogin('', true)}>Sign in as owner</button>`
+          : html`<p>${workspace.length ? 'Could not refresh Workspace approvals. Showing the last known requests.' : 'Could not load Workspace approvals.'}</p>
+          <button class="btn sm" onClick=${refreshWorkspaceApprovals}>Try again</button>`}
+      </div></div>`}
+      ${(list.length > 0 || (!issue && !writes.length && !commands.length && !clickups.length && !workspace.length)) && html`<p class="dim">Chats can message each other through the MCP gateway. Messages that need a human wait here.</p>`}
       ${list.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} showTarget />`)}
       ${writes.length > 0 && html`<p class="dim">Database writes agents asked for on connections set to "write with approval" in the SQL editor.</p>`}
       ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} showChat />`)}
@@ -204,7 +213,7 @@ export function ApprovalsView() {
       ${workspace.map((a) => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} showChat />`)}
       ${clickups.length > 0 && html`<p class="dim">ClickUp messages agents asked to send and changes they asked to make as you (Settings → MCP → ClickUp, "Allow sending").</p>`}
       ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} showChat />`)}
-      ${!list.length && !writes.length && !commands.length && !clickups.length && !workspace.length && html`<${Empty} icon="inbox" title="Nothing waiting">New requests show up here and in the chat they are meant for.<//>`}
+      ${!issue && !list.length && !writes.length && !commands.length && !clickups.length && !workspace.length && html`<${Empty} icon="inbox" title="Nothing waiting">New requests show up here and in the chat they are meant for.<//>`}
     </div></div>
   </main>`;
 }
