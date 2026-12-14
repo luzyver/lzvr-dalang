@@ -89,6 +89,11 @@ dialog.image-modal img { display: block; max-width: calc(100vw - 48px); max-heig
 .card-body { display: grid; gap: 5px; font-size: var(--fs-sm); min-width: 0; }
 .card-text { white-space: pre-wrap; color: var(--text-dim); overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
 pre.card-text { margin: 0; font-size: 12px; color: var(--text); }
+.card-text.workspace-message { color: var(--text); font-size: var(--fs-md); padding-block: 4px; }
+.workspace-preview { max-height: 10em; overflow: auto; overflow-wrap: anywhere; }
+.workspace-details { min-width: 0; overflow-wrap: anywhere; }
+.workspace-details summary { cursor: pointer; color: var(--text-dim); width: fit-content; }
+.workspace-details[open] summary { margin-bottom: 4px; }
 .card-actions { display: flex; gap: 6px; margin-top: 4px; }
 .live { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-dim); min-width: 0; }
 .live > .i { color: var(--ok); }

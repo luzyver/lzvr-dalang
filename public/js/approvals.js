@@ -101,13 +101,55 @@ function ClickUpWhere({ d }) {
   </div>`;
 }
 
-/** Show the exact Workspace request held by the server. */
+const workspaceLabel = key => key.replaceAll('_', ' ').replace(/\bids?\b/g, word => word === 'ids' ? 'IDs' : 'ID').replace(/^./, c => c.toUpperCase());
+
+const WORKSPACE_PREVIEW_ROWS = 6;
+
+// Count all leaf fields, but only build labels and rows for the visible preview.
+function workspacePreview({ tool, args }, body) {
+  const details = [];
+  let remaining = 0;
+  function visit(value, label) {
+    if (value !== null && typeof value === 'object') {
+      const list = Array.isArray(value);
+      const keys = list ? null : Object.keys(value);
+      const size = list ? value.length : keys.length;
+      for (let i = 0; i < size; i++) {
+        const key = list ? i : keys[i];
+        const child = details.length === WORKSPACE_PREVIEW_ROWS ? '' :
+          list ? `${label} [${i + 1}]` : `${label} / ${workspaceLabel(key)}`;
+        visit(value[key], child);
+      }
+      if (size) return;
+      value = list ? 'Empty list' : 'Empty object';
+    }
+    if (details.length === WORKSPACE_PREVIEW_ROWS) remaining++;
+    else details.push({ label, value: value === '' ? 'Empty text' : String(value) });
+  }
+  // A long mention list must never push the message destination out of the preview.
+  const pinStream = tool === 'post_message' && Object.hasOwn(args, 'stream_id');
+  if (pinStream) visit(args.stream_id, 'Stream ID');
+  for (const key of Object.keys(args)) {
+    if (pinStream && key === 'stream_id') continue;
+    if (key !== body && key !== 'idempotency_key') visit(args[key], workspaceLabel(key));
+  }
+  return { details, remaining };
+}
+
+/** The exact, immutable request remains available under Technical details. */
 export function WorkspaceApprovalCard({ a, showChat }) {
-  const action = { title: a.tool, details: [{ label: 'Arguments', value: JSON.stringify(a.args, null, 2) }] };
+  const args = a.args;
+  const body = a.tool === 'post_message' && ['body_md', 'message'].find(key => typeof args[key] === 'string');
+  const action = {
+    title: workspaceLabel(a.tool),
+    message: body ? args[body] : undefined,
+    ...workspacePreview(a, body),
+  };
   return html`<${ChangeCard} a=${{ ...a, action }} showChat=${showChat} workspace />`;
 }
 
 function ChangeCard({ a, showChat, workspace = false }) {
+  const message = workspace && a.tool === 'post_message';
   const service = workspace ? 'Valid Workspace' : 'ClickUp';
   const provider = workspace ? 'valid-workspace' : 'clickup';
   const decide = (verb) => guarded(async () => {
@@ -117,21 +159,27 @@ function ChangeCard({ a, showChat, workspace = false }) {
   });
   const pending = a.status === 'pending';
   return html`<div class="card approval">
-    <div class="card-icon"><${Icon} name="circle-check" /></div>
+    <div class="card-icon"><${Icon} name=${message ? 'message-square' : 'circle-check'} /></div>
     <div class="card-body">
-      <strong>${a.who || 'An agent'} wants to change ${service} as you
+      <strong>${a.who || 'An agent'} wants to ${message ? 'send a Valid Workspace message' : `change ${service}`} as you
         ${showChat && a.conv && html` from <a onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</a>`}</strong>
-      <div>${a.action.title}${a.action.url && html` <a class="small" href=${a.action.url} target="_blank" rel="noopener">open</a>`}</div>
-      ${a.action.details.length > 0 && html`<div class="small">
+      ${!message && html`<div>${a.action.title}${a.action.url && html` <a class="small" href=${a.action.url} target="_blank" rel="noopener">open</a>`}</div>`}
+      ${a.action.details.length > 0 && html`<div class=${workspace ? 'small workspace-preview' : 'small'}>
         ${a.action.details.map((d) => html`<div><span class="dim">${d.label}</span> <span style="white-space: pre-wrap; overflow-wrap: anywhere">${d.value}</span></div>`)}
       </div>`}
+      ${a.action.message !== undefined && html`<div class="card-text workspace-message">${a.action.message || 'Empty message'}</div>`}
+      ${workspace && html`<details class="workspace-details small">
+        <summary>Technical details${a.action.remaining > 0 && ` (${a.action.remaining} more ${a.action.remaining === 1 ? 'item' : 'items'})`}</summary>
+        <div class="mono">${a.tool}</div>
+        <pre class="card-text mono">${JSON.stringify(a.args, null, 2)}</pre>
+      </details>`}
       ${!pending ? html`<p class="sql-warning">${a.status === 'sending' ? 'Being done now. It cannot be done twice.' : a.outcome}</p>
       ${a.status === 'unknown' && html`<span class="dim small">Dismiss closes this request without doing it again. Check ${service} for whether it was done.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('dismiss')}>Dismiss<//>
-      </div>`}` : html`<span class="dim small">Approve runs this action once using your account. Everyone with access to the chat can see the result.</span>
+      </div>`}` : html`<span class="dim small">${message ? 'Approve sends this message once using your account.' : 'Approve runs this action once using your account.'} Everyone with access to the chat can see the result.</span>
       <div class="card-actions">
-        <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>Approve<//>
+        <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>${message ? 'Approve and send' : 'Approve'}<//>
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('reject')}>Reject<//>
       </div>`}
     </div>

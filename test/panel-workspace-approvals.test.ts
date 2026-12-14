@@ -138,3 +138,61 @@ it('keeps cards through network errors only until a successful empty list or a s
   await store.refreshWorkspaceApprovals();
   expect(store.workspaceApprovals.value).toEqual([]);
 });
+
+it('previews the exact Workspace message and destination without serializing the request', async () => {
+  vi.stubGlobal('innerWidth', 1440);
+  // @ts-expect-error The panel modules are plain JavaScript.
+  const { WorkspaceApprovalCard } = await import('../public/js/approvals.js');
+  const args = { stream_id: 'stream-1', body_md: 'Hello\n<team>', idempotency_key: 'internal', reply_to_id: 'msg-2', mentions_everyone: true };
+  const a = { tool: 'post_message', args, status: 'pending' };
+  const card = WorkspaceApprovalCard({ a });
+  expect(card.props.a.action.message).toBe(args.body_md);
+  expect(card.props.a.action.details).toEqual([
+    { label: 'Stream ID', value: 'stream-1' },
+    { label: 'Reply to ID', value: 'msg-2' },
+    { label: 'Mentions everyone', value: 'true' },
+  ]);
+  expect(card.props.a.args).toEqual(args);
+});
+
+it('presents nested Workspace changes as labeled fields, including false and zero', async () => {
+  vi.stubGlobal('innerWidth', 1440);
+  // @ts-expect-error The panel modules are plain JavaScript.
+  const { WorkspaceApprovalCard } = await import('../public/js/approvals.js');
+  const a = { tool: 'update_task', args: { task_id: 't-1', changes: { done: false, order: 0 } } };
+  const { title, details } = WorkspaceApprovalCard({ a }).props.a.action;
+  expect(title).toBe('Update task');
+  expect(details).toEqual([
+    { label: 'Task ID', value: 't-1' },
+    { label: 'Changes / Done', value: 'false' },
+    { label: 'Changes / Order', value: '0' },
+  ]);
+});
+
+it('bounds the Workspace preview across large arrays and keeps the full request for inspection', async () => {
+  vi.stubGlobal('innerWidth', 1440);
+  // @ts-expect-error The panel modules are plain JavaScript.
+  const { WorkspaceApprovalCard } = await import('../public/js/approvals.js');
+  const ids = Array.from({ length: 5000 }, (_, i) => 'id-' + i);
+  const args = { stream_id: 'destination', member_ids: ids, flags: { notify: false }, idempotency_key: 'key' };
+  const { a } = WorkspaceApprovalCard({ a: { tool: 'add_members', args, status: 'pending' } }).props;
+  expect(a.action.details).toHaveLength(6);
+  expect(a.action.details.at(-1)).toEqual({ label: 'Member IDs [5]', value: 'id-4' });
+  expect(a.action.remaining).toBe(4996);
+  expect(a.args).toBe(args);
+  expect(a.args.member_ids.at(-1)).toBe('id-4999');
+});
+
+it('reserves the first post_message preview row for the destination even after six mentions', async () => {
+  vi.stubGlobal('innerWidth', 1440);
+  // @ts-expect-error The panel modules are plain JavaScript.
+  const { WorkspaceApprovalCard } = await import('../public/js/approvals.js');
+  const mentions = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const args = { mentions, body_md: 'Hello', stream_id: 'target-stream' };
+  const { action } = WorkspaceApprovalCard({ a: { tool: 'post_message', args, status: 'pending' } }).props.a;
+  expect(action.details[0]).toEqual({ label: 'Stream ID', value: args.stream_id });
+  expect(action.details).toHaveLength(6);
+  expect(action.details[5]).toEqual({ label: 'Mentions [5]', value: 'e' });
+  expect(action.remaining).toBe(1);
+  expect(action.message).toBe('Hello');
+});
