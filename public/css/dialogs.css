@@ -191,3 +191,17 @@ dialog.history-modal { width: min(1200px, calc(100vw - 24px)); height: min(860px
 .member:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .member-name { font-weight: 550; }
 .member > .dim { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The consent page shares the login shell, including on short mobile screens. */
+.workspace-consent { height: 100dvh; grid-template-columns: minmax(0, 1fr); }
+.workspace-consent .login { width: min(420px, 100%); overflow-wrap: anywhere; }
+.workspace-consent .row { justify-content: space-between; }
+.workspace-projects { margin: 0; padding: 0; border: 0; min-width: 0; }
+.workspace-projects legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.workspace-projects > div { max-height: min(32dvh, 260px); overflow: auto; border: 1px solid var(--line); border-radius: var(--r-md); }
+.workspace-project { display: flex; align-items: center; padding-right: 6px; }
+.workspace-project + .workspace-project { border-top: 1px solid var(--line); }
+.workspace-project:hover { background: var(--surface-3); }
+.workspace-project .check { flex: 1; min-width: 0; padding: 10px 6px 10px 12px; overflow-wrap: anywhere; }
+.workspace-project .check .dim { display: block; font-weight: 400; }
+.workspace-projects input { flex: none; }

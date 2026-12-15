@@ -12,10 +12,10 @@ import type { Dispatcher } from './dispatcher.js';
 import type { Push } from './push.js';
 import type { Project, Store, WorkspaceJob } from './store.js';
 import { canOpen } from './util.js';
+import { INBOUND_PATH, inboundSettings as settings, projectIds, workspaceOAuthRoutes } from './workspace-oauth.js';
+import type { Config } from './config.js';
 
-export const INBOUND_PATH = '/mcp/workspace';
-const settings = '/api/settings/valid-workspace/inbound';
-interface LegacyGrant { hash: string; project: string; jobs: (WorkspaceJob & { queue?: number })[] }
+interface LegacyGrant { hash: string; project: string; jobs: (Omit<WorkspaceJob, 'project'> & { queue?: number })[] }
 const error = (message: string) => ({ isError: true, content: [{ type: 'text' as const, text: message }] });
 const result = (data: Record<string, unknown>) => ({
   structuredContent: data, content: [{ type: 'text' as const, text: JSON.stringify(data) }],
@@ -26,9 +26,22 @@ const jobId = z.string().uuid();
 const output = {
   job_id: jobId, status: z.enum(['queued', 'running', 'done', 'failed']), progress: z.string(), result: z.string().optional(),
 };
+const projectSelector = z.string().trim().min(1).max(256).optional().describe('Unique project name or project UUID. Required for connections with multiple projects.');
+
+function selectProject(projects: Project[], name?: string) {
+  if (!name) return projects.length === 1 ? projects[0] : undefined;
+  const key = name.toLowerCase();
+  // UUIDs are reserved for direct selection. Never fall back to a name for an unlinked ID.
+  if (z.uuid().safeParse(key).success) return projects.find(p => p.id === key);
+  const exact = projects.filter(p => p.name.trim().toLowerCase() === key);
+  if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+  const matches = projects.filter(p => p.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(key));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 const inputs = {
-  query: z.strictObject({ question: inputText.max(497) }),
-  start_job: z.strictObject({ prompt: inputText, stream_id: z.string().uuid(), thread_root_id: z.string().uuid() }),
+  query: z.strictObject({ question: inputText.max(497), project: projectSelector }),
+  start_job: z.strictObject({ prompt: inputText, project: projectSelector, stream_id: z.string().uuid(), thread_root_id: z.string().uuid() }),
   get_job: z.strictObject({ job_id: jobId }),
 };
 type ToolName = keyof typeof inputs;
@@ -52,7 +65,7 @@ type Response = ReturnType<typeof error | typeof result>;
 
 function cleanAnswer(answer: string) {
   return answer
-    .replace(/\b(?:Bearer\s+|dwm_|vwb_|vw_turn_|gh[pousr]_|github_pat_|glpat-|pk_|sk-|eyJ[\w-]+\.)[\w.+/=-]+/gi, '[redacted]')
+    .replace(/\b(?:Bearer\s+|dw[mars]_|vwb_|vw_turn_|gh[pousr]_|github_pat_|glpat-|pk_|sk-|eyJ[\w-]+\.)[\w.+/=-]+/gi, '[redacted]')
     .replace(/(\b(?:authorization|(?:access_|refresh_)?token|api[_-]?key)\b["']?\s*[:=]\s*["']?)[^"'\s,}]+/gi, '$1[redacted]');
 }
 
@@ -88,9 +101,10 @@ async function timed(tool: ToolName, run: () => Response | Promise<Response>) {
 
 /** A Workspace client can request a fresh chat. It never receives a panel token or access to existing chats. */
 export function workspaceInboundRoutes(app: FastifyInstance, deps: {
-  store: Store; dispatcher: Dispatcher; push: Push; noteFailure: (ip: string) => void; budgetMs?: number;
+  cfg: Config; store: Store; dispatcher: Dispatcher; push: Push; noteFailure: (ip: string) => void; budgetMs?: number;
 }) {
   const { store, dispatcher, push } = deps;
+  const oauth = workspaceOAuthRoutes(app, store, deps.cfg);
   function projectFor(user: string, projectId: string) {
     const caller = user === 'owner' ? { id: null } : store.getUser(user);
     const project = store.getProject(projectId);
@@ -102,17 +116,19 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
     const grants: Record<string, LegacyGrant> = JSON.parse(legacy);
     for (const [user, grant] of Object.entries(grants)) {
       if (!projectFor(user, grant.project) || store.workspaceGrant(user)) continue;
-      store.setWorkspaceGrant(user, grant.hash, grant.project);
+      store.setWorkspaceGrant(user, grant.hash, [grant.project]);
       for (const { queue, ...job } of grant.jobs) {
         if (job.conv && queue) store.bindWorkspaceExecution(job.conv, queue);
-        store.saveWorkspaceJob(grant.hash, { ...job, execution: queue });
+        store.saveWorkspaceJob(grant.hash, { ...job, project: grant.project, execution: queue });
       }
     }
     store.deleteKv('workspace_inbound');
   });
   function withdraw() {
     for (const grant of store.workspaceGrants()) {
-      if (!projectFor(grant.user_key, grant.project)) store.revokeWorkspaceGrant(grant.user_key);
+      const linked = store.workspaceProjects(grant.hash);
+      const allowed = linked.filter(id => projectFor(grant.user_key, id));
+      if (!allowed.length || allowed.length !== linked.length) store.updateWorkspaceProjects(grant.hash, allowed);
     }
   }
   withdraw();
@@ -121,41 +137,76 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
   const expiry = setInterval(() => store.expireWorkspaceJobs(), 60_000).unref();
   app.addHook('onClose', async () => { clearInterval(expiry); store.accessListeners.delete(withdraw); });
 
-  app.get(settings, req => ({ project_id: store.workspaceGrant(req.user!.id ?? 'owner')?.project ?? null }));
-  app.post<{ Body: { project_id: string } }>(settings, {
-    schema: { body: { type: 'object', required: ['project_id'], properties: { project_id: { type: 'string', maxLength: 36 } } } },
-  }, (req, reply) => {
+  function status(user: string) {
+    const { grant, revision } = store.workspaceConnection(user);
+    const ids = grant ? store.workspaceProjects(grant.hash) : [];
+    return { oauth_url: oauth.resource ?? null, project_ids: ids, project_id: ids.length === 1 ? ids[0] : null, kind: grant?.kind ?? null, revision };
+  }
+  app.get(settings, req => status(req.user!.id ?? 'owner'));
+  const selection = z.strictObject({ project_ids: projectIds });
+  const create = z.union([selection.extend({ revision: z.string().nullable().optional() }),
+    z.strictObject({ project_id: z.string().uuid() }).transform(p => ({ project_ids: [p.project_id], revision: undefined }))]);
+  app.post(settings, (req, reply) => {
     const user = req.user!.id ?? 'owner';
-    const project = projectFor(user, req.body.project_id);
-    if (!project) return reply.code(404).send({ error: 'Project not found.' });
+    const parsed = create.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Choose one or more projects.' });
+    const { grant, revision } = store.workspaceConnection(user);
+    if (grant?.kind === 'oauth') return reply.code(409).send({ error: 'Revoke the Workspace OAuth connection before creating a manual token.' });
+    if (parsed.data.revision !== undefined && parsed.data.revision !== revision) {
+      return reply.code(409).send({ error: 'Connection changed. Reopen settings.' });
+    }
+    const ids = parsed.data.project_ids;
+    if (!ids.every(id => projectFor(user, id))) return reply.code(404).send({ error: 'Project not found.' });
     const token = 'dwm_' + randomBytes(32).toString('base64url');
-    store.setWorkspaceGrant(user, sessionHash(token), project.id);
-    return reply.header('cache-control', 'no-store').code(201).send({ token, project_id: project.id });
+    store.setWorkspaceGrant(user, sessionHash(token), ids);
+    return reply.header('cache-control', 'no-store').code(201).send({ token, ...status(user) });
+  });
+  app.put(settings, (req, reply) => {
+    const user = req.user!.id ?? 'owner';
+    const parsed = selection.extend({ revision: z.string() }).safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Choose one or more projects.' });
+    const grant = store.workspaceGrant(user);
+    if (!grant || grant.revision !== parsed.data.revision) return reply.code(409).send({ error: 'Connection changed. Reopen settings.' });
+    const ids = parsed.data.project_ids;
+    if (!ids.every(id => projectFor(user, id))) return reply.code(404).send({ error: 'Project not found.' });
+    store.updateWorkspaceProjects(grant.hash, ids);
+    return status(user);
   });
   app.delete(settings, (req, reply) => {
-    store.revokeWorkspaceGrant(req.user!.id ?? 'owner');
+    const user = req.user!.id ?? 'owner';
+    if (req.body !== undefined) {
+      const parsed = z.strictObject({ revision: z.string() }).safeParse(req.body);
+      if (!parsed.success || parsed.data.revision !== store.workspaceGrant(user)?.revision) {
+        return reply.code(409).send({ error: 'Connection changed. Reopen settings.' });
+      }
+    }
+    store.revokeWorkspaceGrant(user);
     return reply.code(204).send();
   });
 
+  function linkedProject(user: string, hash: string, id: string) {
+    return store.hasWorkspaceProject(hash, id) ? projectFor(user, id) : null;
+  }
   function pending(user: string) {
     const grant = store.workspaceGrant(user);
-    const project = grant && projectFor(user, grant.project);
-    if (!grant || !project) return [];
-    return store.pendingWorkspaceJobs(grant.hash).map(j => ({
-      id: j.id, ...j.target, inbound: true, project: project.name, prompt: j.prompt, status: 'pending',
-    }));
+    if (!grant) return [];
+    return store.pendingWorkspaceJobs(grant.hash).flatMap(j => {
+      const project = linkedProject(user, grant.hash, j.project);
+      return project ? [{ id: j.id, ...j.target, inbound: true, project: project.name, project_id: project.id,
+        project_path: project.path, prompt: j.prompt, status: 'pending' }] : [];
+    });
   }
   for (const verb of ['approve', 'reject'] as const) {
     app.post<{ Params: { id: string } }>('/api/valid-workspace/approvals/inbound/:id/' + verb, (req, reply) => {
       const user = req.user!.id ?? 'owner';
       const grant = store.workspaceGrant(user);
       const job = grant && store.workspaceJobById(grant.hash, req.params.id);
-      if (!grant || !job || !projectFor(user, grant.project)) return reply.code(404).send({ error: 'Request not found.' });
+      if (!grant || !job || !linkedProject(user, grant.hash, job.project)) return reply.code(404).send({ error: 'Request not found.' });
       const prompt = job.prompt;
       if (!prompt) return reply.code(409).send({ error: 'Already decided.' });
       store.atomically(() => {
         if (verb === 'approve') {
-          job.conv = store.createConversation(grant.project, dispatcher.chatBackend(grant.project)).id;
+          job.conv = store.createConversation(job.project, dispatcher.chatBackend(job.project)).id;
           job.execution = store.enqueueWorkspace(job.conv, prompt, req.user!.name);
         }
         delete job.prompt;
@@ -167,7 +218,7 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
     });
   }
 
-  const active = new Map<string, { hash: string; digest: string }>();
+  const active = new Map<string, { hash: string; digest: string; project: string }>();
   function report(job: WorkspaceJob, fast = false) {
     const reply = (status: string, progress = status, answer?: string) => result({
       job_id: job.id, status, progress, ...(answer !== undefined && { result: boundedAnswer(answer) }),
@@ -189,13 +240,13 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
   // The worker outlives the HTTP request. It has no chat, project files, connectors or reply destination.
   async function runQuery(job: WorkspaceJob, question: string, project: Project, hash: string) {
     const started = performance.now();
-    active.set(job.id, { hash, digest: job.digest });
+    active.set(job.id, { hash, digest: job.digest, project: project.id });
     let status = 'failed';
     try {
       const cwd = await mkdtemp(join(tmpdir(), 'dalang-query-'));
       try {
         const answer = await dispatcher.ask(dispatcher.chatBackend(project.id),
-          'Analyze only the evidence supplied in this question. You have no live telemetry or tools.\n' + question,
+          'Analyze only the evidence supplied in this question. You have no live telemetry or tools.\n' + JSON.stringify({ project: project.name, question }),
           { cwd, isolated: true, timeoutMs: 120_000 });
         job.query = { status: 'done', answer: boundedAnswer(answer) };
       } finally {
@@ -207,7 +258,7 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
     }
     try {
       const grant = store.workspaceGrantByHash(hash);
-      if (grant && grant.project === project.id && projectFor(grant.user_key, project.id)) {
+      if (grant && linkedProject(grant.user_key, hash, project.id)) {
         store.saveWorkspaceJob(hash, job);
         status = job.query.status;
       }
@@ -220,28 +271,27 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
   }
 
   app.post(INBOUND_PATH, async (req, reply) => {
-    const token = /^Bearer (dwm_[\w-]{43})$/.exec(req.headers.authorization ?? '')?.[1];
-    const hash = token && sessionHash(token);
-    const user = hash && store.workspaceGrantByHash(hash)?.user_key;
-    if (!user || !hash) {
-      deps.noteFailure(req.ip);
-      return reply.code(401).header('www-authenticate', 'Bearer').send({ error: 'Invalid Workspace MCP token.' });
+    const token = /^Bearer ([\w-]+)$/.exec(req.headers.authorization ?? '')?.[1];
+    const auth = token ? oauth.resolve(token) : null;
+    if (!auth?.grant || !token) {
+      if (req.headers.authorization && !auth?.expired) deps.noteFailure(req.ip);
+      return reply.code(401).header('www-authenticate', oauth.challenge).send({ error: 'Workspace authorization required.' });
     }
-    // Recheck after transport parsing and again after waiting for a fast answer.
-    const currentProject = () => {
-      const grant = store.workspaceGrant(user);
-      return grant?.hash === hash ? projectFor(user, grant.project) : null;
-    };
+    const { hash, user_key: user } = auth.grant;
+    // Rotation, expiry and revocation also apply to an in-flight call.
+    const current = () => oauth.resolve(token)?.grant?.hash === hash;
     const revoked = () => error('Workspace connection revoked.');
-    const submit = async (text: string, target?: WorkspaceJob['target']) => {
-      const project = currentProject();
-      if (!project) return revoked();
+    const submit = async (text: string, name?: string, target?: WorkspaceJob['target']) => {
+      if (!current()) return revoked();
+      const projects = store.workspaceProjects(hash).map(id => projectFor(user, id)).filter((p): p is Project => !!p);
+      const project = selectProject(projects, name);
+      if (!project) return error('Project missing, unavailable or ambiguous. A unique linked project name or project UUID is required.');
       if (cleanAnswer(text) !== text) return error('Credentials are not allowed in requests.');
       // Workspace rejects invented IDs. Bind changes to the exact prompt and original thread on this grant.
       const digest = sessionHash(JSON.stringify([target ? 'start_job' : 'query', text, target?.stream_id, target?.thread_root_id]));
       const request = target ? 'change:' + digest : randomUUID();
       if (target) {
-        const previous = store.workspaceJob(hash, request);
+        const previous = store.workspaceJob(hash, project.id, request);
         if (previous === 'expired') return error('Request expired.');
         if (previous) return report(previous);
       } else {
@@ -249,7 +299,7 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
         let running = 0;
         for (const [id, query] of active) {
           if (query.hash !== hash) continue;
-          if (query.digest === digest) {
+          if (query.digest === digest && query.project === project.id) {
             const previous = store.workspaceJobById(hash, id);
             if (previous) return report(previous, true);
           }
@@ -259,7 +309,7 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
       }
       const counts = store.workspaceJobCounts(hash);
       if (counts.total >= 1000) return error('Request limit reached. Rotate the connection token.');
-      const job: WorkspaceJob = { id: randomUUID(), request, digest };
+      const job: WorkspaceJob = { id: randomUUID(), project: project.id, request, digest };
       if (target) {
         if (counts.pending >= 10) return error('Too many requests awaiting approval.');
         job.prompt = text;
@@ -277,7 +327,7 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
       } finally {
         clearTimeout(timer);
       }
-      if (!currentProject()) return revoked();
+      if (!current() || !linkedProject(user, hash, project.id)) return revoked();
       const saved = store.workspaceJobById(hash, job.id);
       return saved ? report(saved, true) : error('Job unavailable.');
     };
@@ -288,21 +338,21 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
       const { name, arguments: args } = params;
       if (name === 'query') return timed(name, () => {
         const parsed = inputs.query.safeParse(args);
-        if (!parsed.success || Buffer.byteLength(JSON.stringify(parsed.data)) > 512) return error('Expected a question within the 512-byte read limit.');
-        return submit(parsed.data.question);
+        if (!parsed.success || Buffer.byteLength(JSON.stringify(args)) > 512) return error('Expected a question within the 512-byte read limit.');
+        return submit(parsed.data.question, parsed.data.project);
       });
       if (name === 'start_job') return timed(name, () => {
         const parsed = inputs.start_job.safeParse(args);
-        if (!parsed.success) return error('Expected a prompt, stream_id and thread_root_id.');
-        const { prompt, ...target } = parsed.data;
-        return submit(prompt, target);
+        if (!parsed.success || Buffer.byteLength(JSON.stringify(args)) > 128_000) return error('Expected a prompt, stream_id and thread_root_id within the change limit.');
+        const { prompt, project, ...target } = parsed.data;
+        return submit(prompt, project, target);
       });
       if (name === 'get_job') return timed(name, () => {
         const parsed = inputs.get_job.safeParse(args);
         if (!parsed.success) return error('Expected a job_id UUID.');
-        if (!currentProject()) return revoked();
+        if (!current()) return revoked();
         const job = store.workspaceJobById(hash, parsed.data.job_id);
-        return job ? report(job) : error('Job unavailable.');
+        return job && linkedProject(user, hash, job.project) ? report(job) : error('Job unavailable.');
       });
       return error('Unknown tool.');
     });

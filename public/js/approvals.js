@@ -153,6 +153,7 @@ function WorkspaceRunCard({ a }) {
     <div class="card-icon"><${Icon} name="shield-check" /></div>
     <div class="card-body">
       <strong>Workspace requests a new chat in ${a.project}</strong>
+      <div class="card-text dim small">${a.project_path}<br /><span class="mono">${a.project_id}</span></div>
       <div class="card-text workspace-message">${a.prompt}</div>
       ${a.thread_root_id && html`<div class="card-text workspace-message">Stream ID ${a.stream_id}<br />Thread root ID ${a.thread_root_id}<br />Automatic replies are off.</div>`}
       <span class="dim small">This prompt will run as you with the project's permissions and your connected tools. The token holder can read the first answer.</span>

@@ -7,7 +7,8 @@ import { html, cx } from './js/lib.js';
 import { ConfirmDialog, Toasts } from './js/ui.js';
 import { openChat, route, toast, ui } from './js/store.js';
 import './js/theme.js';
-import { bootSession, session } from './js/session.js';
+import { WorkspaceConsent } from './js/workspace-connect.js';
+import { bootSession, session, workspaceConsentId } from './js/session.js';
 import { finishMcpSignIn } from './js/clickup-connect.js';
 import { Login } from './js/login.js';
 import { AddProjectModal, ProjectAccessModal, Sidebar } from './js/sidebar.js';
@@ -60,6 +61,7 @@ function App() {
   const s = session.value;
   const r = route.value;
   const main = s !== 'in' ? (s === 'out' ? html`<${Login} />` : html`<div class="boot"></div>`)
+    : workspaceConsentId ? html`<${WorkspaceConsent} id=${workspaceConsentId} />`
     : r.view === 'code' ? html`<${CodeTab} id=${r.id} />` : r.view === 'sql' ? html`<${SqlTab} />` : html`<${Shell} />`;
   return html`${main}<${Toasts} /><${ConfirmDialog} />`;
 }
@@ -75,4 +77,4 @@ if ('serviceWorker' in navigator) {
 render(html`<${App} />`, document.getElementById('root'));
 bootSession();
 // An MCP sign-in that came back to the panel is finished once the person is signed in here.
-session.subscribe((v) => { if (v === 'in') finishMcpSignIn(); });
+session.subscribe((v) => { if (v === 'in' && !workspaceConsentId) finishMcpSignIn(); });

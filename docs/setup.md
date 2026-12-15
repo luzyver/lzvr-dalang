@@ -398,7 +398,8 @@ Known limits:
 | `LZVR_SECRET_KEY` | `<STATE_DIR>/secret.key` | Encrypts the passwords, keys and tokens stored in the database (see "Security"). Use a long random value (`openssl rand -base64 32`); keep it, since without it they cannot be read. |
 | `HOST` / `PORT` | `127.0.0.1` / `9876` | Listen address. Keep loopback and put a TLS proxy in front. |
 | `TRUST_PROXY` | off | Set `1` when a reverse proxy **on this machine** (nginx/Caddy) fronts the gateway, or list its IPs/CIDRs (`10.0.0.5,10.0.1.0/24`). Rate limiting then uses the client address that proxy saw. Without it, every visitor looks like `127.0.0.1` and ten bad tokens from anyone lock everyone out. Never trust addresses that are not your proxy. |
-| `LZVR_ORIGIN` | unset | Full `https://` origin of the panel; the Web Push contact when `LZVR_VAPID_SUBJECT` is unset, and where a ClickUp sign-in comes back to. |
+| `LZVR_ORIGIN` | unset | Full HTTPS origin of the panel. Used for [Workspace OAuth](integrations.md#deploying-workspace-oauth), the ClickUp sign-in callback and the Web Push contact when `LZVR_VAPID_SUBJECT` is unset. |
+| `LZVR_WORKSPACE_QUERY_BUDGET_MS` | `8000` | Time in milliseconds to wait for a Workspace query before returning a pending job. Accepts 0 to 10000. |
 | `LZVR_VAPID_SUBJECT` | origin | Contact URL for Web Push (`mailto:` or `https:`). |
 | `LIMIT_BLOCK_MINUTES` | `60` | How long an account is skipped after a usage limit. |
 | `DRAIN_MINUTES` | `5` | On a restart (SIGTERM, `scripts/update.sh`, `autostart.cmd restart`), how long running turns may still finish before they are cut off; a cut-off turn continues in its session after the restart. `0` cuts them off at once. On the VM keep the unit's `TimeoutStopSec` longer (see "Install on the VM"). |

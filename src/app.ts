@@ -1,4 +1,5 @@
-import { INBOUND_PATH, workspaceInboundRoutes } from './workspace-inbound.js';
+import { INBOUND_PATH, publicOAuthPaths } from './workspace-oauth.js';
+import { workspaceInboundRoutes } from './workspace-inbound.js';
 import { workspaceApprovalRoutes, WORKSPACE_PATH } from './workspace-approvals.js';
 import { isWorkspaceEndpoint, validWorkspaceRoutes } from './valid-workspace.js';
 import { ArchiveCleanup } from './archive-cleanup.js';
@@ -176,6 +177,7 @@ export function buildApp(
     else if (f && f.count >= maxFailures) return reply.code(429).header('retry-after', Math.ceil((f.resetAt - now) / 1000)).send({ error: 'too many attempts' });
 
     if (path.startsWith('/api/auth/')) return; // login endpoints; their handlers report failures via noteFailure
+    if (publicOAuthPaths.has(req.routeOptions.url ?? '')) return;
     if (req.routeOptions.url === WORKSPACE_PATH || req.routeOptions.url === INBOUND_PATH) return; // dedicated MCP credentials only
     if (req.headers.authorization?.startsWith('Bearer vw_turn_')) return reply.code(401).send({ error: 'unauthorized' });
     if (path === '/api/terminals/socket') return; // a browser WebSocket cannot send the token: its route checks a ticket
@@ -240,7 +242,7 @@ export function buildApp(
   databaseRoutes(app, { store, stateDir: cfg.stateDir, dispatcher, noteFailure });
   sshRoutes(app, { store, dispatcher });
   const workspace = validWorkspaceRoutes(app, store, cfg.origin);
-  const inbound = workspaceInboundRoutes(app, { store, dispatcher, push, noteFailure, budgetMs: cfg.workspaceQueryBudgetMs });
+  const inbound = workspaceInboundRoutes(app, { cfg, store, dispatcher, push, noteFailure, budgetMs: cfg.workspaceQueryBudgetMs });
   const workspaceApprovals = workspaceApprovalRoutes(app, { workspace, inbound, store, dispatcher, push, cfg });
   dispatcher.mcpServersFor = async (authorKey, convId, lifetime, personalOnly) => {
     const personal = await workspace.connection(authorKey, personalOnly);
