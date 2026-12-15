@@ -44,12 +44,6 @@ CREATE TABLE IF NOT EXISTS uploads (path TEXT PRIMARY KEY, user_key TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS upload_projects (path TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY(path, project_id));
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, sub TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS workspace_grants (
-  user_key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS workspace_jobs (
-  id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE,
-  request_hash TEXT NOT NULL, pending INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(grant_hash, request_hash));
-CREATE INDEX IF NOT EXISTS workspace_pending ON workspace_jobs(grant_hash, pending);
 CREATE TABLE IF NOT EXISTS approvals (
   id INTEGER PRIMARY KEY AUTOINCREMENT, from_conv TEXT NOT NULL, to_conv TEXT NOT NULL,
   prompt TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -81,9 +75,45 @@ export interface Approval {
 
 export interface User { id: string; name: string; email: string | null; created_at: string }
 export interface UserSummary { id: string; name: string; email: string | null; createdAt: string }
-export interface WorkspaceGrant { user_key: string; hash: string; project: string }
+const WORKSPACE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS workspace_grants (
+  user_key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, revision TEXT NOT NULL, kind TEXT NOT NULL);
+-- A disconnected account must not return to the revision seen before its last sign-in.
+CREATE TABLE IF NOT EXISTS workspace_revocations (user_key TEXT PRIMARY KEY, revision TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS workspace_grant_revoked AFTER DELETE ON workspace_grants BEGIN
+  INSERT OR REPLACE INTO workspace_revocations(user_key,revision) VALUES (OLD.user_key,lower(hex(randomblob(16))));
+END;
+CREATE TABLE IF NOT EXISTS workspace_oauth_clients (
+  id TEXT PRIMARY KEY, redirects TEXT NOT NULL, method TEXT NOT NULL, secret_hash TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_oauth_sessions (
+  grant_hash TEXT PRIMARY KEY REFERENCES workspace_grants(hash) ON DELETE CASCADE,
+  client_id TEXT NOT NULL REFERENCES workspace_oauth_clients(id), resource TEXT NOT NULL,
+  access_hash TEXT NOT NULL UNIQUE, access_until INTEGER NOT NULL, refresh_hash TEXT NOT NULL UNIQUE, refresh_until INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_oauth_used (
+  hash TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_oauth_sessions(grant_hash) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS workspace_oauth_used_grant ON workspace_oauth_used(grant_hash);
+CREATE TABLE IF NOT EXISTS workspace_oauth_retired (
+  access_hash TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_oauth_sessions(grant_hash) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS workspace_retired_expiry ON workspace_oauth_retired(expires_at);
+CREATE INDEX IF NOT EXISTS workspace_retired_grant ON workspace_oauth_retired(grant_hash);
+CREATE TABLE IF NOT EXISTS workspace_projects (
+  grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE,
+  project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, PRIMARY KEY(grant_hash,project));
+CREATE TABLE IF NOT EXISTS workspace_jobs (
+  id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE, project TEXT NOT NULL,
+  request_hash TEXT NOT NULL, pending INTEGER NOT NULL, payload TEXT NOT NULL, expires_at INTEGER NOT NULL,
+  UNIQUE(grant_hash,project,request_hash));
+CREATE INDEX IF NOT EXISTS workspace_pending ON workspace_jobs(grant_hash,pending);
+CREATE INDEX IF NOT EXISTS workspace_expiry ON workspace_jobs(expires_at) WHERE payload<>'';
+CREATE TRIGGER IF NOT EXISTS workspace_project_removed AFTER DELETE ON workspace_projects BEGIN
+  UPDATE workspace_jobs SET pending=0,payload='' WHERE grant_hash=OLD.grant_hash AND project=OLD.project;
+  UPDATE workspace_grants SET revision=lower(hex(randomblob(16))) WHERE hash=OLD.grant_hash;
+END;`;
+
+export interface WorkspaceGrant { user_key: string; hash: string; revision: string; kind: 'token' | 'oauth' }
 export interface WorkspaceJob {
-  id: string; request: string; digest: string;
+  project: string; id: string; request: string; digest: string;
   prompt?: string; conv?: string; execution?: number;
   target?: { stream_id: string; thread_root_id: string };
   query?: { status: 'running' | 'done' | 'failed'; answer?: string };
@@ -233,10 +263,25 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
     this.db.exec(SCHEMA);
-    if (this.ensureColumn('workspace_jobs', 'expires_at', 'INTEGER')) {
-      this.run('UPDATE workspace_jobs SET expires_at=? WHERE expires_at IS NULL', Date.now() + WORKSPACE_JOB_TTL);
-    }
-    this.db.exec("CREATE INDEX IF NOT EXISTS workspace_expiry ON workspace_jobs(expires_at) WHERE payload<>''");
+    this.atomically(() => {
+      // The old grant's project was a cascading FK. Rebuild both tables together, copying ciphertext unchanged.
+      const legacy = this.db.prepare("SELECT 1 FROM pragma_table_info('workspace_grants') WHERE name='project'").get();
+      if (legacy) {
+        this.ensureColumn('workspace_jobs', 'expires_at', 'INTEGER');
+        this.db.exec(`ALTER TABLE workspace_jobs RENAME TO workspace_jobs_old;
+          ALTER TABLE workspace_grants RENAME TO workspace_grants_old;
+          DROP INDEX IF EXISTS workspace_pending;
+          DROP INDEX IF EXISTS workspace_expiry;`);
+      }
+      this.db.exec(WORKSPACE_SCHEMA);
+      if (legacy) {
+        this.db.exec(`INSERT INTO workspace_grants SELECT user_key,hash,lower(hex(randomblob(16))),'token' FROM workspace_grants_old;
+          INSERT INTO workspace_projects SELECT hash,project FROM workspace_grants_old;`);
+        this.run(`INSERT INTO workspace_jobs SELECT j.id,j.grant_hash,g.project,j.request_hash,j.pending,j.payload,coalesce(j.expires_at,?)
+          FROM workspace_jobs_old j JOIN workspace_grants_old g ON g.hash=j.grant_hash`, Date.now() + WORKSPACE_JOB_TTL);
+        this.db.exec('DROP TABLE workspace_jobs_old; DROP TABLE workspace_grants_old;');
+      }
+    });
     // Databases made by earlier versions lack these columns; CREATE TABLE IF NOT EXISTS does not add them.
     this.ensureColumn('sessions', 'user_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
     this.ensureColumn('push_subs', 'user_key', "TEXT NOT NULL DEFAULT ''");
@@ -440,7 +485,10 @@ export class Store {
       this.run('DELETE FROM memories WHERE user_key=?', id); this.run('DELETE FROM push_subs WHERE user_key=?', id);
       for (const p of this.listProjects()) if (p.members.includes(id)) this.setProjectAccess(p.id, p.access, p.members.filter((m) => m !== id));
     }
-    if (deleted) this.accessChanged();
+    if (deleted) {
+      this.accessChanged();
+      this.run('DELETE FROM workspace_revocations WHERE user_key=?', id);
+    }
     return deleted;
   }
 
@@ -513,30 +561,58 @@ export class Store {
   workspaceGrant(user: string) {
     return this.get<WorkspaceGrant>('SELECT * FROM workspace_grants WHERE user_key=?', user);
   }
+  workspaceConnection(user: string) {
+    const grant = this.workspaceGrant(user);
+    const revision = grant?.revision ?? this.get<{ revision: string }>(
+      'SELECT revision FROM workspace_revocations WHERE user_key=?', user)?.revision ?? null;
+    return { grant, revision };
+  }
   workspaceGrantByHash(hash: string) {
     return this.get<WorkspaceGrant>('SELECT * FROM workspace_grants WHERE hash=?', hash);
   }
   workspaceGrants() { return this.all<WorkspaceGrant>('SELECT * FROM workspace_grants'); }
   revokeWorkspaceGrant(user: string) { this.run('DELETE FROM workspace_grants WHERE user_key=?', user); }
-  setWorkspaceGrant(user: string, hash: string, project: string) {
-    // Replacing the row cascades to the previous token's jobs.
-    this.run('INSERT OR REPLACE INTO workspace_grants(user_key,hash,project) VALUES (?,?,?)', user, hash, project);
+  workspaceProjects(hash: string) {
+    return this.all<{ project: string }>('SELECT project FROM workspace_projects WHERE grant_hash=? ORDER BY rowid', hash).map(p => p.project);
   }
-  private openWorkspaceJob(row: { payload: string }): WorkspaceJob {
+  hasWorkspaceProject(hash: string, id: string) {
+    return !!this.get('SELECT 1 FROM workspace_projects WHERE grant_hash=? AND project=?', hash, id);
+  }
+  setWorkspaceGrant(user: string, hash: string, projects: string[], kind: WorkspaceGrant['kind'] = 'token') {
+    this.atomically(() => {
+      this.run('INSERT OR REPLACE INTO workspace_grants(user_key,hash,revision,kind) VALUES (?,?,?,?)', user, hash, randomUUID(), kind);
+      this.updateWorkspaceProjects(hash, projects);
+    });
+  }
+  updateWorkspaceProjects(hash: string, projects: string[]) {
+    this.atomically(() => {
+      if (!projects.length) {
+        this.run('DELETE FROM workspace_grants WHERE hash=?', hash);
+        return;
+      }
+      for (const id of this.workspaceProjects(hash)) {
+        if (!projects.includes(id)) this.run('DELETE FROM workspace_projects WHERE grant_hash=? AND project=?', hash, id);
+      }
+      for (const id of projects) this.run('INSERT OR IGNORE INTO workspace_projects VALUES (?,?)', hash, id);
+      this.run('UPDATE workspace_grants SET revision=? WHERE hash=?', randomUUID(), hash);
+    });
+  }
+  private openWorkspaceJob(row: { payload: string; project: string }): WorkspaceJob {
     if (!this.sealer) throw new Error('Workspace storage requires encryption');
-    return JSON.parse(this.sealer.open(row.payload));
+    return { ...JSON.parse(this.sealer.open(row.payload)), project: row.project };
   }
-  workspaceJob(hash: string, request: string) {
-    const row = this.get<{ payload: string; expires_at: number }>('SELECT payload,expires_at FROM workspace_jobs WHERE grant_hash=? AND request_hash=?', hash, sessionHash(request));
+  workspaceJob(hash: string, project: string, request: string) {
+    const row = this.get<{ payload: string; project: string; expires_at: number }>(
+      'SELECT payload,project,expires_at FROM workspace_jobs WHERE grant_hash=? AND project=? AND request_hash=?', hash, project, sessionHash(request));
     if (row && (!row.payload || row.expires_at <= Date.now())) return 'expired' as const;
     return row && this.openWorkspaceJob(row);
   }
   workspaceJobById(hash: string, id: string) {
-    const row = this.get<{ payload: string }>('SELECT payload FROM workspace_jobs WHERE grant_hash=? AND id=? AND expires_at>?', hash, id, Date.now());
+    const row = this.get<{ payload: string; project: string }>("SELECT payload,project FROM workspace_jobs WHERE grant_hash=? AND id=? AND expires_at>? AND payload<>''", hash, id, Date.now());
     return row && this.openWorkspaceJob(row);
   }
   pendingWorkspaceJobs(hash: string) {
-    return this.all<{ payload: string }>('SELECT payload FROM workspace_jobs WHERE grant_hash=? AND pending=1 AND expires_at>? ORDER BY rowid', hash, Date.now())
+    return this.all<{ payload: string; project: string }>('SELECT payload,project FROM workspace_jobs WHERE grant_hash=? AND pending=1 AND expires_at>? ORDER BY rowid', hash, Date.now())
       .map(row => this.openWorkspaceJob(row));
   }
   expireWorkspaceJobs() {
@@ -549,10 +625,10 @@ export class Store {
   }
   saveWorkspaceJob(hash: string, job: WorkspaceJob) {
     if (!this.sealer) throw new Error('Workspace storage requires encryption');
-    this.run(`INSERT INTO workspace_jobs(id,grant_hash,request_hash,pending,payload,expires_at) VALUES (?,?,?,?,?,?)
+    this.run(`INSERT INTO workspace_jobs(id,grant_hash,project,request_hash,pending,payload,expires_at) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET pending=excluded.pending,payload=excluded.payload
-      WHERE workspace_jobs.grant_hash=excluded.grant_hash AND workspace_jobs.payload<>''`,
-      job.id, hash, sessionHash(job.request), job.prompt ? 1 : 0, this.sealer.seal(JSON.stringify(job)), Date.now() + WORKSPACE_JOB_TTL);
+      WHERE workspace_jobs.grant_hash=excluded.grant_hash AND workspace_jobs.project=excluded.project AND workspace_jobs.payload<>''`,
+      job.id, hash, job.project, sessionHash(job.request), job.prompt ? 1 : 0, this.sealer.seal(JSON.stringify(job)), Date.now() + WORKSPACE_JOB_TTL);
   }
 
   /** Legacy shutdowns assigned a fresh queue ID on each resume. Follow only the original task's uninterrupted history. */

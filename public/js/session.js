@@ -5,6 +5,7 @@ import { loadProjects, me, openChat, openSettings, refreshApprovals, route, toas
 import { disableNotifications, restoreNotifications } from './notifications.js';
 import { refreshScheduleCount } from './schedules.js';
 
+export const workspaceConsentId = /^#workspace-connect=([\w-]{43})$/.exec(globalThis.location?.hash ?? '')?.[1];
 /** 'checking' (a stored token is being tried, or whether one is needed at all), 'out' or 'in'. */
 export const session = signal('checking');
 export const loginMessage = signal('');
@@ -41,6 +42,7 @@ export async function startSession() {
     else if (sql) route.value = { view: 'sql' };
     session.value = 'in';
   });
+  if (workspaceConsentId) return;
   try { await loadProjects(); } catch (e) { if (!(e instanceof Unauthorized)) toast(e.message, 'err'); return; }
   void restoreNotifications().catch(() => {});
   refreshScheduleCount();

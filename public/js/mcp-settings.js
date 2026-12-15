@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
 import { guarded, isOwner, projects, refreshWorkspaceApprovals, toast } from './store.js';
 import { copyText } from './code.js';
+import { ProjectChoices } from './workspace-connect.js';
 import { connectClickUp, initialMcpTab } from './clickup-connect.js';
 
 /**
@@ -265,49 +266,57 @@ function ValidWorkspaceCard() {
 
 function WorkspaceInboundCard() {
   const path = '/api/settings/valid-workspace/inbound';
-  const [active, setActive] = useState(undefined);
-  const [project, setProject] = useState('');
+  const [active, setActive] = useState(null);
+  const [selected, setSelected] = useState([]);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const hint = 'Open Dalang over HTTPS or localhost to manage the Dalang MCP token.';
+  const hint = 'Open Dalang over HTTPS or localhost to manage Workspace access.';
+  const load = ({ token, ...grant }) => {
+    setActive(grant);
+    setSelected(grant.project_ids);
+    setToken(token || '');
+  };
   useEffect(() => {
-    if (!window.isSecureContext) return;
-    api(path).then(({ project_id }) => {
-      setActive(project_id);
-      setProject(project_id || '');
-    }).catch(e => setError(e.message));
+    if (window.isSecureContext) api(path).then(load).catch(e => setError(e.message));
   }, []);
-  const change = revoke => guarded(async () => {
+  const removing = active?.project_ids.some(id => !selected.includes(id));
+  const dirty = removing || selected.length !== active?.project_ids.length;
+  const change = method => guarded(async () => {
+    const update = method === 'PUT';
+    const revoke = method === 'DELETE';
     const action = revoke ? 'Revoke' : 'Replace';
-    if (active && !await confirmDialog({
-      title: action + ' Dalang MCP token?', confirmText: action, danger: true,
-      message: 'The current token will stop working. Pending requests will be removed. Chats you already approved will continue.',
+    if (active.kind && (!update || removing) && !await confirmDialog({
+      title: update ? 'Remove project access?' : action + ' Dalang connection?',
+      confirmText: update ? 'Update access' : action, danger: true,
+      message: update ? 'Workspace will lose pending requests and results for removed projects. Approved chats continue.'
+        : 'The current connection will stop working. Pending requests will be removed. Approved chats continue.',
     })) return;
     if (!window.isSecureContext) throw new Error(hint);
     setBusy(true);
     try {
-      const grant = await api(path, revoke ? { method: 'DELETE' } : { method: 'POST', body: { project_id: project } });
-      setActive(grant?.project_id ?? null);
-      setToken(grant?.token || '');
-      if (revoke) toast('Dalang MCP token revoked');
+      const body = { revision: active.revision, ...(!revoke && { project_ids: selected }) };
+      const grant = await api(path, { method, body });
+      load(revoke ? await api(path) : grant);
+      if (revoke) toast('Dalang connection revoked');
+      if (update) toast('Project access updated');
       await refreshWorkspaceApprovals();
     } finally { setBusy(false); }
   });
   return html`<section class="form-card">
     <strong>Run Dalang from Workspace</strong>
-    <span class="dim small">This token is for testing with a compatible MCP client. The Workspace Assistant requires OAuth, which is still in development.</span>
-    <span class="dim small">Read-only questions run immediately. Project tasks wait in Approvals. The token holder can check results, including the first answer from an approved chat.</span>
     ${!window.isSecureContext ? html`<span class="small" role="status">${hint}</span>`
       : error ? html`<div class="form-error" role="alert">${error}</div>`
-      : active === undefined ? html`<${Spinner} />` : html`
-      <${Field} label="MCP server URL" hint="Use Streamable HTTP. Remote clients need a reachable HTTPS address.">
-        <input class="mono" readonly value=${location.origin + '/mcp/workspace'} /><//>
-      <${Field} label="Dalang project" hint=${active ? 'The current token is linked to ' + (projects.value.find(p => p.id === active)?.name || active) + '.' : 'Choose one project for this token.'}>
-        <select value=${project} disabled=${busy} onChange=${e => { setProject(e.currentTarget.value); setToken(''); }}>
-          <option value="">Choose project</option>
-          ${projects.value.map(p => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
-        </select><//>
+      : !active ? html`<${Spinner} />` : html`
+      <${Field} label="MCP server URL" hint=${active.oauth_url
+        ? 'Add this URL in Workspace → Settings → Outside services. Sign in to Dalang and choose projects.'
+        : 'Workspace needs OAuth. Set LZVR_ORIGIN to the public HTTPS origin and disable authentication bypass.'}>
+        <input class="mono" readonly value=${active.oauth_url || location.origin + '/mcp/workspace'} /><//>
+      ${active.kind && html`<strong>${active.kind === 'oauth' ? 'Workspace OAuth connected' : 'Manual token active'}</strong>`}
+      <span class="dim small">Questions run immediately. Project tasks wait in Approvals. Workspace can read the first answer from an approved chat.</span>
+      ${active.kind !== 'oauth' && html`<span class="dim small">Manual tokens are for other MCP clients. The Workspace Assistant uses OAuth.</span>`}
+      <${ProjectChoices} projects=${projects.value} selected=${selected} disabled=${busy}
+        onChange=${ids => { setSelected(ids); setToken(''); }} />
       ${token && html`
         <${Field} label="Dalang MCP token" hint="Copy it now into the MCP client’s Bearer token field. You cannot view it again.">
           <input type="password" readonly autocomplete="off" value=${token} /><//>
@@ -316,8 +325,9 @@ function WorkspaceInboundCard() {
           <button class="btn ghost sm" onClick=${() => setToken('')}>Done</button>
         </div>`}
       <div class="row wrap">
-        <${AsyncButton} class="btn sm" disabled=${busy || !project} onClick=${change(false)}>${active ? 'Replace token' : 'Create MCP token'}<//>
-        ${active && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${change(true)}>Revoke token<//>`}
+        ${active.kind && html`<${AsyncButton} class="btn primary sm" disabled=${busy || !selected.length || !dirty} onClick=${change('PUT')}>Save projects<//>`}
+        ${active.kind !== 'oauth' && html`<${AsyncButton} class="btn sm" disabled=${busy || !selected.length} onClick=${change('POST')}>${active.kind ? 'Replace token' : 'Create MCP token'}<//>`}
+        ${active.kind && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${change('DELETE')}>Revoke connection<//>`}
       </div>`}
   </section>`;
 }

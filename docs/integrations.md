@@ -222,25 +222,38 @@ Check Valid Workspace before dismissing it.
 
 ### Run Dalang from Workspace
 
-Dalang currently exposes a test endpoint for Streamable HTTP clients that support personal Bearer tokens.
-The Valid Workspace Assistant requires an OAuth client registration and a login for each person. Inbound OAuth,
-live AHU telemetry and automatic thread replies are pending. Outgoing Workspace OAuth and bot tokens are separate.
+Each person connects their own Dalang account once and chooses one or more projects.
+The Assistant uses OAuth. Outgoing Workspace credentials are managed separately.
 
-1. Open **Settings → MCP → Valid Workspace → Run Dalang from Workspace** over HTTPS or localhost.
-2. Choose one project and select **Create MCP token**. Copy the token before leaving the page.
-3. In a trusted test client, add a Streamable HTTP server at `https://<dalang-host>/mcp/workspace`.
-   Use its secret storage for the new token and send it in the Bearer authorization header.
-4. Submit one question or task per mention. For project tasks, review the project, prompt and thread IDs in Dalang
-   **Approvals** before selecting **Approve and run** or **Reject**. The chat runs as you with the project's permissions.
-   People with project access can see the chat. The token holder can retrieve the approved execution's answer.
-5. On a new mention, check the job using its `job_id`. The user can quote the ID shown in the change card.
-   The Assistant does no background polling. Automatic replies are disabled until the thread and approval can be verified.
+1. In Workspace **Settings → Outside services**, add the Streamable HTTP server
+   `https://<dalang-host>/mcp/workspace`. Sign in on the Dalang panel, check the account and
+   project names, then select **Allow access**. No project is selected by default.
+2. Set `query` and `get_job` to **Read** and `start_job` to **Change**. Check these settings
+   again after a schema update, since Workspace may turn changed tools Off.
+3. Mention the Assistant with the project name and question. With several projects, `project` is
+   required. Dalang accepts a full name ignoring case or a unique word such as `Koperasi` in
+   `AHU Koperasi`. For duplicate names, check the path in Dalang's Workspace settings, copy the
+   project ID and include it in the mention. Both `query` and `start_job` accept that UUID in
+   `project`. UUIDs only match authorized IDs. Missing, ambiguous and unavailable targets return an error.
+4. For a change, select **Do it** in the private Workspace card. In Dalang **Approvals**, review
+   the project, prompt and thread IDs before selecting **Approve and run** or **Reject**. A project
+   chat runs as you. Others with project access can see that chat.
+5. To check progress, mention the Assistant again and quote the `job_id` shown on the card.
+   The Assistant does no background polling. Automatic thread replies and live AHU telemetry
+   are still pending.
+
+Manage project access in **Dalang → Settings → MCP → Valid Workspace → Run Dalang from Workspace**.
+Choose projects and select **Save projects** or use **Revoke connection** to remove all access.
+Removing a project discards its pending requests and results. Re-adding it does not restore them.
+Other projects keep their jobs. Chats you already approved continue independently.
+A successful new connection replaces the previous one, including any manual token.
+**Create MCP token** is for trusted clients that support Bearer tokens. Copy it once to secret storage.
 
 | Tool | Input | Behavior |
 | --- | --- | --- |
-| `query` (Read) | `question` | Analyzes supplied evidence without tools. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
-| `start_job` (Change) | `prompt`, `stream_id`, `thread_root_id` | Both IDs are UUIDs from the originating conversation. Returns immediately with `queued` and progress `awaiting_approval`. |
-| `get_job` (Read) | `job_id` | Returns `queued`, `running`, `done` or `failed`. Only jobs from this connection are visible. |
+| `query` (Read) | `question`, optional `project` | Analyzes supplied evidence without tools. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
+| `start_job` (Change) | `prompt`, optional `project`, `stream_id`, `thread_root_id` | Both UUIDs must already be visible in the originating conversation. Returns immediately with `queued` and progress `awaiting_approval`. |
+| `get_job` (Read) | `job_id` | Returns `queued`, `running`, `done` or `failed`. Only jobs from this connection and its current projects are visible. |
 
 Each structured response includes `job_id` (UUID), `status`, `progress` and, when ready, `result`.
 A rejected job has progress `rejected`. After restart, approved chats can resume with the same job ID.
@@ -252,16 +265,38 @@ for up to 120 seconds. The log events `workspace_call` and `workspace_worker` me
 separately in `elapsed_ms`. For each person, **Settings → Outside services** must allow Read for `query` and
 `get_job`, and Change for `start_job`. A new change tool starts Off. Its destructive hint requires an explicit click.
 
-Each Dalang account has one active inbound token for one project. Each token allows two concurrent reads, ten
+Each Dalang account has one active inbound connection. It allows two concurrent reads, ten
 tasks awaiting approval and 1,000 distinct requests. Prompts are limited to 16,000 characters. Dalang computes
-a fingerprint of the exact prompt and destination on this connection. Retrying the same change returns its
+a fingerprint of the exact prompt and thread per project on this connection. Retrying the same change returns its
 current status. Changing the prompt or thread creates a separate approval. Job payloads expire after seven days.
 The fingerprint remains reserved until revocation to prevent replay. Chat retention is independent. Revocation,
 replacement, account deletion or lost access removes pending requests and result access.
 
-Dalang stores a hash of each token and encrypts each job separately. On first startup after upgrading,
-Dalang migrates the previous collection in a single transaction. Older results require a recorded link to
-the approved queue item. Identical prompt text alone cannot establish that link.
+#### Deploying Workspace OAuth
+
+Set `LZVR_ORIGIN` to the panel's public HTTPS origin on port 443 and leave `AUTH_BYPASS` off.
+Workspace requires a public IPv4 address. HTTP on localhost is for local tests only.
+Keep the panel's network restrictions in place. Check that the proxy permits Workspace to reach
+`/mcp/workspace`, `/.well-known/oauth-protected-resource/mcp/workspace`,
+`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server` and the
+`/oauth/workspace/register`, `/oauth/workspace/token` and `/oauth/workspace/revoke` endpoints.
+The user's browser must reach `/oauth/workspace/authorize` and the panel. Avoid logging request
+bodies, authorization headers or OAuth query strings.
+
+Registration accepts callback URLs only at `https://workspace.val.id`. Confirm Workspace's actual
+callback origin before rollout. The exact registered URL, client, resource URL and PKCE S256
+challenge bind each authorization. Consent lasts ten minutes and codes last one minute.
+Both live in memory, so repeat an interrupted sign-in after a restart. Revocation changes the
+account's connection revision. Earlier consent pages and authorization codes cannot reconnect it.
+
+Access tokens last up to one hour. Rotating refresh tokens expire 30 days after authorization.
+Reuse of a consumed refresh token revokes that connection. Expired access tokens return HTTP 401 without counting against
+the shared IP's failed-login limit. For 60 seconds after a refresh, Dalang recognizes the old
+token hash solely to return the same rejection to delayed requests. Credentials are stored as
+hashes, and each job is encrypted separately.
+
+On upgrade, Dalang preserves existing single-project grants, pending jobs, expiration times and
+duplicate protection. Older chat results require a recorded link to the approved queue item.
 
 ## Other MCP servers
 

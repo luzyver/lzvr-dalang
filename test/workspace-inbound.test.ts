@@ -67,8 +67,8 @@ it('uses dedicated project credentials even with bypass enabled, and isolates th
   for (const auth of [{}, AUTH, headers, bearer('vwb_fixture')]) expect((await rpc(auth)).statusCode).toBe(401);
   expect((await issue(store.createProject('Private', root, 'read-only', 'owner').id)).statusCode).toBe(404);
   const { token, client, call } = await connect();
-  expect((await get(settings)).json()).toEqual({ project_id: project.id });
-  expect((await get(settings, AUTH)).json()).toEqual({ project_id: null });
+  expect((await get(settings)).json()).toMatchObject({ project_id: project.id });
+  expect((await get(settings, AUTH)).json()).toMatchObject({ project_id: null });
   expect((await get('/api/me', bearer(token))).statusCode).toBe(401);
   expect((await get('/mcp', bearer(token))).statusCode).toBe(401);
   expect(store.getKv('workspace_inbound')).toBeNull();
@@ -234,7 +234,7 @@ it('migrates old grants, pending requests and verified answers once without revi
   await t.app.inject({ method: 'DELETE', url: settings, headers: AUTH });
   await t.app.close();
   const restarted = await listen({}, store);
-  expect((await restarted.app.inject({ url: settings, headers: AUTH })).json()).toEqual({ project_id: null });
+  expect((await restarted.app.inject({ url: settings, headers: AUTH })).json()).toMatchObject({ project_id: null });
 });
 
 it('waits for the issuer, runs the exact prompt once and returns only its first answer', async () => {
@@ -326,7 +326,7 @@ it('returns a fast read without creating a chat, exposing tokens or logging inpu
   const t = await boot();
   const { call, token } = await t.connect();
   const logs = vi.spyOn(console, 'info').mockImplementation(() => {});
-  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('check latency ' + token + ' vwb_test_secret');
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('check latency ' + token + ' vwb_test_secret dwa_fixture dwr_fixture dws_fixture');
   const args = { question: 'private latency question' };
   const answer = await call('query', args);
   expect(answer).toMatchObject({ status: 'done', job_id: expect.any(String), result: expect.stringContaining('check latency') });
@@ -338,7 +338,7 @@ it('returns a fast read without creating a chat, exposing tokens or logging inpu
   const log = JSON.stringify(logs.mock.calls);
   expect(log).toContain('elapsed_ms');
   expect(log).toContain('query');
-  expect(log + JSON.stringify(answer)).not.toMatch(/private latency|dwm_|vwb_|read-1/);
+  expect(log + JSON.stringify(answer)).not.toMatch(/private latency|dw[mars]_|vwb_|read-1/);
 });
 
 it('returns pending at the fast deadline and completes without another Assistant call', async () => {
@@ -417,7 +417,7 @@ it('persists finished reads and never repeats a read interrupted by restart', as
   const done = await call('query', args);
   expect(done).toMatchObject({ status: 'done', result: 'answer' });
   expect(ask.mock.calls[0]?.[2]).toMatchObject({ isolated: true });
-  const running = { id: missing, request: 'running', digest: sessionHash('q'),
+  const running = { project: t.project.id, id: missing, request: 'running', digest: sessionHash('q'),
     query: { status: 'running' as const } };
   t.store.saveWorkspaceJob(sessionHash(token), running);
   await t.app.close();
@@ -445,6 +445,7 @@ it('respects the Assistant byte limits for read inputs and JSON results', async 
   const { call, client } = await t.connect();
   const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('🚀"\n'.repeat(10000));
   expect(await call('query', { question: '🚀'.repeat(125) })).toEqual({ error: true });
+  expect(await call('query', { question: 'q', project: 'Shared' + ' '.repeat(500) })).toEqual({ error: true });
   expect(ask).not.toHaveBeenCalled();
   const response = await client.callTool({ name: 'query', arguments: { question: '🚀'.repeat(124) } });
   expect(response.structuredContent).toMatchObject({ status: 'done', result: expect.stringContaining('truncated') });
@@ -453,4 +454,135 @@ it('respects the Assistant byte limits for read inputs and JSON results', async 
   expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThan(256 * 1024);
   expect(JSON.parse(text)).toEqual(response.structuredContent);
   expect(text).not.toContain('�');
+});
+
+it('routes by authorized project name and keeps duplicate jobs, approvals and revocation project-specific', async () => {
+  const t = await boot();
+  const a = t.store.createProject('AHU Koperasi', t.root, 'read-only');
+  const b = t.store.createProject('AHU Notariat', t.root, 'read-only');
+  const privateProject = t.store.createProject('Private', t.root, 'read-only', 'owner');
+  const issue = (project_ids: string[]) => t.app.inject({ method: 'POST', url: settings, headers: t.headers, payload: { project_ids } });
+  expect((await issue([a.id, privateProject.id])).statusCode).toBe(404);
+  expect((await issue([])).statusCode).toBe(400);
+  const grant = await issue([a.id, b.id]);
+  expect(grant.statusCode).toBe(201);
+  const { call, token } = await t.resume(grant.json().token);
+  const args = { ...target, prompt: 'review' };
+  for (const project of [undefined, 'AHU', 'Private']) {
+    expect(await call('start_job', { ...args, project })).toEqual({ error: true });
+    expect(await call('query', { question: 'latency', project })).toEqual({ error: true });
+  }
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('ok');
+  const backend = vi.spyOn(t.dispatcher, 'chatBackend');
+  const read = await call('query', { question: 'latency', project: 'koperasi' });
+  expect(read.status).toBe('done');
+  expect(ask).toHaveBeenCalledOnce();
+  expect(backend).toHaveBeenCalledWith(a.id);
+  const first = await call('start_job', { ...args, project: 'koperasi' });
+  expect(await call('start_job', { ...args, project: 'AHU Koperasi' })).toEqual(first);
+  const other = await call('start_job', { ...args, project: 'Notariat' });
+  expect(other.job_id).not.toBe(first.job_id);
+  expect((await t.get(approvals)).json()).toMatchObject([{project: a.name}, {project: b.name}]);
+  t.store.setProjectAccess(a.id, 'owner', []);
+  t.store.setProjectAccess(a.id, 'all', []);
+  expect((await t.decide(String(first.job_id))).statusCode).toBe(404);
+  expect(await call('get_job', { job_id: read.job_id })).toEqual({ error: true });
+  expect(await call('query', { question: 'q', project: 'koperasi' })).toEqual({ error: true });
+  expect((await t.get(settings)).json().project_ids).toEqual([b.id]);
+  const conv = (await t.decide(String(other.job_id))).json().conversation_id;
+  expect(t.store.getConversation(conv)?.project_id).toBe(b.id);
+  await until(() => turnsDone(t.store, conv, 1));
+  expect(await call('get_job', { job_id: other.job_id })).toMatchObject({ status: 'done' });
+  t.store.deleteProject(b.id);
+  expect((await t.rpc(bearer(token))).statusCode).toBe(401);
+});
+
+it('can edit a connection without rotating it or restoring removed project jobs', async () => {
+  const t = await boot();
+  const second = t.store.createProject('Second', t.root);
+  const { run, result, call } = await t.connect();
+  const original = await run();
+  const save = (project_ids: string[], revision: string) => t.app.inject({method: 'PUT', url: settings, headers: t.headers, payload: { project_ids, revision }});
+  const current = (await t.get(settings)).json();
+  const updated = await save([second.id], current.revision);
+  expect(updated.statusCode).toBe(200);
+  expect((await save([t.project.id], current.revision)).statusCode).toBe(409);
+  expect((await save([second.id, t.project.id], updated.json().revision)).statusCode).toBe(200);
+  expect(await result()).toEqual({error: true});
+  expect((await t.decide(String(original.job_id))).statusCode).toBe(404);
+  expect(await call('start_job', { ...target, prompt: 'hello', project: second.name })).toMatchObject({progress: 'awaiting_approval'});
+});
+
+it('preserves an encrypted pending change and its fingerprint across the single-project schema upgrade', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dalang-project-upgrade-'));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'state.db');
+  const old = new Store(file);
+  const project = old.createProject('AHU Koperasi', dir);
+  const token = 'dwm_' + 'z'.repeat(43);
+  const hash = sessionHash(token);
+  const digest = sessionHash(JSON.stringify(['start_job', 'hello', target.stream_id, target.thread_root_id]));
+  const job = { id: missing, request: 'change:' + digest, digest, target, prompt: 'hello' };
+  const expires = Date.now() + 60_000;
+  const payload = new Sealer('test-secret-key').seal(JSON.stringify(job));
+  old.db.exec(`DROP TABLE workspace_jobs; DROP TABLE workspace_projects; DROP TABLE workspace_oauth_used;
+    DROP TABLE workspace_oauth_retired; DROP TABLE workspace_revocations;
+    DROP TABLE workspace_oauth_sessions; DROP TABLE workspace_grants;
+    CREATE TABLE workspace_grants (user_key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE,
+      project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE);
+    CREATE TABLE workspace_jobs (id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE,
+      request_hash TEXT NOT NULL, pending INTEGER NOT NULL, payload TEXT NOT NULL, expires_at INTEGER, UNIQUE(grant_hash,request_hash));
+    CREATE INDEX workspace_pending ON workspace_jobs(grant_hash,pending);
+    CREATE INDEX workspace_expiry ON workspace_jobs(expires_at) WHERE payload<>'';`);
+  old.db.prepare('INSERT INTO workspace_grants VALUES (?,?,?)').run('owner', hash, project.id);
+  old.db.prepare('INSERT INTO workspace_jobs VALUES (?,?,?,?,?,?)').run(missing, hash, sessionHash(job.request), 1, payload, expires);
+  old.db.close();
+  const store = new Store(file);
+  cleanup.push(async () => store.db.close());
+  const t = await listen({}, store);
+  expect(store.workspaceProjects(hash)).toEqual([project.id]);
+  expect(store.db.prepare('SELECT payload,expires_at FROM workspace_jobs WHERE id=?').get(missing)).toEqual({ payload, expires_at: expires });
+  const client = await t.resume(token, missing);
+  const pending = await client.result();
+  expect(pending).toMatchObject({ job_id: missing, status: 'queued', progress: 'awaiting_approval' });
+  expect(await client.run()).toEqual(pending);
+  expect(store.pendingWorkspaceJobs(hash)).toHaveLength(1);
+});
+
+it('routes identical project names by authorized UUID and identifies the exact project in approvals', async () => {
+  const t = await boot();
+  const a = t.project;
+  const b = t.store.createProject(a.name, t.root, 'read-only');
+  const unlinked = t.store.createProject(a.name, t.root);
+  // A project name must never capture an ID that is outside the grant.
+  const misleading = t.store.createProject(unlinked.id, t.root);
+  const grant = await t.app.inject({ method: 'POST', url: settings, headers: t.headers,
+    payload: { project_ids: [a.id, b.id, misleading.id] } });
+  const { call } = await t.resume(grant.json().token);
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('ok');
+  const backend = vi.spyOn(t.dispatcher, 'chatBackend');
+  const start = (project: string) => call('start_job', { project, prompt: 'review', ...target });
+  const read = (project: string) => call('query', { project, question: 'latency' });
+  for (const project of [a.name, unlinked.id]) {
+    expect(await read(project)).toEqual({ error: true });
+    expect(await start(project)).toEqual({ error: true });
+  }
+  expect(ask).not.toHaveBeenCalled();
+  expect(await read(b.id)).toMatchObject({ status: 'done' });
+  expect(backend).toHaveBeenCalledWith(b.id);
+  const first = await start(a.id);
+  const second = await start(b.id);
+  expect(first.status).toBe('queued');
+  expect(second.status).toBe('queued');
+  expect(first.job_id).not.toBe(second.job_id);
+  expect(await start(a.id)).toEqual(first);
+  expect((await t.get(approvals)).json()).toMatchObject([a, b].map(p => ({
+    project: p.name, project_id: p.id, project_path: p.path,
+  })));
+  vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+  const conv = (await t.decide(String(second.job_id))).json().conversation_id;
+  expect(t.store.getConversation(conv)?.project_id).toBe(b.id);
+  t.store.setProjectAccess(b.id, 'owner', []);
+  expect(await read(b.id)).toEqual({ error: true });
+  expect(await start(b.id)).toEqual({ error: true });
 });
