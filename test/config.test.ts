@@ -21,6 +21,15 @@ describe('loadConfig', () => {
     expect(c.mcpCrossSend).toBe('approve');
   });
 
+  it('reserves time for the handshake within Workspace’s 15 second read deadline', () => {
+    const base = { LZVR_TOKEN: 'x'.repeat(32), WORKSPACE_ROOT: '/w' };
+    expect(loadConfig(base).workspaceQueryBudgetMs).toBe(8_000);
+    expect(loadConfig({ ...base, LZVR_WORKSPACE_QUERY_BUDGET_MS: '3500' }).workspaceQueryBudgetMs).toBe(3500);
+    for (const bad of ['11000', '-1', 'NaN']) {
+      expect(() => loadConfig({ ...base, LZVR_WORKSPACE_QUERY_BUDGET_MS: bad })).toThrow(/WORKSPACE_QUERY_BUDGET/);
+    }
+  });
+
   it('reads how long a stop waits for running turns', () => {
     const base = { LZVR_TOKEN: 'x'.repeat(32), WORKSPACE_ROOT: '/w' };
     expect(loadConfig(base).drainMs).toBe(300_000);

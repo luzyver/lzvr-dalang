@@ -1,3 +1,4 @@
+import { INBOUND_PATH, workspaceInboundRoutes } from './workspace-inbound.js';
 import { workspaceApprovalRoutes, WORKSPACE_PATH } from './workspace-approvals.js';
 import { isWorkspaceEndpoint, validWorkspaceRoutes } from './valid-workspace.js';
 import { ArchiveCleanup } from './archive-cleanup.js';
@@ -40,7 +41,7 @@ import { scheduleRoutes } from './schedules.js';
 import { codeRoutes } from './code-routes.js';
 import { Terminals, terminalRoutes } from './terminals.js';
 import { type AuthUser, type Backend, BACKENDS, canOpen, PROJECT_ACCESS, type ProjectAccess, SANDBOXES } from './util.js';
-import { type Conversation, type Project, type Store, type SubagentPolicy } from './store.js';
+import { type Conversation, type Store, type SubagentPolicy } from './store.js';
 import { REVIEWER_GUIDE, type ReviewerPolicy } from './reviewer.js';
 
 declare module 'fastify' {
@@ -175,7 +176,7 @@ export function buildApp(
     else if (f && f.count >= maxFailures) return reply.code(429).header('retry-after', Math.ceil((f.resetAt - now) / 1000)).send({ error: 'too many attempts' });
 
     if (path.startsWith('/api/auth/')) return; // login endpoints; their handlers report failures via noteFailure
-    if (req.routeOptions.url === WORKSPACE_PATH) return; // the route checks a separate, single-turn ticket
+    if (req.routeOptions.url === WORKSPACE_PATH || req.routeOptions.url === INBOUND_PATH) return; // dedicated MCP credentials only
     if (req.headers.authorization?.startsWith('Bearer vw_turn_')) return reply.code(401).send({ error: 'unauthorized' });
     if (path === '/api/terminals/socket') return; // a browser WebSocket cannot send the token: its route checks a ticket
     if (path === '/api/db/export') return; // nor can a download link: its route checks a ticket too
@@ -239,10 +240,11 @@ export function buildApp(
   databaseRoutes(app, { store, stateDir: cfg.stateDir, dispatcher, noteFailure });
   sshRoutes(app, { store, dispatcher });
   const workspace = validWorkspaceRoutes(app, store, cfg.origin);
-  const workspaceApprovals = workspaceApprovalRoutes(app, { workspace, store, dispatcher, push, cfg });
-  dispatcher.mcpServersFor = async (authorKey, convId, lifetime) => {
-    const personal = await workspace.connection(authorKey);
-    const servers = mcpServersFor(store, authorKey);
+  const inbound = workspaceInboundRoutes(app, { store, dispatcher, push, noteFailure, budgetMs: cfg.workspaceQueryBudgetMs });
+  const workspaceApprovals = workspaceApprovalRoutes(app, { workspace, inbound, store, dispatcher, push, cfg });
+  dispatcher.mcpServersFor = async (authorKey, convId, lifetime, personalOnly) => {
+    const personal = await workspace.connection(authorKey, personalOnly);
+    const servers = personalOnly ? [] : mcpServersFor(store, authorKey);
     // A shared server with the old integration name must not shadow a personal connection.
     if (!personal) return mcpLaunch(servers);
     const selected = servers.filter(s => s.name !== 'validworkspace' && !isWorkspaceEndpoint(s.url));
@@ -722,15 +724,10 @@ export function buildApp(
   app.get<{ Params: { id: string } }>('/api/projects/:id/conversations', (req, reply) =>
     store.getProject(req.params.id) ? store.listConversations(req.params.id) : notFound(reply));
 
-  // A new chat runs on the agent of the project's newest chat, so the choice made in the composer carries over. When
-  // that agent has no account switched on and the other one does, it runs on the other: a chat nobody could prompt helps no one.
-  const chatBackend = (project: Project): Backend =>
-    dispatcher.backendFor(store.listConversations(project.id).filter((c) => !c.parent).at(-1)?.backend);
-
   app.post<{ Params: { id: string }; Body: { worktree?: boolean } | undefined }>('/api/projects/:id/conversations', async (req, reply) => {
     const project = store.getProject(req.params.id);
     if (!project) return notFound(reply);
-    const backend = chatBackend(project);
+    const backend = dispatcher.chatBackend(project.id);
     if (req.body?.worktree) {
       try {
         return reply.code(201).send(await createWorktreeChat(store, cfg, project, { backend }));

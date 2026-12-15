@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { Sealer } from './secrets.js';
+import { sessionHash } from './auth.js';
 import { AGENT_GIT_DEFAULTS, type AgentGitPolicy } from './agent-git.js';
 import { DESIGN_HOOK_DEFAULTS, type DesignHookPolicy } from './design-hook.js';
 import { REVIEWER_DEFAULTS, type ReviewerPolicy, type ReviewState } from './reviewer.js';
@@ -43,6 +44,12 @@ CREATE TABLE IF NOT EXISTS uploads (path TEXT PRIMARY KEY, user_key TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS upload_projects (path TEXT NOT NULL, project_id TEXT NOT NULL, PRIMARY KEY(path, project_id));
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, sub TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workspace_grants (
+  user_key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS workspace_jobs (
+  id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE,
+  request_hash TEXT NOT NULL, pending INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(grant_hash, request_hash));
+CREATE INDEX IF NOT EXISTS workspace_pending ON workspace_jobs(grant_hash, pending);
 CREATE TABLE IF NOT EXISTS approvals (
   id INTEGER PRIMARY KEY AUTOINCREMENT, from_conv TEXT NOT NULL, to_conv TEXT NOT NULL,
   prompt TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -74,6 +81,14 @@ export interface Approval {
 
 export interface User { id: string; name: string; email: string | null; created_at: string }
 export interface UserSummary { id: string; name: string; email: string | null; createdAt: string }
+export interface WorkspaceGrant { user_key: string; hash: string; project: string }
+export interface WorkspaceJob {
+  id: string; request: string; digest: string;
+  prompt?: string; conv?: string; execution?: number;
+  target?: { stream_id: string; thread_root_id: string };
+  query?: { status: 'running' | 'done' | 'failed'; answer?: string };
+}
+const WORKSPACE_JOB_TTL = 7 * 86400_000;
 
 /** `access`: who may open it (see canAccess). `members`: ids of the users it is shared with on top of that (see canOpen). */
 export interface Project { id: string; name: string; path: string; sandbox: string; access: ProjectAccess; members: string[] }
@@ -123,6 +138,8 @@ export interface Conversation {
  * the user that agent was working for.
  */
 export interface QueueItem {
+  /** Original queue ID for an approved Workspace run. Remains stable across retries. */
+  execution_id?: number;
   id: number; conversation_id: string; prompt: string; attachments: string[]; author: string; on_behalf: string;
   /** The chat whose agent sent this prompt over MCP, or ''. A sub-agent's answer to its parent goes back to it. */
   from_conv: string;
@@ -193,6 +210,9 @@ const TITLE = `COALESCE(c.auto_title, (SELECT substr(prompt, 1, 80) FROM turns t
 /** When the chat's last turn ended, or started while it runs (UTC, `YYYY-MM-DD HH:MM:SS`); null before any turn. */
 const LAST_AT = `(SELECT COALESCE(t.ended_at, t.started_at) FROM turns t WHERE t.conversation_id=c.id ORDER BY t.id DESC LIMIT 1)`;
 const LAST_TURN = `(SELECT t.status FROM turns t WHERE t.conversation_id=c.id ORDER BY t.id DESC LIMIT 1)`;
+const TURN_ANSWER = `(SELECT json_extract(e.payload, '$.item.text') FROM events e
+  WHERE e.turn_id = t.id AND e.type = 'item.completed' AND e.payload LIKE '%"agent_message"%' AND json_valid(e.payload)
+    AND json_extract(e.payload, '$.item.type') = 'agent_message' ORDER BY e.id DESC LIMIT 1)`;
 
 /** A LIKE pattern (used with `ESCAPE '\'`) in which `%`, `_` and `\` match themselves. */
 const likeTerm = (t: string) => `%${t.replace(/[\\%_]/g, '\\$&')}%`;
@@ -200,9 +220,9 @@ const likeTerm = (t: string) => `%${t.replace(/[\\%_]/g, '\\$&')}%`;
 type ScheduleRow = Omit<Schedule, 'enabled'> & { enabled: number };
 const toSchedule = <T extends ScheduleRow>(r: T): Omit<T, 'enabled'> & { enabled: boolean } => ({ ...r, enabled: !!r.enabled });
 
-interface QueueRow { author_key: string; schedule_creator: string; id: number; conversation_id: string; prompt: string; attachments: string; author: string; on_behalf: string; from_conv: string; from_turn: number | null; resume: number; kind: string }
-const toItem = ({ resume, kind, schedule_creator, ...r }: QueueRow): QueueItem =>
-  ({ ...r, ...(schedule_creator && { schedule_creator }), attachments: JSON.parse(r.attachments) as string[], ...(resume ? { resume: true } : {}), ...(kind === 'report' ? { kind } : {}) });
+interface QueueRow { author_key: string; schedule_creator: string; execution_id: number | null; id: number; conversation_id: string; prompt: string; attachments: string; author: string; on_behalf: string; from_conv: string; from_turn: number | null; resume: number; kind: string }
+const toItem = ({ resume, kind, schedule_creator, execution_id, ...r }: QueueRow): QueueItem =>
+  ({ ...r, ...(execution_id && { execution_id }), ...(schedule_creator && { schedule_creator }), attachments: JSON.parse(r.attachments) as string[], ...(resume ? { resume: true } : {}), ...(kind === 'report' ? { kind } : {}) });
 
 export class Store {
   readonly db: DatabaseSync;
@@ -213,6 +233,10 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
     this.db.exec(SCHEMA);
+    if (this.ensureColumn('workspace_jobs', 'expires_at', 'INTEGER')) {
+      this.run('UPDATE workspace_jobs SET expires_at=? WHERE expires_at IS NULL', Date.now() + WORKSPACE_JOB_TTL);
+    }
+    this.db.exec("CREATE INDEX IF NOT EXISTS workspace_expiry ON workspace_jobs(expires_at) WHERE payload<>''");
     // Databases made by earlier versions lack these columns; CREATE TABLE IF NOT EXISTS does not add them.
     this.ensureColumn('sessions', 'user_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
     this.ensureColumn('push_subs', 'user_key', "TEXT NOT NULL DEFAULT ''");
@@ -313,6 +337,9 @@ export class Store {
     this.ensureColumn('queue', 'from_turn', 'INTEGER');
     this.ensureColumn('queue', 'kind', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('running_items', 'kind', "TEXT NOT NULL DEFAULT ''");
+    for (const table of ['queue', 'running_items', 'turns']) this.ensureColumn(table, 'execution_id', 'INTEGER');
+    this.db.exec(`CREATE INDEX IF NOT EXISTS turns_execution ON turns(execution_id) WHERE execution_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS queue_execution ON queue(execution_id) WHERE execution_id IS NOT NULL`);
     if (this.ensureColumn('turns', 'from_turn', 'INTEGER')) {
       // Turns of sub-chats from before this was recorded: the parent's last turn that had started by then.
       this.run(`UPDATE turns SET from_turn=(SELECT MAX(p.id) FROM turns p JOIN conversations c ON p.conversation_id=c.parent
@@ -462,6 +489,8 @@ export class Store {
   sealKv(sealer: Sealer, keys: string[]): { migrated: string[] } {
     const rows = keys.map((key) => ({ key, value: this.get<{ value: string }>('SELECT value FROM kv WHERE key=?', key)?.value ?? null }));
     for (const r of rows) if (r.value !== null) sealer.open(r.value);
+    const sample = this.get<{ payload: string }>("SELECT payload FROM workspace_jobs WHERE payload<>'' LIMIT 1");
+    if (sample) sealer.open(sample.payload);
     this.sealer = sealer;
     this.sealed = new Set(keys);
     const migrated = rows.filter((r) => r.value !== null && !Sealer.isSealed(r.value)).map((r) => r.key);
@@ -479,6 +508,82 @@ export class Store {
     this.run('INSERT OR REPLACE INTO kv (key,value) VALUES (?,?)', key, stored);
   }
   deleteKv(key: string): void { this.run('DELETE FROM kv WHERE key=?', key); }
+
+  // Workspace tokens and client request IDs are looked up by hash. Only the matching payload is decrypted.
+  workspaceGrant(user: string) {
+    return this.get<WorkspaceGrant>('SELECT * FROM workspace_grants WHERE user_key=?', user);
+  }
+  workspaceGrantByHash(hash: string) {
+    return this.get<WorkspaceGrant>('SELECT * FROM workspace_grants WHERE hash=?', hash);
+  }
+  workspaceGrants() { return this.all<WorkspaceGrant>('SELECT * FROM workspace_grants'); }
+  revokeWorkspaceGrant(user: string) { this.run('DELETE FROM workspace_grants WHERE user_key=?', user); }
+  setWorkspaceGrant(user: string, hash: string, project: string) {
+    // Replacing the row cascades to the previous token's jobs.
+    this.run('INSERT OR REPLACE INTO workspace_grants(user_key,hash,project) VALUES (?,?,?)', user, hash, project);
+  }
+  private openWorkspaceJob(row: { payload: string }): WorkspaceJob {
+    if (!this.sealer) throw new Error('Workspace storage requires encryption');
+    return JSON.parse(this.sealer.open(row.payload));
+  }
+  workspaceJob(hash: string, request: string) {
+    const row = this.get<{ payload: string; expires_at: number }>('SELECT payload,expires_at FROM workspace_jobs WHERE grant_hash=? AND request_hash=?', hash, sessionHash(request));
+    if (row && (!row.payload || row.expires_at <= Date.now())) return 'expired' as const;
+    return row && this.openWorkspaceJob(row);
+  }
+  workspaceJobById(hash: string, id: string) {
+    const row = this.get<{ payload: string }>('SELECT payload FROM workspace_jobs WHERE grant_hash=? AND id=? AND expires_at>?', hash, id, Date.now());
+    return row && this.openWorkspaceJob(row);
+  }
+  pendingWorkspaceJobs(hash: string) {
+    return this.all<{ payload: string }>('SELECT payload FROM workspace_jobs WHERE grant_hash=? AND pending=1 AND expires_at>? ORDER BY rowid', hash, Date.now())
+      .map(row => this.openWorkspaceJob(row));
+  }
+  expireWorkspaceJobs() {
+    // Retain the unique request hash until revocation so a late retry cannot apply the same fix again.
+    this.run("UPDATE workspace_jobs SET payload='', pending=0 WHERE expires_at<=? AND payload<>''", Date.now());
+  }
+  workspaceJobCounts(hash: string) {
+    return this.get<{ total: number; pending: number }>(
+      'SELECT count(*) AS total, coalesce(sum(pending),0) AS pending FROM workspace_jobs WHERE grant_hash=?', hash)!;
+  }
+  saveWorkspaceJob(hash: string, job: WorkspaceJob) {
+    if (!this.sealer) throw new Error('Workspace storage requires encryption');
+    this.run(`INSERT INTO workspace_jobs(id,grant_hash,request_hash,pending,payload,expires_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET pending=excluded.pending,payload=excluded.payload
+      WHERE workspace_jobs.grant_hash=excluded.grant_hash AND workspace_jobs.payload<>''`,
+      job.id, hash, sessionHash(job.request), job.prompt ? 1 : 0, this.sealer.seal(JSON.stringify(job)), Date.now() + WORKSPACE_JOB_TTL);
+  }
+
+  /** Legacy shutdowns assigned a fresh queue ID on each resume. Follow only the original task's uninterrupted history. */
+  bindWorkspaceExecution(conv: string, execution: number) {
+    if (this.run('UPDATE queue SET execution_id=? WHERE conversation_id=? AND id=?', execution, conv, execution).changes) return;
+    type Attempt = { id: number; status: string; prompt: string; queue_id: number | null; resumed: number | null };
+    const nextAttempt = (after: number) => this.get<Attempt>(`SELECT t.id,t.status,t.prompt,
+          CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.queue_id') END AS queue_id,
+          CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.resumed') END AS resumed
+        FROM turns t LEFT JOIN events e ON e.id=(SELECT min(id) FROM events WHERE turn_id=t.id AND type='user.prompt')
+        WHERE t.conversation_id=? AND t.id>? ORDER BY t.id LIMIT 1`, conv, after);
+    let last = nextAttempt(0);
+    if (last?.queue_id !== execution) return;
+    let queueId = execution;
+    for (;;) {
+      this.run('UPDATE turns SET execution_id=? WHERE id=?', execution, last.id);
+      if (last.status !== 'interrupted' && last.status !== 'running') return;
+      const next = nextAttempt(last.id);
+      if (!next) break;
+      // An intervening panel turn ends the chain, even if the same prompt was submitted again.
+      if (next.resumed !== 1 || next.prompt !== last.prompt || typeof next.queue_id !== 'number' || next.queue_id <= queueId) return;
+      queueId = next.queue_id;
+      last = next;
+    }
+    if (last.status === 'running') {
+      this.run('UPDATE running_items SET execution_id=? WHERE conversation_id=? AND prompt=?', execution, conv, last.prompt);
+    }
+    // Shutdown queues the resume before the old turn is marked interrupted. Never guess between candidates.
+    this.run(`UPDATE queue SET execution_id=? WHERE conversation_id=? AND resume=1 AND id>? AND prompt=?
+      AND (SELECT count(*) FROM queue WHERE conversation_id=? AND resume=1)=1`, execution, conv, queueId, last.prompt, conv);
+  }
   // Global model/effort defaults are kept per backend: a Codex model name means nothing to Claude Code.
   private defaultKey(name: string, backend: Backend): string { return backend === 'claude' ? `${name}_claude` : name; }
   getDefaultModel(backend: Backend = 'codex'): string { return this.getKv(this.defaultKey('default_model', backend)) ?? ''; }
@@ -625,18 +730,24 @@ export class Store {
       convId, prompt, JSON.stringify(attachments), author, onBehalf, fromConv, fromConv, kind ?? '', scheduleCreator, authorKey);
     return Number(r.lastInsertRowid);
   }
+  /** The caller commits the chat, queue item and approval together. */
+  enqueueWorkspace(conv: string, prompt: string, author: string) {
+    const execution = this.enqueue(conv, prompt, [], author);
+    this.run('UPDATE queue SET execution_id=? WHERE id=?', execution, execution);
+    return execution;
+  }
   /** Queue a turn a restart cut off again, ahead of what was waiting behind it (see QueueItem.resume). */
   requeueResume(item: QueueItem): void {
     this.atomically(() => {
-      this.run('INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key) VALUES (?,?,?,?,?,?,?,1,?,?,?)',
-        item.conversation_id, item.prompt, JSON.stringify(item.attachments), item.author, item.on_behalf, item.from_conv, item.from_turn ?? null, item.kind ?? '', item.schedule_creator ?? '', item.author_key);
+      this.run('INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key,execution_id) VALUES (?,?,?,?,?,?,?,1,?,?,?,?)',
+        item.conversation_id, item.prompt, JSON.stringify(item.attachments), item.author, item.on_behalf, item.from_conv, item.from_turn ?? null, item.kind ?? '', item.schedule_creator ?? '', item.author_key, item.execution_id ?? null);
       this.endRunning(item.conversation_id); // queued again already: a crash before the turn is gone must not add a second
     });
   }
-  listQueue(convId: string): Omit<QueueItem, 'author_key'>[] {
-    // The panel and MCP list the queue. Only the dispatcher needs the account ID.
+  listQueue(convId: string): Omit<QueueItem, 'author_key' | 'execution_id'>[] {
+    // The panel and MCP list the queue. Only the dispatcher needs the account and execution IDs.
     return this.all<QueueRow>('SELECT * FROM queue WHERE conversation_id=? ORDER BY resume DESC, id', convId)
-      .map(toItem).map(({ author_key, ...item }) => item);
+      .map(toItem).map(({ author_key, execution_id, ...item }) => item);
   }
   /** The chat a queued prompt waits in, or null. */
   queueConversation(id: number): string | null {
@@ -650,14 +761,15 @@ export class Store {
   popQueue(convId: string): QueueItem | null {
     const next = () => this.get<QueueRow>('SELECT * FROM queue WHERE conversation_id=? ORDER BY resume DESC, id LIMIT 1', convId);
     let row = next();
-    while (row?.schedule_creator && !this.scheduleAuthor(convId, row.schedule_creator)) {
+    while (row && ((row.schedule_creator && !this.scheduleAuthor(convId, row.schedule_creator)) ||
+      (row.execution_id && this.scheduleAuthor(convId, row.author_key) !== row.author))) {
       this.deleteQueueItem(row.id);
       row = next();
     }
     if (!row) return null;
     this.atomically(() => {
-      this.run(`INSERT OR REPLACE INTO running_items (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key)
-        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key FROM queue WHERE id=?`, row.id);
+      this.run(`INSERT OR REPLACE INTO running_items (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key,execution_id)
+        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key,execution_id FROM queue WHERE id=?`, row.id);
       this.run('DELETE FROM queue WHERE id=?', row.id);
     });
     return toItem(row);
@@ -680,8 +792,8 @@ export class Store {
   }
 
   /** `fromTurn`: the turn of another chat whose agent sent this prompt (QueueItem.from_turn). */
-  startTurn(convId: string, prompt: string, fromTurn: number | null = null): number {
-    return Number(this.run('INSERT INTO turns (conversation_id,prompt,from_turn) VALUES (?,?,?)', convId, prompt, fromTurn).lastInsertRowid);
+  startTurn(convId: string, prompt: string, fromTurn: number | null = null, execution: number | null = null): number {
+    return Number(this.run('INSERT INTO turns (conversation_id,prompt,from_turn,execution_id) VALUES (?,?,?,?)', convId, prompt, fromTurn, execution).lastInsertRowid);
   }
   endTurn(turnId: number, status: string, usage: unknown): void {
     this.run('UPDATE turns SET status=?, usage=?, ended_at=CURRENT_TIMESTAMP WHERE id=?', status, usage == null ? null : JSON.stringify(usage), turnId);
@@ -699,13 +811,23 @@ export class Store {
       UNION SELECT q.from_turn, q.conversation_id FROM queue q JOIN turns r ON r.id=q.from_turn WHERE r.conversation_id=? AND q.conversation_id<>?
       ORDER BY turn, conv`, rootId, rootId, rootId, rootId, rootId);
   }
-  listTurns(convId: string): Turn[] { return this.all('SELECT * FROM turns WHERE conversation_id=? ORDER BY id', convId); }
+  listTurns(convId: string): Turn[] {
+    return this.all('SELECT id,conversation_id,prompt,status,usage,started_at,ended_at,from_turn FROM turns WHERE conversation_id=? ORDER BY id', convId);
+  }
+  /** A queued resume supersedes its interrupted attempt. Later prompts have a different execution ID. */
+  workspaceExecution(conv: string, execution: number): { status: string; answer?: string } {
+    if (this.get('SELECT 1 FROM queue WHERE execution_id=? AND conversation_id=?', execution, conv)) return { status: 'queued' };
+    const turn = this.get<{ status: string; answer: unknown }>(`SELECT t.status,
+      CASE WHEN t.status='completed' THEN ${TURN_ANSWER} END AS answer
+      FROM turns t WHERE t.execution_id=? AND t.conversation_id=? ORDER BY t.id DESC LIMIT 1`, execution, conv);
+    if (!turn) return { status: 'unavailable' };
+    if (turn.status !== 'completed') return { status: turn.status };
+    return { status: 'completed', answer: typeof turn.answer === 'string' ? turn.answer : '' };
+  }
   /** A chat's turns before turn `before`, oldest first: what was asked and the agent's last answer in it ('' when none). */
   priorTurns(convId: string, before: number): { id: number; prompt: string; answer: string }[] {
     return this.all<{ id: number; prompt: string; answer: string | null }>(
-      `SELECT t.id, t.prompt, (SELECT json_extract(e.payload, '$.item.text') FROM events e
-          WHERE e.turn_id = t.id AND e.type = 'item.completed' AND e.payload LIKE '%"agent_message"%' AND json_valid(e.payload)
-            AND json_extract(e.payload, '$.item.type') = 'agent_message' ORDER BY e.id DESC LIMIT 1) AS answer
+      `SELECT t.id, t.prompt, ${TURN_ANSWER} AS answer
        FROM turns t WHERE t.conversation_id=? AND t.id<? ORDER BY t.id`, convId, before)
       .map((r) => ({ id: r.id, prompt: r.prompt, answer: typeof r.answer === 'string' ? r.answer : '' }));
   }
@@ -930,8 +1052,8 @@ export class Store {
    */
   resetRunning(): string[] {
     this.atomically(() => {
-      this.run(`INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key)
-        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,1,kind,schedule_creator,author_key FROM running_items WHERE resume=0 ORDER BY rowid`);
+      this.run(`INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key,execution_id)
+        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,1,kind,schedule_creator,author_key,execution_id FROM running_items WHERE resume=0 ORDER BY rowid`);
       this.run('DELETE FROM running_items');
     });
     // Close each stale turn in the event stream too, or a replaying client would show it as still live.

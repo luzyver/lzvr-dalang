@@ -5,7 +5,7 @@ import { useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, Empty, Icon } from './ui.js';
-import { approvals, clickupApprovals, workspaceApprovals, workspaceApprovalError, refreshWorkspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
+import { approvals, clickupApprovals, workspaceApprovals, workspaceApprovalError, refreshWorkspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, loadProjects, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
 
 const size = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
@@ -140,8 +140,33 @@ function workspacePreview({ tool, args }, body) {
   return { details, remaining };
 }
 
+function WorkspaceRunCard({ a }) {
+  const decide = verb => guarded(async () => {
+    const result = await api(`/api/valid-workspace/approvals/inbound/${a.id}/${verb}`, { method: 'POST' });
+    await refreshWorkspaceApprovals();
+    if (result.conversation_id) {
+      await loadProjects();
+      openChat(result.conversation_id);
+    }
+  });
+  return html`<div class="card approval">
+    <div class="card-icon"><${Icon} name="shield-check" /></div>
+    <div class="card-body">
+      <strong>Workspace requests a new chat in ${a.project}</strong>
+      <div class="card-text workspace-message">${a.prompt}</div>
+      ${a.thread_root_id && html`<div class="card-text workspace-message">Stream ID ${a.stream_id}<br />Thread root ID ${a.thread_root_id}<br />Automatic replies are off.</div>`}
+      <span class="dim small">This prompt will run as you with the project's permissions and your connected tools. The token holder can read the first answer.</span>
+      <div class="card-actions">
+        <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>Approve and run<//>
+        <${AsyncButton} class="btn sm" icon="x" onClick=${decide('reject')}>Reject<//>
+      </div>
+    </div>
+  </div>`;
+}
+
 /** The exact, immutable request remains available under Technical details. */
 export function WorkspaceApprovalCard({ a, showChat }) {
+  if (a.inbound) return html`<${WorkspaceRunCard} a=${a} />`;
   const args = a.args;
   const body = a.tool === 'post_message' && ['body_md', 'message'].find(key => typeof args[key] === 'string');
   const action = {
@@ -259,7 +284,7 @@ export function ApprovalsView() {
       ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} showChat />`)}
       ${commands.length > 0 && html`<p class="dim">Commands agents asked to run on SSH hosts set to "every command after approval" (SSH Hosts).</p>`}
       ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} showChat />`)}
-      ${workspace.length > 0 && html`<p class="dim">Valid Workspace changes awaiting your decision.</p>`}
+      ${workspace.length > 0 && html`<p class="dim">Valid Workspace requests awaiting your decision.</p>`}
       ${workspace.map((a) => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} showChat />`)}
       ${clickups.length > 0 && html`<p class="dim">ClickUp messages agents asked to send and changes they asked to make as you (Settings → MCP → ClickUp, "Allow sending").</p>`}
       ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} showChat />`)}

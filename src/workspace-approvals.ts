@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { withWorkspaceClient, WorkspaceUnauthorized } from './workspace-client.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, ListToolsResultSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -11,6 +11,7 @@ import type { Dispatcher } from './dispatcher.js';
 import type { McpServerConf } from './mcp-servers.js';
 import type { Push } from './push.js';
 import type { Store } from './store.js';
+import type { workspaceInboundRoutes } from './workspace-inbound.js';
 import type { validWorkspaceRoutes } from './valid-workspace.js';
 
 export const WORKSPACE_PATH = '/mcp/valid-workspace';
@@ -73,6 +74,7 @@ function providerOutcome(a: Approval, result: CallToolResult): string {
 }
 
 export function workspaceApprovalRoutes(app: FastifyInstance, d: {
+  inbound: ReturnType<typeof workspaceInboundRoutes>;
   workspace: ReturnType<typeof validWorkspaceRoutes>; store: Store; dispatcher: Dispatcher; push: Push; cfg: Config;
 }) {
   const { workspace, store } = d;
@@ -143,29 +145,13 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
   // Open a fresh MCP session for a request. Recheck the binding immediately before every outbound fetch.
   async function upstream<T>(by: Identity, active: () => boolean, run: (client: Client) => Promise<T>): Promise<T> {
     if (!active()) throw Error('Access revoked');
-    const connection = await workspace.connection(by.user);
+    const connection = await workspace.connection(by.user, true);
     if (!connection?.server || connection.session !== by.session || !active()) throw Error('Invalid connection');
-    const client = new Client({ name: 'dalang', version: '1' });
-    const transport = new StreamableHTTPClientTransport(new URL(connection.server.url), {
-      requestInit: { headers: { authorization: 'Bearer ' + connection.server.token } },
-      fetch: (input, init) => {
-        // Only session teardown may continue after access expires.
-        const cleanup = init?.method === 'DELETE';
-        if (!cleanup && (!active() || !workspace.active(by.user, by.session))) throw Error('Connection changed');
-        const timeout = AbortSignal.timeout(cleanup ? 3000 : 30_000);
-        const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-        return fetch(input, { ...init, redirect: 'error', signal });
-      },
-    });
     try {
-      await client.connect(transport);
-      if (!active()) throw Error('Access revoked');
-      const result = await run(client);
-      if (!active()) throw Error('Access revoked');
-      return result;
-    } finally {
-      await transport.terminateSession().catch(() => {});
-      await client.close().catch(() => {});
+      return await withWorkspaceClient(connection.server.token, active, run);
+    } catch (error) {
+      if (error instanceof WorkspaceUnauthorized) workspace.revokeToken(by.user, by.session);
+      throw error;
     }
   }
   const list = (client: Client, cursor?: string) => client.request({ method: 'tools/list', params: { cursor } }, ListToolsResultSchema);
@@ -177,10 +163,12 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
     const by = tickets.get(token);
     if (!by || !allowed(by) || !workspace.active(by.user, by.session)) return reply.code(401).send({ error: 'expired turn or connection' });
     const active = () => tickets.get(token) === by && allowed(by) && workspace.active(by.user, by.session);
+    const canWrite = () => workspace.active(by.user, by.session, true);
     const server = new Server({ name: 'valid-workspace', version: '1' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async request => {
       try {
         const page = await upstream(by, active, client => list(client, request.params?.cursor));
+        if (!canWrite()) return { ...page, tools: page.tools.filter(readOnly) };
         return { ...page, tools: page.tools.map(tool => {
           if (readOnly(tool)) return tool;
           // The immediate result is an approval receipt, not the provider's completed result.
@@ -206,6 +194,7 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
           } while (!tool && cursor);
           if (!tool || !active()) throw Error('Unknown tool or expired session');
           if (readOnly(tool)) return invoke(client, name, args);
+          if (!canWrite()) return { ...text({ error: 'This connection is read-only.' }), isError: true };
           const a: Approval = { ...by, id: randomUUID(), tool: name, args, at: Date.now(), status: 'pending' };
           save([...read(), a]);
           void d.push.notify({ title: 'Valid Workspace needs approval', body: name, convId: by.conv, audience: { user: by.user } });
@@ -222,7 +211,10 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
   for (const method of ['GET', 'DELETE'] as const) app.route({ method, url: WORKSPACE_PATH,
     handler: (_, reply) => reply.code(405).header('allow', 'POST').send() });
 
-  app.get(approvalsPath, req => read().filter(a => a.user === (req.user!.id ?? 'owner') && unresolved(a) && allowed(a)).reverse().map(view));
+  app.get(approvalsPath, req => {
+    const user = req.user!.id ?? 'owner';
+    return [...d.inbound.pending(user), ...read().filter(a => a.user === user && unresolved(a) && allowed(a)).reverse().map(view)];
+  });
   for (const verb of ['approve', 'reject', 'dismiss'] as const) {
     app.post<{ Params: { id: string } }>(approvalsPath + '/:id/' + verb, async (req, reply) => {
       const user = req.user!.id ?? 'owner';
@@ -232,7 +224,7 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
       if (a.status !== (verb === 'dismiss' ? 'unknown' : 'pending')) return reply.code(409).send({ error: 'Already decided' });
       let decision: { status: Approval['status']; outcome: string };
       if (verb === 'approve') {
-        if (!workspace.active(user, a.session)) return reply.code(409).send({ error: 'Connection changed. Reject this request and ask again.' });
+        if (!workspace.active(user, a.session, true)) return reply.code(409).send({ error: 'Connection changed. Reject this request and ask again.' });
         const request = a;
         request.status = 'sending';
         save(rows); // durable before any I/O, including token refresh
@@ -240,7 +232,7 @@ export function workspaceApprovalRoutes(app: FastifyInstance, d: {
         let started = false;
         let result: CallToolResult | undefined;
         try {
-          result = await upstream(request, () => sending.has(request.id) && allowed(request) && workspace.active(user, request.session), client => {
+          result = await upstream(request, () => sending.has(request.id) && allowed(request) && workspace.active(user, request.session, true), client => {
             started = true;
             return invoke(client, request.tool, request.args);
           });

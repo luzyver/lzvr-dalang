@@ -180,13 +180,20 @@ The agent in the chat needs `MCP_INJECT=1` to reach the gateway. A history reque
 
 ## Valid Workspace
 
-Each user opens **Settings → MCP → Valid Workspace → Connect read-only** and signs in at
-`workspace.val.id`. Open the panel over HTTPS or on localhost. If you set `LZVR_ORIGIN`, use that address.
-Dalang registers the OAuth client automatically and uses PKCE. No API key is required.
+### Use Workspace tools in Dalang
 
-Dalang stores tokens encrypted per user ID and refreshes them before a turn when needed. Codex and Claude Code
-get the `dalang_validworkspace` server at `https://workspace.val.id/mcp` with the sender's credentials. A user without
-a connection gets no personal server. **Disconnect** only removes your connection. Deleting a Dalang user
+Open **Settings → MCP → Valid Workspace** over HTTPS or on localhost. If you set `LZVR_ORIGIN`, use that address.
+Choose one connection per Dalang account.
+
+- **OAuth** — Select **Connect read-only** and sign in at `workspace.val.id`. Dalang registers the OAuth client
+  automatically, uses PKCE and refreshes the credentials as needed.
+- **Token** — Paste a `vwb_` token with read access and select **Connect token**. Dalang checks the token
+  and its permissions with `whoami` before replacing your current connection. To rotate it, connect a new token
+  and revoke the previous one in Valid Workspace. Keep tokens out of chats.
+
+Dalang stores credentials encrypted per user ID. Codex and Claude Code get the `dalang_validworkspace` MCP server
+for the sender. A user without a connection gets no personal server. **Disconnect** only removes your connection.
+Deleting a Dalang user
 also removes that user's connection. Queued and resumed prompts keep the original sender's ID. Older prompts
 without a verified ID run without a personal connection.
 
@@ -196,10 +203,13 @@ precedence over a custom server named `validworkspace`. If authorization is revo
 tokens and asks you to sign in again. It keeps that shared server out of your turns while you reconnect.
 
 Write access is off by default. The owner can select **Allow write access for everyone**. Each user must then
-choose **Connect with write access** and consent in Valid Workspace. Existing read-only connections stay read-only.
-For write-enabled accounts, Dalang gives the CLI a local, per-turn MCP ticket. The OAuth token stays on
-the server. Dalang checks the tool metadata from Valid Workspace. Explicitly read-only tools run immediately.
-Changes and tools with missing or conflicting read-only hints wait for personal approval in the chat and
+choose **Connect with write access** and consent in Valid Workspace, or select **Request write access** before
+connecting a token with both read and write permissions. Existing read-only connections stay read-only.
+
+For all pasted tokens and write-enabled OAuth connections, Dalang gives the CLI a local, per-turn MCP ticket.
+The credential stays on the server. Dalang checks tool metadata at `https://workspace.val.id/mcp`.
+In read-only token mode, only tools explicitly marked read-only are available, even if the token permits writes.
+With write access, changes and tools with missing or conflicting read-only hints wait for personal approval in the chat and
 **Approvals**. Check the tool name and complete arguments before selecting **Approve** or **Reject**.
 Only the requesting user can decide while they have access to the chat. Removing access or deleting the chat
 cancels pending requests. Reconnecting or disabling writes invalidates outstanding requests.
@@ -209,6 +219,49 @@ when available, plus up to 1,000 characters of quoted text. Other results includ
 After a restart, Dalang delivers any saved result still waiting to reach the chat. It never repeats the Workspace
 action automatically. If the action was interrupted before Dalang saved the result, its status is **Unknown**.
 Check Valid Workspace before dismissing it.
+
+### Run Dalang from Workspace
+
+Dalang currently exposes a test endpoint for Streamable HTTP clients that support personal Bearer tokens.
+The Valid Workspace Assistant requires an OAuth client registration and a login for each person. Inbound OAuth,
+live AHU telemetry and automatic thread replies are pending. Outgoing Workspace OAuth and bot tokens are separate.
+
+1. Open **Settings → MCP → Valid Workspace → Run Dalang from Workspace** over HTTPS or localhost.
+2. Choose one project and select **Create MCP token**. Copy the token before leaving the page.
+3. In a trusted test client, add a Streamable HTTP server at `https://<dalang-host>/mcp/workspace`.
+   Use its secret storage for the new token and send it in the Bearer authorization header.
+4. Submit one question or task per mention. For project tasks, review the project, prompt and thread IDs in Dalang
+   **Approvals** before selecting **Approve and run** or **Reject**. The chat runs as you with the project's permissions.
+   People with project access can see the chat. The token holder can retrieve the approved execution's answer.
+5. On a new mention, check the job using its `job_id`. The user can quote the ID shown in the change card.
+   The Assistant does no background polling. Automatic replies are disabled until the thread and approval can be verified.
+
+| Tool | Input | Behavior |
+| --- | --- | --- |
+| `query` (Read) | `question` | Analyzes supplied evidence without tools. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
+| `start_job` (Change) | `prompt`, `stream_id`, `thread_root_id` | Both IDs are UUIDs from the originating conversation. Returns immediately with `queued` and progress `awaiting_approval`. |
+| `get_job` (Read) | `job_id` | Returns `queued`, `running`, `done` or `failed`. Only jobs from this connection are visible. |
+
+Each structured response includes `job_id` (UUID), `status`, `progress` and, when ready, `result`.
+A rejected job has progress `rejected`. After restart, approved chats can resume with the same job ID.
+An interrupted read fails with progress `interrupted`. Later chat messages and tool logs stay private.
+
+Workspace allows 15 seconds for a read including initialization, and 60 seconds for a change. The default query
+wait is 8 seconds. Set `LZVR_WORKSPACE_QUERY_BUDGET_MS` between 0 and 10000 to tune it. The worker can continue
+for up to 120 seconds. The log events `workspace_call` and `workspace_worker` measure response and execution time
+separately in `elapsed_ms`. For each person, **Settings → Outside services** must allow Read for `query` and
+`get_job`, and Change for `start_job`. A new change tool starts Off. Its destructive hint requires an explicit click.
+
+Each Dalang account has one active inbound token for one project. Each token allows two concurrent reads, ten
+tasks awaiting approval and 1,000 distinct requests. Prompts are limited to 16,000 characters. Dalang computes
+a fingerprint of the exact prompt and destination on this connection. Retrying the same change returns its
+current status. Changing the prompt or thread creates a separate approval. Job payloads expire after seven days.
+The fingerprint remains reserved until revocation to prevent replay. Chat retention is independent. Revocation,
+replacement, account deletion or lost access removes pending requests and result access.
+
+Dalang stores a hash of each token and encrypts each job separately. On first startup after upgrading,
+Dalang migrates the previous collection in a single transaction. Older results require a recorded link to
+the approved queue item. Identical prompt text alone cannot establish that link.
 
 ## Other MCP servers
 

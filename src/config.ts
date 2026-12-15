@@ -42,6 +42,7 @@ export interface Config {
   mcpUrl?: string;
   /** Explicit CLI endpoint even when Dalang MCP injection is off. Null selects the actual listener. */
   mcpUrlOverride?: string | null;
+  workspaceQueryBudgetMs?: number;
   /** Mailer service base URL (`POST <url>/mail/send`) that delivers the sign-in codes. */
   mailerUrl?: string;
   /** Sender of the sign-in mail; the mailer's own default when unset. */
@@ -86,6 +87,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('CONTEXT_COMPACT_TOKENS must be 0 or an integer from 100000 to 1000000');
   }
   const port = Number(env.PORT ?? 9876);
+  // The Assistant's 15 s read deadline includes discovery and initialization.
+  const workspaceQueryBudgetMs = Number(env.LZVR_WORKSPACE_QUERY_BUDGET_MS ?? 8000);
+  if (!Number.isSafeInteger(workspaceQueryBudgetMs) || workspaceQueryBudgetMs < 0 || workspaceQueryBudgetMs > 10000) {
+    throw new Error('LZVR_WORKSPACE_QUERY_BUDGET_MS must be an integer between 0 and 10000');
+  }
   const host = env.HOST ?? '127.0.0.1';
   const authBypass = env.AUTH_BYPASS === 'true' || env.AUTH_BYPASS === '1';
   if (authBypass && !LOOPBACK.has(host)) throw new Error('AUTH_BYPASS is for local development only: HOST must be 127.0.0.1, ::1 or localhost');
@@ -109,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     drainMs: drainMinutes * 60_000,
     mcpUrl: env.MCP_INJECT === '1' ? env.MCP_URL || listenerMcpUrl(host, port) : undefined,
     mcpUrlOverride: env.MCP_URL || null,
+    workspaceQueryBudgetMs,
     limitRegex: env.LIMIT_REGEX ? new RegExp(env.LIMIT_REGEX, 'i') : undefined,
     origin: env.LZVR_ORIGIN || undefined,
     vapidSubject: env.LZVR_VAPID_SUBJECT || undefined,

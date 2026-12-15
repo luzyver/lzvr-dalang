@@ -241,7 +241,7 @@ async function writeSession(interrupt = false, host = '127.0.0.1', bypass = fals
   expect(config.claudeServers.dalang_validworkspace).toMatchObject({ url: local + url });
   const ticket = bearer(config.env.LZVR_MCPS_DALANG_VALIDWORKSPACE_TOKEN!);
   const calls: unknown[] = [];
-  const provider = { before: (_method: string) => {}, result: { content: [{ type: 'text', text: 'done' }] } as object };
+  const provider = { scopes: ['read', 'write'], status: 200, beforeIdentity: async () => {}, before: (_method: string) => {}, result: { content: [{ type: 'text', text: 'done' }] } as object };
   const oauth = globalThis.fetch;
   vi.stubGlobal('fetch', async (input: URL | string, init: RequestInit) => {
     if (String(input) !== 'https://workspace.val.id/mcp') return oauth(input, init);
@@ -250,25 +250,31 @@ async function writeSession(interrupt = false, host = '127.0.0.1', bypass = fals
     if (id === undefined) return new Response(null, { status: 202 });
     const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
     provider.before(method);
+    if (provider.status !== 200) return new Response('upstream detail', { status: provider.status });
     if (method === 'initialize') return ok({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } });
     if (method === 'tools/list') return ok({ tools: ['read', 'change', 'unmarked', 'post_message'].map(name => ({ name, inputSchema: { type: 'object' },
       ...(name === 'unmarked' ? {} : { annotations: { readOnlyHint: name === 'read' } }) })) });
     if (method === 'tools/call') {
+      if (params.name === 'whoami') {
+        await provider.beforeIdentity();
+        return ok({ content: [], structuredContent: { kind: 'bot', scopes: provider.scopes } });
+      }
       calls.push({ ...params, auth: new Headers(init.headers).get('authorization') });
       if (interrupt) throw Error('disconnected after submission');
       return ok(provider.result);
     }
     throw Error(method);
   });
-  const rpc = (method: string, params: object) => t.app.inject({ method: 'POST', url,
-    headers: { ...ticket, accept: 'application/json, text/event-stream' }, payload: { jsonrpc: '2.0', id: 1, method, params } });
-  const call = (name: string) => rpc('tools/call', { name, arguments: { message: 'original' } });
+  const rpc = (method: string, params: object, auth = ticket) => t.app.inject({ method: 'POST', url,
+    headers: { ...auth, accept: 'application/json, text/event-stream' }, payload: { jsonrpc: '2.0', id: 1, method, params } });
+  const call = (name: string, auth = ticket) => rpc('tools/call', { name, arguments: { message: 'original' } }, auth);
+  const connectToken = (token: string, write?: boolean) => t.app.inject({ method: 'POST', url: path + '/token', headers, payload: { token, write } });
   const base = '/api/valid-workspace/approvals';
   const list = async (h = headers) => (await t.app.inject({ url: base, headers: h })).json();
   const decide = (id: string, verb = 'approve', h = headers) => t.app.inject({ method: 'POST', url: base + '/' + id + '/' + verb,
     headers: h, payload: { message: 'tampered' } });
   vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
-  return { t, list, decide, policy, calls, call, rpc, conv, lifetime, signIn, ticket, provider, launch };
+  return { t, headers, connectToken, list, decide, policy, calls, call, rpc, conv, lifetime, signIn, ticket, provider, launch };
 }
 
 it('proxies reads, queues writes and unmarked tools, and only sends the exact approved request once', async () => {
@@ -527,4 +533,120 @@ it('keeps an unmarked tool answer and only one copy of the wrapped JSON', async 
   const prompt = t.store.listQueue(conv.id)[0]!.prompt;
   expect(prompt).toContain('Found three records.');
   expect(prompt.match(/unique-42/g)).toHaveLength(1);
+});
+
+it('keeps a write-capable token behind a personal read-only proxy even when the owner enables writes', async () => {
+  const { t, headers, connectToken, policy, launch, rpc, call, calls, list } = await writeSession();
+  await policy(false);
+  expect((await connectToken('vwb_fixture', true)).statusCode).toBe(403);
+  const saved = await connectToken(' vwb_fixture ');
+  expect(saved.json()).toEqual({ connected: true, send: false, write: false, viaToken: true });
+  expect((await t.app.inject({ url: path, headers })).json()).toEqual(saved.json());
+  expect((await launch()).env).toEqual({});
+  const config = await launch('sari');
+  expect(JSON.stringify(config)).not.toContain('vwb_fixture');
+  const auth = bearer(config.env.LZVR_MCPS_DALANG_VALIDWORKSPACE_TOKEN!);
+  expect((await rpc('tools/list', {}, auth)).json().result.tools).toMatchObject([{ name: 'read' }]);
+  expect((await call('read', auth)).json().result.content[0].text).toBe('done');
+  await policy(true);
+  for (const name of ['change', 'unmarked']) expect((await call(name, auth)).json().result.isError).toBe(true);
+  expect(await list()).toEqual([]);
+  expect(calls).toMatchObject([{ name: 'read', auth: 'Bearer vwb_fixture' }]);
+  await t.app.inject({ method: 'DELETE', url: path, headers });
+  expect((await call('read', auth)).statusCode).toBe(401);
+  expect(t.store.getKv('valid_workspace')).not.toContain('vwb_fixture');
+});
+
+it('requires personal approval for token writes and invalidates requests across credential changes', async () => {
+  const { call, list, decide, calls, connectToken, launch, policy } = await writeSession();
+  await call('change');
+  const [old] = await list();
+  expect((await connectToken('vwb_writer', true)).json()).toMatchObject({ connected: true, write: true, viaToken: true });
+  expect((await decide(old.id)).statusCode).toBe(409);
+  expect((await call('read')).statusCode).toBe(401);
+  const config = await launch('sari');
+  expect(JSON.stringify(config)).not.toContain('vwb_writer');
+  const auth = bearer(config.env.LZVR_MCPS_DALANG_VALIDWORKSPACE_TOKEN!);
+  await call('change', auth);
+  expect(calls).toEqual([]);
+  const [pending] = await list();
+  expect((await decide(pending.id)).json().status).toBe('sent');
+  expect((await decide(pending.id)).statusCode).toBe(409);
+  expect(calls).toMatchObject([{ name: 'change', auth: 'Bearer vwb_writer' }]);
+  await policy(false);
+  expect((await call('read', auth)).statusCode).toBe(401);
+});
+
+it('preserves the current connection when token validation fails and keeps upstream errors private', async () => {
+  const { t, call, connectToken, provider } = await writeSession();
+  for (const token of ['', '   ', 'vwb_bad\nheader', 'wrong']) expect((await connectToken(token)).statusCode).toBe(400);
+  provider.scopes = ['read'];
+  expect((await connectToken('vwb_fixture', true)).statusCode).toBe(403);
+  provider.scopes = [];
+  expect((await connectToken('vwb_fixture')).statusCode).toBe(403);
+  for (const status of [401, 503]) {
+    provider.status = status;
+    const response = await connectToken('vwb_fixture');
+    expect(response.statusCode).toBe(status === 401 ? 400 : 502);
+    expect(response.body).not.toContain('upstream detail');
+    expect(response.body).not.toContain('vwb_fixture');
+  }
+  provider.status = 200;
+  expect((await call('read')).json().result.content[0].text).toBe('done');
+  expect(t.store.getKv('valid_workspace')).not.toContain('vwb_fixture');
+});
+
+it('cancels a token check on disconnect', async () => {
+  const { t, headers, provider, connectToken, launch } = await writeSession();
+  provider.beforeIdentity = async () => { await t.app.inject({ method: 'DELETE', url: path, headers }); };
+  expect((await connectToken('vwb_late')).statusCode).toBe(409);
+  expect((await launch('sari')).env).toEqual({});
+});
+
+it('drops revoked tokens without falling back to shared credentials or clearing them on transient failures', async () => {
+  const { t, headers, provider, connectToken, launch, call } = await writeSession();
+  expect((await connectToken('vwb_revoked')).statusCode).toBe(200);
+  t.store.setKv('mcp_servers', JSON.stringify([{ name: 'validworkspace', enabled: true, allUsers: true,
+    url: 'https://shared.example/mcp', token: 'shared', command: '', args: [], env: {} }]));
+  const auth = bearer((await launch('sari')).env.LZVR_MCPS_DALANG_VALIDWORKSPACE_TOKEN!);
+  provider.status = 503;
+  await call('read', auth);
+  expect((await t.app.inject({ url: path, headers })).json().connected).toBe(true);
+  provider.status = 401;
+  await call('read', auth);
+  expect((await t.app.inject({ url: path, headers })).json()).toMatchObject({ connected: false, reauthorize: true });
+  expect((await launch('sari')).env).toEqual({});
+  expect(t.store.getKv('valid_workspace')).not.toContain('vwb_revoked');
+});
+
+it('keeps OAuth read credentials and shared MCP servers out of approved inbound tasks', async () => {
+  const { t, start, post, conv, lifetime } = boot();
+  const state = (await start()).get('state');
+  await post('/oauth/finish', { state, code: 'ok', iss: 'https://workspace.val.id' });
+  t.store.setKv('mcp_servers', JSON.stringify([{ name: 'extra', enabled: true, allUsers: true,
+    url: 'https://shared.example/mcp', token: 'shared', command: '', args: [], env: {} }]));
+  const launch = await t.dispatcher.mcpServersFor!('owner', conv.id, lifetime.signal, true);
+  expect(Object.keys(launch.claudeServers)).toEqual(['dalang_validworkspace']);
+  expect(JSON.stringify(launch)).not.toContain('secret-');
+  const ticket = launch.env.LZVR_MCPS_DALANG_VALIDWORKSPACE_TOKEN!;
+  expect(ticket).toMatch(/^vw_turn_/);
+  const auth: string[] = [];
+  vi.stubGlobal('fetch', async (_input: string, init: RequestInit) => {
+    if (init.method !== 'POST') return new Response(null, { status: 405 });
+    auth.push(new Headers(init.headers).get('authorization')!);
+    const { id, method } = JSON.parse(String(init.body));
+    if (id === undefined) return new Response(null, { status: 202 });
+    const result = method === 'initialize'
+      ? { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'workspace', version: '1' } }
+      : { tools: [true, false].map(readOnlyHint => ({ name: readOnlyHint ? 'read' : 'change',
+        annotations: { readOnlyHint }, inputSchema: { type: 'object' } })) };
+    return Response.json({ jsonrpc: '2.0', id, result });
+  });
+  const list = () => t.app.inject({ method: 'POST', url: '/mcp/valid-workspace',
+    headers: { ...bearer(ticket), accept: 'application/json, text/event-stream' },
+    payload: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
+  expect((await list()).json().result.tools).toMatchObject([{ name: 'read' }]);
+  expect(new Set(auth)).toEqual(new Set(['Bearer secret-2']));
+  lifetime.abort();
+  expect((await list()).statusCode).toBe(401);
 });

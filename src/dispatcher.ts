@@ -145,7 +145,7 @@ export class Dispatcher {
    */
   gitEnvFor?: (name: string, projectId: string) => Record<string, string>;
   /** The other MCP servers (Settings → MCP) a turn sent by `authorKey` gets. Set by the app; unset, none. */
-  mcpServersFor?: (authorKey: string, convId: string, lifetime: AbortSignal) => McpLaunch | Promise<McpLaunch>;
+  mcpServersFor?: (authorKey: string, convId: string, lifetime: AbortSignal, personalOnly?: boolean) => McpLaunch | Promise<McpLaunch>;
   private rollouts = new Map<string, string>(); // Codex thread id -> its rollout file (the newest ROLLOUTS_KEPT)
   /** Per project, the memory extraction running last: they run one after another, each seeing what the one before kept. */
   private remembering = new Map<string, Promise<void>>();
@@ -176,6 +176,11 @@ export class Dispatcher {
   backendFor(prefer: Backend = 'codex'): Backend {
     const usable = (b: Backend) => this.accountsOf(b).list().some((a) => a.enabled);
     return usable(prefer) ? prefer : BACKENDS.find(usable) ?? prefer;
+  }
+
+  /** Carry the composer's most recent choice over to a new top-level chat in the same project. */
+  chatBackend(projectId: string): Backend {
+    return this.backendFor(this.store.listConversations(projectId).filter(c => !c.parent).at(-1)?.backend);
   }
 
   /** Usage windows last seen for an account (null until one of its turns reported them). */
@@ -356,7 +361,7 @@ export class Dispatcher {
    * One throwaway request outside any chat, e.g. drafting a commit message: read-only, no tools, and no session is kept
    * (so nothing shows up to adopt or resume). Tries each account once, skipping ones at their limit. Returns the answer.
    */
-  async ask(backend: Backend, prompt: string, o: { cwd: string; model?: string; effort?: string; timeoutMs?: number }): Promise<string> {
+  async ask(backend: Backend, prompt: string, o: { cwd: string; model?: string; effort?: string; timeoutMs?: number; isolated?: boolean }): Promise<string> {
     const claude = backend === 'claude';
     const accounts = this.accountsOf(backend);
     const model = o.model || this.store.getDefaultModel(backend);
@@ -367,6 +372,7 @@ export class Dispatcher {
       const extraArgs = claude
         ? ['--no-session-persistence', '--tools', '']
         : ['--ephemeral', ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : [])];
+      if (o.isolated && !claude) extraArgs.push('--ignore-user-config', '--disable', 'shell_tool', '--disable', 'unified_exec', '-c', 'web_search="disabled"');
       const events = claude
         ? runClaudeTurn({ command: this.opts.claudeCommand, home, env: this.opts.env, cwd: o.cwd, sandbox: 'read-only', prompt, model, effort, extraArgs, signal })
         : runTurn({ command: this.opts.command, home, env: this.opts.env, cwd: o.cwd, sandbox: 'read-only', prompt, extraArgs, signal });
@@ -501,7 +507,8 @@ export class Dispatcher {
       ? `${said}\n\nAttached files:\n${others.map((p) => `- ${p}`).join('\n')}`
       : said;
 
-    const turnId = this.store.startTurn(convId, item.prompt, item.from_turn ?? null);
+    const started = performance.now();
+    const turnId = this.store.startTurn(convId, item.prompt, item.from_turn ?? null, item.execution_id);
     let failed = false;
     let usage: unknown = null;
     let lastMessage = '';
@@ -546,7 +553,9 @@ export class Dispatcher {
         ? ['-c', `mcp_servers.dalang.url="${this.opts.mcpUrl}"`, '-c', 'mcp_servers.dalang.bearer_token_env_var="LZVR_MCP_TOKEN"',
           '-c', 'mcp_servers.dalang.default_tools_approval_mode="approve"']
         : [];
-      const servers = await this.mcpServersFor?.(item.author_key, convId, AbortSignal.any([ac.signal, mcpLifetime.signal]));
+      // Approved Workspace tasks must not inherit MCP servers from the CLI account's configuration.
+      if (item.execution_id && !claude) extraArgs.push('--ignore-user-config');
+      const servers = await this.mcpServersFor?.(item.author_key, convId, AbortSignal.any([ac.signal, mcpLifetime.signal]), !!item.execution_id);
       const compactTokens = this.opts.contextCompactTokens ?? DEFAULT_COMPACT_TOKENS;
       if (servers && !claude) extraArgs.push(...servers.codexArgs);
       if (!claude) {
@@ -720,6 +729,8 @@ export class Dispatcher {
     const status = interrupted ? 'interrupted' : cancelled ? 'cancelled' : failed ? 'failed' : 'completed';
     if (checkpoints) await this.checkpoint(cwd, convId, `${turnId}-after`);
     this.store.endTurn(turnId, status, usage);
+    if (item.execution_id) console.info(JSON.stringify({ event: 'workspace_worker', tool: 'start_job', execution_id: item.execution_id,
+      resumed: !!item.resume, status, elapsed_ms: Math.round(performance.now() - started) }));
     if (!this.store.getConversation(convId)) return; // deleted while it ran: no one to tell, nothing to report
     const conversationStatus = failed && !cancelled ? 'failed' : 'idle';
     this.store.setStatus(convId, conversationStatus);

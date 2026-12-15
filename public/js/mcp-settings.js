@@ -2,7 +2,8 @@ import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
-import { guarded, isOwner, toast } from './store.js';
+import { guarded, isOwner, projects, refreshWorkspaceApprovals, toast } from './store.js';
+import { copyText } from './code.js';
 import { connectClickUp, initialMcpTab } from './clickup-connect.js';
 
 /**
@@ -177,10 +178,46 @@ function AddTab({ list, onSaved }) {
   </section>`;
 }
 
+function WorkspaceTokenForm({ status, onConnect }) {
+  const [token, setToken] = useState('');
+  const [write, setWrite] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const secureHint = 'Open Dalang over HTTPS or localhost to connect a Valid Workspace token.';
+  if (!window.isSecureContext) return html`<span class="small" role="status">${secureHint}</span>`;
+  const connect = guarded(async () => {
+    if (!window.isSecureContext) throw new Error(secureHint);
+    setChecking(true);
+    try {
+      await onConnect(token.trim(), status.send && write);
+      setToken('');
+      setWrite(false);
+    } finally { setChecking(false); }
+  });
+  return html`
+    <${Field} label="Valid Workspace token" hint=${status.connected
+      ? 'A verified token will replace your current connection.'
+      : 'Dalang checks the token before saving it. Access is read-only by default.'}>
+      <input type="password" autocomplete="new-password" spellcheck="false" placeholder="vwb_…" disabled=${checking}
+        value=${token} onInput=${e => setToken(e.currentTarget.value)} /><//>
+    ${status.send && html`<label class="check small"><input type="checkbox" checked=${write} disabled=${checking}
+      onChange=${e => setWrite(e.currentTarget.checked)} /> Request write access</label>`}
+    <div class="row wrap">
+      <${AsyncButton} class="btn sm" disabled=${!token.trim()} busyText="Checking token…" onClick=${connect}>Connect token<//>
+    </div>`;
+}
+
 function ValidWorkspaceCard() {
   const path = '/api/settings/valid-workspace';
   const [status, setStatus] = useState(null);
-  useEffect(() => { api(path).then(setStatus).catch(e => toast(e.message, 'err')); }, []);
+  const [method, setMethod] = useState('oauth');
+  useEffect(() => { api(path).then(s => {
+    setMethod(s.viaToken ? 'token' : 'oauth');
+    setStatus(s);
+  }).catch(e => toast(e.message, 'err')); }, []);
+  const connectToken = async (token, write) => {
+    setStatus(await api(path + '/token', { method: 'POST', body: { token, write } }));
+    toast('Valid Workspace token connected');
+  };
   const connect = (write) => guarded(async () => {
     const { url } = await api(path + '/oauth/start', { method: 'POST', body: { write } });
     location.href = url;
@@ -204,12 +241,18 @@ function ValidWorkspaceCard() {
     <strong>Valid Workspace</strong>
     <span class="dim small">Connect your own account at workspace.val.id. Only turns you send use this connection.</span>
     ${status && html`
-      <span>${status.reauthorize ? 'Sign in again to restore your personal connection.' : status.connected ? (status.write ? 'Connected · Read and write' : 'Connected · Read only') : 'Not connected'}</span>
       <div class="row wrap">
-        <${AsyncButton} class="btn sm" onClick=${connect(false)}>${status.connected || status.reauthorize ? 'Reconnect read-only' : 'Connect read-only'}<//>
-        ${status.send && html`<${AsyncButton} class="btn sm" onClick=${connect(true)}>${status.write ? 'Reconnect with write access' : 'Connect with write access'}<//>`}
+        <span role="status">${status.reauthorize ? 'Reconnect to restore your personal connection.' : status.connected
+          ? `Connected via ${status.viaToken ? 'token' : 'OAuth'} · ${status.write ? 'Read and write' : 'Read only'}` : 'Not connected'}</span>
         ${status.connected && html`<${AsyncButton} class="btn ghost sm" onClick=${disconnect}>Disconnect<//>`}
       </div>
+      <div class="row"><${Seg} small label="Connection method" value=${method}
+        options=${[['oauth', 'OAuth'], ['token', 'Token']]} onChange=${setMethod} /></div>
+      ${method === 'token' ? html`<${WorkspaceTokenForm} key=${status.send} status=${status} onConnect=${connectToken} />`
+        : html`<div class="row wrap">
+          <${AsyncButton} class="btn sm" onClick=${connect(false)}>${status.connected || status.reauthorize ? 'Reconnect read-only' : 'Connect read-only'}<//>
+          ${status.send && html`<${AsyncButton} class="btn sm" onClick=${connect(true)}>${status.write ? 'Reconnect with write access' : 'Connect with write access'}<//>`}
+        </div>`}
       <span class="dim small">${status.send
         ? 'Each change waits for your approval in the chat or in Approvals.'
         : 'The owner has disabled write access for everyone.'}</span>
@@ -217,6 +260,65 @@ function ValidWorkspaceCard() {
         <${AsyncButton} class="btn ghost sm" onClick=${toggle}>${status.send ? 'Disable write access for everyone' : 'Allow write access for everyone'}<//>
       </div>`}
     `}
+  </section>`;
+}
+
+function WorkspaceInboundCard() {
+  const path = '/api/settings/valid-workspace/inbound';
+  const [active, setActive] = useState(undefined);
+  const [project, setProject] = useState('');
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const hint = 'Open Dalang over HTTPS or localhost to manage the Dalang MCP token.';
+  useEffect(() => {
+    if (!window.isSecureContext) return;
+    api(path).then(({ project_id }) => {
+      setActive(project_id);
+      setProject(project_id || '');
+    }).catch(e => setError(e.message));
+  }, []);
+  const change = revoke => guarded(async () => {
+    const action = revoke ? 'Revoke' : 'Replace';
+    if (active && !await confirmDialog({
+      title: action + ' Dalang MCP token?', confirmText: action, danger: true,
+      message: 'The current token will stop working. Pending requests will be removed. Chats you already approved will continue.',
+    })) return;
+    if (!window.isSecureContext) throw new Error(hint);
+    setBusy(true);
+    try {
+      const grant = await api(path, revoke ? { method: 'DELETE' } : { method: 'POST', body: { project_id: project } });
+      setActive(grant?.project_id ?? null);
+      setToken(grant?.token || '');
+      if (revoke) toast('Dalang MCP token revoked');
+      await refreshWorkspaceApprovals();
+    } finally { setBusy(false); }
+  });
+  return html`<section class="form-card">
+    <strong>Run Dalang from Workspace</strong>
+    <span class="dim small">This token is for testing with a compatible MCP client. The Workspace Assistant requires OAuth, which is still in development.</span>
+    <span class="dim small">Read-only questions run immediately. Project tasks wait in Approvals. The token holder can check results, including the first answer from an approved chat.</span>
+    ${!window.isSecureContext ? html`<span class="small" role="status">${hint}</span>`
+      : error ? html`<div class="form-error" role="alert">${error}</div>`
+      : active === undefined ? html`<${Spinner} />` : html`
+      <${Field} label="MCP server URL" hint="Use Streamable HTTP. Remote clients need a reachable HTTPS address.">
+        <input class="mono" readonly value=${location.origin + '/mcp/workspace'} /><//>
+      <${Field} label="Dalang project" hint=${active ? 'The current token is linked to ' + (projects.value.find(p => p.id === active)?.name || active) + '.' : 'Choose one project for this token.'}>
+        <select value=${project} disabled=${busy} onChange=${e => { setProject(e.currentTarget.value); setToken(''); }}>
+          <option value="">Choose project</option>
+          ${projects.value.map(p => html`<option key=${p.id} value=${p.id}>${p.name}</option>`)}
+        </select><//>
+      ${token && html`
+        <${Field} label="Dalang MCP token" hint="Copy it now into the MCP client’s Bearer token field. You cannot view it again.">
+          <input type="password" readonly autocomplete="off" value=${token} /><//>
+        <div class="row wrap">
+          <button class="btn primary sm" onClick=${() => copyText(token, 'Token copied')}><${Icon} name="copy" />Copy token</button>
+          <button class="btn ghost sm" onClick=${() => setToken('')}>Done</button>
+        </div>`}
+      <div class="row wrap">
+        <${AsyncButton} class="btn sm" disabled=${busy || !project} onClick=${change(false)}>${active ? 'Replace token' : 'Create MCP token'}<//>
+        ${active && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${change(true)}>Revoke token<//>`}
+      </div>`}
   </section>`;
 }
 
@@ -240,7 +342,7 @@ export function McpSection() {
         title=${on ? '' : 'Off'} onClick=${() => setTab(k)}>${k === 'add' && html`<${Icon} name="plus" />`}<span class=${cx(k !== 'clickup' && k !== 'valid.workspace' && k !== 'add' && 'mono')}>${label}</span></button>`)}
     </div>
     ${current === 'clickup' ? html`<${ClickUpCard} />`
-      : current === 'valid.workspace' ? html`<${ValidWorkspaceCard} />`
+      : current === 'valid.workspace' ? html`<${ValidWorkspaceCard} /><${WorkspaceInboundCard} />`
       : current === 'add' ? html`<${AddTab} list=${list} onSaved=${async (name) => { await load(); setTab(name); }} />`
       : html`<${ServerTab} key=${server.name} s=${server} onChange=${load} onRemoved=${async () => { await load(); setTab('clickup'); }} />`}`;
 }
