@@ -28,6 +28,11 @@ import { type Backend, BACKENDS } from './util.js';
 
 export { withHistory } from './chat-context.js';
 
+function codexMcpArgs(url: string) {
+  return ['-c', `mcp_servers.dalang.url=${JSON.stringify(url)}`, '-c', 'mcp_servers.dalang.bearer_token_env_var="LZVR_MCP_TOKEN"',
+    '-c', 'mcp_servers.dalang.default_tools_approval_mode="approve"'];
+}
+
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const DB_GUIDE = `Databases: when asked to check, query or change data in a database, use the dalang MCP tools db_list_connections,
 db_schema and db_query (in Claude Code they may need loading first: search your tools for "mcp__dalang"). Start with
@@ -358,24 +363,33 @@ export class Dispatcher {
   }
 
   /**
-   * One throwaway request outside any chat, e.g. drafting a commit message: read-only, no tools, and no session is kept
+   * One throwaway request outside any chat, e.g. drafting a commit message: read-only, no tools by default, no session kept
    * (so nothing shows up to adopt or resume). Tries each account once, skipping ones at their limit. Returns the answer.
    */
-  async ask(backend: Backend, prompt: string, o: { cwd: string; model?: string; effort?: string; timeoutMs?: number; isolated?: boolean }): Promise<string> {
+  async ask(backend: Backend, prompt: string, o: { cwd: string; model?: string; effort?: string; timeoutMs?: number; signal?: AbortSignal; isolated?: boolean; queryMcp?: { url: string; token: string } }): Promise<string> {
     const claude = backend === 'claude';
     const accounts = this.accountsOf(backend);
     const model = o.model || this.store.getDefaultModel(backend);
     const effort = o.effort || this.store.getDefaultEffort(backend);
-    const signal = AbortSignal.timeout(o.timeoutMs ?? 120_000);
+    const timeout = AbortSignal.timeout(o.timeoutMs ?? 120_000);
+    const signal = o.signal ? AbortSignal.any([o.signal, timeout]) : timeout;
+    signal.throwIfAborted();
     let error = accounts.homes.length ? accounts.exhaustedReason() : `no ${claude ? 'Claude Code' : 'Codex'} account has been added yet`;
     for (let home = accounts.pick(); home; home = accounts.pick()) {
       const extraArgs = claude
         ? ['--no-session-persistence', '--tools', '']
         : ['--ephemeral', ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : [])];
-      if (o.isolated && !claude) extraArgs.push('--ignore-user-config', '--disable', 'shell_tool', '--disable', 'unified_exec', '-c', 'web_search="disabled"');
+      const db = o.queryMcp;
+      const env = db ? { ...this.opts.env, LZVR_MCP_TOKEN: db.token } : this.opts.env;
+      if (o.isolated || db) {
+        if (claude) extraArgs.push('--disable-slash-commands', '--settings', '{"disableAllHooks":true}');
+        else extraArgs.push('--ignore-user-config', '--disable', 'shell_tool', '--disable', 'unified_exec', '-c', 'web_search="disabled"',
+          '-c', 'features.multi_agent=false', '-c', 'features.view_image=false', '-c', 'features.image_generation=false', '-c', 'features.goals=false');
+      }
+      if (db && !claude) extraArgs.push(...codexMcpArgs(db.url));
       const events = claude
-        ? runClaudeTurn({ command: this.opts.claudeCommand, home, env: this.opts.env, cwd: o.cwd, sandbox: 'read-only', prompt, model, effort, extraArgs, signal })
-        : runTurn({ command: this.opts.command, home, env: this.opts.env, cwd: o.cwd, sandbox: 'read-only', prompt, extraArgs, signal });
+        ? runClaudeTurn({ command: this.opts.claudeCommand, home, env, mcpUrl: db?.url, cwd: o.cwd, sandbox: 'read-only', prompt, model, effort, extraArgs, signal })
+        : runTurn({ command: this.opts.command, home, env, cwd: o.cwd, sandbox: 'read-only', prompt, extraArgs, signal });
       let answer = '';
       let limited = false;
       error = 'the agent gave no answer';
@@ -549,10 +563,7 @@ export class Dispatcher {
       const gitEnv = this.gitEnvFor?.(item.on_behalf || item.author, project.id) ?? {};
       // `codex exec` cannot ask before an MCP call (it fails with "requires approval, but approval policy is never"), so
       // the gateway's tools are approved up front; the per-turn token already limits them to what this chat may do.
-      const extraArgs = this.opts.mcpUrl && !claude
-        ? ['-c', `mcp_servers.dalang.url="${this.opts.mcpUrl}"`, '-c', 'mcp_servers.dalang.bearer_token_env_var="LZVR_MCP_TOKEN"',
-          '-c', 'mcp_servers.dalang.default_tools_approval_mode="approve"']
-        : [];
+      const extraArgs = this.opts.mcpUrl && !claude ? codexMcpArgs(this.opts.mcpUrl) : [];
       // Approved Workspace tasks must not inherit MCP servers from the CLI account's configuration.
       if (item.execution_id && !claude) extraArgs.push('--ignore-user-config');
       const servers = await this.mcpServersFor?.(item.author_key, convId, AbortSignal.any([ac.signal, mcpLifetime.signal]), !!item.execution_id);

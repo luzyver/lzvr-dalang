@@ -41,7 +41,7 @@ function release(): void {
 export class SqliteWriteUnconfirmed extends Error {}
 
 type Accept = (data: SqliteData, active: () => boolean) => boolean | Promise<boolean>;
-export function runSqlite(job: Extract<SqliteJob, { mode: 'schema' }>): Promise<SchemaInfo>;
+export function runSqlite(job: Extract<SqliteJob, { mode: 'schema' }>, signal?: AbortSignal): Promise<SchemaInfo>;
 export function runSqlite(job: Extract<SqliteJob, { mode: 'ddl' }>): Promise<string>;
 export function runSqlite(job: Extract<SqliteJob, { mode: 'edit' }>): Promise<number>;
 export function runSqlite(job: SqliteQuery, signal: AbortSignal | undefined, accept: Accept): Promise<void>;

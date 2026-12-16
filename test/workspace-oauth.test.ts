@@ -375,3 +375,40 @@ it('changes the disconnected revision on each revocation, including manual conne
     before = after;
   }
 });
+
+it.each([false, true])('binds database read consent (%s) to the authorization code across refresh', async enabled => {
+  const t = await boot();
+  t.store.setKv('db_connections', JSON.stringify([{ id: 'test', driver: 'sqlite', access: 'all', agent: 'read-only' }]));
+  const { path } = await t.consent();
+  const approval = await t.app.inject({ method: 'POST', url: path, headers: t.headers,
+    payload: { approve: true, project_ids: [t.a.id], ...(enabled && { database_read: true }) } });
+  const code = new URL(approval.json().redirect).searchParams.get('code')!;
+  const tokens = (await t.exchange(code)).json();
+  const refreshed = (await t.refresh(tokens.refresh_token)).json();
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('ready');
+  await t.rpc(refreshed.access_token, 'query', { question: 'List SQL connections' });
+  expect(ask).toHaveBeenCalledOnce();
+  expect(!!ask.mock.calls[0]![2].queryMcp).toBe(enabled);
+  expect((await t.app.inject({ url: settings, headers: t.headers })).json().database_read).toBe(enabled);
+});
+
+it.each(['revoke', 'refresh replay'])('stops the SQL worker on OAuth %s but not on normal rotation', async via => {
+  const t = await boot();
+  t.store.setKv('db_connections', JSON.stringify([{ id: 'test', driver: 'sqlite', access: 'all', agent: 'read-only' }]));
+  const { path } = await t.consent();
+  const approval = await t.app.inject({ method: 'POST', url: path, headers: t.headers,
+    payload: { approve: true, project_ids: [t.a.id], database_read: true } });
+  const { access_token, refresh_token } = (await t.exchange(new URL(approval.json().redirect).searchParams.get('code')!)).json();
+  const states: [number, boolean][] = [];
+  vi.spyOn(t.dispatcher, 'ask').mockImplementation(async (_, __, { signal }) => {
+    const rotated = await t.refresh(refresh_token);
+    states.push([rotated.statusCode, signal!.aborted]);
+    const removed = via === 'revoke' ? await t.form('/revoke', { token: rotated.json().refresh_token }) : await t.refresh(refresh_token);
+    states.push([removed.statusCode, signal!.aborted]);
+    return 'private answer';
+  });
+  const reply = await t.rpc(access_token, 'query', { question: 'List SQL connections' });
+  expect(states).toEqual([[200, false], [via === 'revoke' ? 200 : 400, true]]);
+  expect(reply.body).not.toContain('private answer');
+  expect(t.store.workspaceAccessListeners.size).toBe(0);
+});

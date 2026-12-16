@@ -229,12 +229,13 @@ The Assistant uses OAuth. Outgoing Workspace credentials are managed separately.
    `https://<dalang-host>/mcp/workspace`. Sign in on the Dalang panel, check the account and
    project names, then select **Allow access**. No project is selected by default.
 2. Set `query` and `get_job` to **Read** and `start_job` to **Change**. Check these settings
-   again after a schema update, since Workspace may turn changed tools Off.
-3. Mention the Assistant with the project name and question. With several projects, `project` is
-   required. Dalang accepts a full name ignoring case or a unique word such as `Koperasi` in
-   `AHU Koperasi`. For duplicate names, check the path in Dalang's Workspace settings, copy the
-   project ID and include it in the mention. Both `query` and `start_job` accept that UUID in
-   `project`. UUIDs only match authorized IDs. Missing, ambiguous and unavailable targets return an error.
+   again after a tool description or schema update, since Workspace may turn changed tools Off.
+3. Mention the Assistant with your question. A read needs no project name or ID. With one linked
+   project, Dalang uses its context. With several, an unnamed read uses the default agent without
+   project context. A change needs a specific project when several are linked. Both tools accept
+   an exact name ignoring case, a unique word such as `Koperasi` in `AHU Koperasi`, or an
+   authorized project UUID. For duplicate names, check the path in Dalang's Workspace settings
+   and copy the project ID. An ambiguous or unavailable selection returns an error.
 4. For a change, select **Do it** in the private Workspace card. In Dalang **Approvals**, review
    the project, prompt and thread IDs before selecting **Approve and run** or **Reject**. A project
    chat runs as you. Others with project access can see that chat.
@@ -242,18 +243,42 @@ The Assistant uses OAuth. Outgoing Workspace credentials are managed separately.
    The Assistant does no background polling. Automatic thread replies and live AHU telemetry
    are still pending.
 
-Manage project access in **Dalang → Settings → MCP → Valid Workspace → Run Dalang from Workspace**.
-Choose projects and select **Save projects** or use **Revoke connection** to remove all access.
+Manage access in **Dalang → Settings → MCP → Valid Workspace → Run Dalang from Workspace**.
+Choose projects and select **Save access** or use **Revoke connection** to remove all access.
+SQL reads are off by default for both existing and new OAuth connections and manual tokens.
+To enable them, check **Allow SQL database reads** during OAuth consent or in these settings
+and save. No reconnect is required. Without this permission, `query` uses only supplied evidence.
+Turning the permission off stops the worker and asks the driver to cancel any active SQL or
+schema read. Dalang blocks follow-up reads, discards late answers and denies access to saved results.
+Turning it back on does not restore those results.
 Removing a project discards its pending requests and results. Re-adding it does not restore them.
-Other projects keep their jobs. Chats you already approved continue independently.
+Other projects keep their jobs. Reads without project context belong to the connection and
+require at least one accessible linked project. Chats you already approved continue independently.
 A successful new connection replaces the previous one, including any manual token.
 **Create MCP token** is for trusted clients that support Bearer tokens. Copy it once to secret storage.
 
 | Tool | Input | Behavior |
 | --- | --- | --- |
-| `query` (Read) | `question`, optional `project` | Analyzes supplied evidence without tools. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
+| `query` (Read) | `question`, optional `project` | Analyzes supplied evidence and can read authorized SQL databases. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
 | `start_job` (Change) | `prompt`, optional `project`, `stream_id`, `thread_root_id` | Both UUIDs must already be visible in the originating conversation. Returns immediately with `queued` and progress `awaiting_approval`. |
 | `get_job` (Read) | `job_id` | Returns `queued`, `running`, `done` or `failed`. Only jobs from this connection and its current projects are visible. |
+
+For example, mention the Assistant with “How many distinct notaries are in staging?”
+A read creates no project chat. The isolated worker has only `db_list_connections`,
+`db_schema` and `db_query` through a temporary loopback endpoint. Project selection controls
+the project context. The caller's database permissions apply separately across projects.
+Only SQL connections visible to that person with agent access enabled are available.
+PostgreSQL, MySQL, MariaDB and SQLite use the driver's read-only mode even on connections
+configured for writes. The worker accepts a single simple `SELECT` with named columns or
+aggregates such as `COUNT(*)`. It refuses scripts, comments, arbitrary functions and writes.
+Database changes still go through `start_job` and the configured approval process.
+
+A worker has up to 20 schema or query calls. Statements have a 10-second timeout and return
+up to 100 rows. The database log records the caller, timing, status and row count for each
+SQL or schema call, including failures, cancellations and worker timeouts. It omits SQL
+literals and driver error details. Dalang rechecks access before delivering data and when retrieving saved answers.
+This includes every connection whose metadata the worker received from `db_list_connections`.
+For a `pending` result, mention the Assistant again with the job ID to check its status.
 
 Each structured response includes `job_id` (UUID), `status`, `progress` and, when ready, `result`.
 A rejected job has progress `rejected`. After restart, approved chats can resume with the same job ID.

@@ -261,6 +261,8 @@ async function pgTypeNames(client: pg.Client, oids: number[]): Promise<Map<numbe
 async function pgStatement(client: pg.Client, sql: string, o: RunOpts): Promise<QueryResult> {
   const t0 = Date.now();
   const r = await pgRun(client, sql, o.limit);
+  // Skip the type lookup after a cancelled read. A completed write may already be committed.
+  if (o.readOnly) checkAborted(o);
   const ms = Date.now() - t0;
   const names = await pgTypeNames(client, [...new Set(r.fields.map((f) => f.dataTypeID))]);
   return {
@@ -284,6 +286,7 @@ async function pgOpen(c: DbConnection, o: RunOpts): Promise<{ client: pg.Client;
   const done = async () => { stop(); await client.end().catch(() => {}); };
   try {
     await client.connect();
+    checkAborted(o);
     stop = onAbort(o.signal, () => { void pgCancel(c, (client as unknown as { processID: number }).processID); });
     if (o.schema) await client.query(`SET search_path TO ${quoteIdent('postgres', o.schema)}, public`);
   } catch (e) { await done(); throw e; }
@@ -297,7 +300,9 @@ async function pgScript(c: DbConnection, statements: string[], o: RunOpts): Prom
       let open: Awaited<ReturnType<typeof pgOpen>> | null = null;
       try {
         open = await pgOpen(c, o);
+        checkAborted(o);
         await open.client.query('BEGIN TRANSACTION READ ONLY');
+        checkAborted(o);
         results.push(await pgStatement(open.client, sql, o));
       } catch (e) { throw withResults(e, results, o); } finally { await open?.done(); }
     }
@@ -398,9 +403,11 @@ async function myScript(c: DbConnection, statements: string[], o: RunOpts): Prom
         const x = myConnection(c);
         conn = x;
         await myConnect(x);
+        checkAborted(o);
         stop = onAbort(o.signal, () => { void myKill(c, x.threadId); });
         if (o.readOnly) await myQuery(x, 'SET SESSION TRANSACTION READ ONLY');
       }
+      checkAborted(o);
       const { dropped, ...r } = await myStatement(conn, sql, o);
       results.push(r);
       // A read-only run starts afresh for every statement (a statement may have changed the session); a dropped one must.
@@ -712,20 +719,22 @@ const catalogLiteral = (driver: Driver, s: string) => `'${(isMy(driver) ? s.repl
  * columns. Without, every schema: with columns when there are at most INLINE_COLUMNS tables, else names only (each
  * schema `loaded: false`; ask again with `schema` for its columns).
  */
-export async function readSchema(c: DbConnection, timeoutMs = 30_000, only?: string): Promise<SchemaInfo> {
-  if (tunneled(c)) return withTunnel(c, (t) => readSchema(t, timeoutMs, only));
+export async function readSchema(c: DbConnection, timeoutMs = 30_000, only?: string, signal?: AbortSignal): Promise<SchemaInfo> {
+  signal?.throwIfAborted();
+  if (tunneled(c)) return withTunnel(c, (t) => readSchema(t, timeoutMs, only, signal));
   if (c.driver === 'elasticsearch') return elasticSchema(c, timeoutMs);
   if (c.driver === 'mongodb') return mongoSchema(c, timeoutMs, only);
   if (c.driver === 'redis') return redisSchema(c, timeoutMs, only);
-  const o: RunOpts = { readOnly: true, limit: MAX_TABLES * 50, timeoutMs, maxCell: 500 };
+  const o: RunOpts = { readOnly: true, limit: MAX_TABLES * 50, timeoutMs, maxCell: 500, signal };
   if (c.driver === 'sqlite') {
-    return runSqlite({ mode: 'schema', file: c.file, timeoutMs, only, maxTables: MAX_TABLES, inlineColumns: INLINE_COLUMNS });
+    return runSqlite({ mode: 'schema', file: c.file, timeoutMs, only, maxTables: MAX_TABLES, inlineColumns: INLINE_COLUMNS }, signal);
   }
   const skip = SYSTEM_SCHEMAS[c.driver].map((s) => `'${s}'`).join(',');
   const my = isMy(c.driver);
   // One schema; else MySQL: only the database named in the connection, if one is.
   const where = only ? `table_schema = ${catalogLiteral(c.driver, only)}` : my && c.database ? 'table_schema = DATABASE()' : `table_schema NOT IN (${skip})`;
   const [tables] = await runScript(c, `SELECT table_schema, table_name, table_type FROM information_schema.tables WHERE ${where} ORDER BY table_schema, table_name`, { ...o, limit: MAX_TABLES });
+  signal?.throwIfAborted();
   const bySchema = new Map<string, Map<string, SchemaTable>>();
   for (const [schema, name, type] of tables!.rows as string[][]) {
     if (!bySchema.has(schema!)) bySchema.set(schema!, new Map());
@@ -749,6 +758,28 @@ export async function readSchema(c: DbConnection, timeoutMs = 30_000, only?: str
     }
   }
   return { schemas: [...bySchema].map(([name, t]) => ({ name, loaded: withColumns, tables: [...t.values()] })) };
+}
+
+/** Compact schema for agents. Filter by table before loading columns on large servers. */
+export async function agentSchema(target: DbConnection, timeoutMs: number, schema?: string, table?: string, signal?: AbortSignal) {
+  const info = await readSchema(target, timeoutMs, schema, signal);
+  signal?.throwIfAborted();
+  let schemas = info.schemas.filter((s) => !schema || s.name === schema)
+    .map((s) => ({ ...s, tables: s.tables.filter((t) => !table || t.name.toLowerCase().includes(table.toLowerCase())) }))
+    .filter((s) => s.tables.length);
+  // A big database comes without columns: read them for the few schemas a table filter narrowed it to.
+  if (table && schemas.length <= 5 && schemas.some((s) => !s.loaded)) {
+    schemas = await Promise.all(schemas.map(async (s) => (s.loaded ? s : {
+      ...s, tables: (await readSchema(target, timeoutMs, s.name, signal)).schemas[0]?.tables
+        .filter((t) => t.name.toLowerCase().includes(table.toLowerCase())) ?? [],
+    })));
+  }
+  const count = schemas.reduce((n, s) => n + s.tables.length, 0);
+  // A large answer lists only names; asking again with a schema or table gives the columns.
+  if (count > 150) return { note: `${count} tables: names only. Pass schema or table for their columns.`, schemas: schemas.map((s) => ({ name: s.name, tables: s.tables.map((t) => t.name) })) };
+  return { schemas: schemas.map((s) => ({ name: s.name, tables: s.tables.map((t) => ({
+    name: t.name, kind: t.kind, columns: t.columns.map((col) => `${col.name} ${col.type}${col.pk ? ' PK' : ''}${col.nullable ? '' : ' NOT NULL'}`),
+  })) })) };
 }
 
 // ---------- editing rows (the result grid) ----------

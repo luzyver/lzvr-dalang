@@ -23,10 +23,20 @@ export function ProjectChoices({ projects, selected, onChange, disabled }) {
   </fieldset>`;
 }
 
+export function DatabaseReadChoice({ checked, onChange, disabled }) {
+  return html`<label class="check">
+    <input type="checkbox" checked=${checked} disabled=${disabled} onChange=${e => onChange(e.currentTarget.checked)} />
+    <span>Allow SQL database reads<br />
+      <span class="dim small">Questions can read all your agent-enabled SQL connections across projects without further approval.</span>
+    </span>
+  </label>`;
+}
+
 export function WorkspaceConsent({ id }) {
   const path = '/api/settings/valid-workspace/inbound/oauth/' + id;
   const [data, setData] = useState(null);
   const [selected, setSelected] = useState([]);
+  const [databaseRead, setDatabaseRead] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -34,13 +44,14 @@ export function WorkspaceConsent({ id }) {
       setError('Open Dalang over HTTPS or localhost to connect.');
       return;
     }
+    setDatabaseRead(false);
     api(path).then(setData).catch(e => setError(e.message));
   }, [path]);
   const decide = async approve => {
     if (busy || !window.isSecureContext) return;
     setBusy(true);
     try {
-      const body = approve ? { approve, project_ids: selected } : { approve };
+      const body = approve ? { approve, project_ids: selected, database_read: databaseRead } : { approve };
       const { redirect } = await api(path, { method: 'POST', body });
       if (new URL(redirect).origin !== data.callback) throw new Error('Unexpected Workspace address.');
       location.replace(redirect);
@@ -59,6 +70,7 @@ export function WorkspaceConsent({ id }) {
         <p>Workspace can ask questions and read results as you. You approve each project task in Dalang before it runs.</p>
         ${data.replacing && html`<p>This replaces your current connection and removes its pending requests. Approved chats continue.</p>`}
         <${ProjectChoices} projects=${data.projects} selected=${selected} onChange=${setSelected} disabled=${busy} />
+        <${DatabaseReadChoice} checked=${databaseRead} onChange=${setDatabaseRead} disabled=${busy} />
         <div class="row wrap">
           <button class="btn" disabled=${busy} onClick=${() => decide(false)}>Deny</button>
           <button class="btn primary" disabled=${busy || !selected.length} onClick=${() => decide(true)}>Allow access</button>

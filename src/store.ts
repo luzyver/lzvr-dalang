@@ -77,7 +77,7 @@ export interface User { id: string; name: string; email: string | null; created_
 export interface UserSummary { id: string; name: string; email: string | null; createdAt: string }
 const WORKSPACE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS workspace_grants (
-  user_key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, revision TEXT NOT NULL, kind TEXT NOT NULL);
+  user_key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, revision TEXT NOT NULL, kind TEXT NOT NULL, db_consent TEXT);
 -- A disconnected account must not return to the revision seen before its last sign-in.
 CREATE TABLE IF NOT EXISTS workspace_revocations (user_key TEXT PRIMARY KEY, revision TEXT NOT NULL);
 CREATE TRIGGER IF NOT EXISTS workspace_grant_revoked AFTER DELETE ON workspace_grants BEGIN
@@ -111,12 +111,13 @@ CREATE TRIGGER IF NOT EXISTS workspace_project_removed AFTER DELETE ON workspace
   UPDATE workspace_grants SET revision=lower(hex(randomblob(16))) WHERE hash=OLD.grant_hash;
 END;`;
 
-export interface WorkspaceGrant { user_key: string; hash: string; revision: string; kind: 'token' | 'oauth' }
+export interface WorkspaceGrant { user_key: string; hash: string; revision: string; kind: 'token' | 'oauth'; db_consent: string | null }
+export interface WorkspaceDbSource { id: string; database?: string; target: string }
 export interface WorkspaceJob {
   project: string; id: string; request: string; digest: string;
   prompt?: string; conv?: string; execution?: number;
   target?: { stream_id: string; thread_root_id: string };
-  query?: { status: 'running' | 'done' | 'failed'; answer?: string };
+  query?: { status: 'running' | 'done' | 'failed'; answer?: string; databases?: WorkspaceDbSource[]; dbConsent?: string };
 }
 const WORKSPACE_JOB_TTL = 7 * 86400_000;
 
@@ -257,7 +258,14 @@ const toItem = ({ resume, kind, schedule_creator, execution_id, ...r }: QueueRow
 export class Store {
   readonly db: DatabaseSync;
   readonly accessListeners = new Set<() => void>();
-  private accessChanged(): void { for (const check of this.accessListeners) check(); }
+  // Grant edits and database ACLs also affect running Workspace reads. Keep these checks
+  // separate from accessListeners, which themselves may withdraw project grants.
+  readonly workspaceAccessListeners = new Set<() => void>();
+  workspaceAccessChanged(): void { for (const check of this.workspaceAccessListeners) check(); }
+  private accessChanged(): void {
+    for (const check of this.accessListeners) check();
+    this.workspaceAccessChanged();
+  }
 
   constructor(file = ':memory:') {
     this.db = new DatabaseSync(file);
@@ -274,8 +282,10 @@ export class Store {
           DROP INDEX IF EXISTS workspace_expiry;`);
       }
       this.db.exec(WORKSPACE_SCHEMA);
+      // NULL keeps every pre-consent grant evidence-only, including legacy tokens restored below.
+      this.ensureColumn('workspace_grants', 'db_consent', 'TEXT');
       if (legacy) {
-        this.db.exec(`INSERT INTO workspace_grants SELECT user_key,hash,lower(hex(randomblob(16))),'token' FROM workspace_grants_old;
+        this.db.exec(`INSERT INTO workspace_grants(user_key,hash,revision,kind) SELECT user_key,hash,lower(hex(randomblob(16))),'token' FROM workspace_grants_old;
           INSERT INTO workspace_projects SELECT hash,project FROM workspace_grants_old;`);
         this.run(`INSERT INTO workspace_jobs SELECT j.id,j.grant_hash,g.project,j.request_hash,j.pending,j.payload,coalesce(j.expires_at,?)
           FROM workspace_jobs_old j JOIN workspace_grants_old g ON g.hash=j.grant_hash`, Date.now() + WORKSPACE_JOB_TTL);
@@ -554,8 +564,12 @@ export class Store {
   setKv(key: string, value: string): void {
     const stored = this.sealer && this.sealed.has(key) ? this.sealer.seal(value) : value;
     this.run('INSERT OR REPLACE INTO kv (key,value) VALUES (?,?)', key, stored);
+    if (key === 'db_connections') this.workspaceAccessChanged();
   }
-  deleteKv(key: string): void { this.run('DELETE FROM kv WHERE key=?', key); }
+  deleteKv(key: string): void {
+    this.run('DELETE FROM kv WHERE key=?', key);
+    if (key === 'db_connections') this.workspaceAccessChanged();
+  }
 
   // Workspace tokens and client request IDs are looked up by hash. Only the matching payload is decrypted.
   workspaceGrant(user: string) {
@@ -571,20 +585,22 @@ export class Store {
     return this.get<WorkspaceGrant>('SELECT * FROM workspace_grants WHERE hash=?', hash);
   }
   workspaceGrants() { return this.all<WorkspaceGrant>('SELECT * FROM workspace_grants'); }
-  revokeWorkspaceGrant(user: string) { this.run('DELETE FROM workspace_grants WHERE user_key=?', user); }
+  revokeWorkspaceGrant(user: string) {
+    if (this.run('DELETE FROM workspace_grants WHERE user_key=?', user).changes) this.workspaceAccessChanged();
+  }
   workspaceProjects(hash: string) {
     return this.all<{ project: string }>('SELECT project FROM workspace_projects WHERE grant_hash=? ORDER BY rowid', hash).map(p => p.project);
   }
   hasWorkspaceProject(hash: string, id: string) {
     return !!this.get('SELECT 1 FROM workspace_projects WHERE grant_hash=? AND project=?', hash, id);
   }
-  setWorkspaceGrant(user: string, hash: string, projects: string[], kind: WorkspaceGrant['kind'] = 'token') {
+  setWorkspaceGrant(user: string, hash: string, projects: string[], kind: WorkspaceGrant['kind'] = 'token', databaseRead = false) {
     this.atomically(() => {
       this.run('INSERT OR REPLACE INTO workspace_grants(user_key,hash,revision,kind) VALUES (?,?,?,?)', user, hash, randomUUID(), kind);
-      this.updateWorkspaceProjects(hash, projects);
+      this.updateWorkspaceProjects(hash, projects, databaseRead);
     });
   }
-  updateWorkspaceProjects(hash: string, projects: string[]) {
+  updateWorkspaceProjects(hash: string, projects: string[], databaseRead?: boolean) {
     this.atomically(() => {
       if (!projects.length) {
         this.run('DELETE FROM workspace_grants WHERE hash=?', hash);
@@ -594,8 +610,14 @@ export class Store {
         if (!projects.includes(id)) this.run('DELETE FROM workspace_projects WHERE grant_hash=? AND project=?', hash, id);
       }
       for (const id of projects) this.run('INSERT OR IGNORE INTO workspace_projects VALUES (?,?)', hash, id);
+      // Project-only edits keep consent. A new opt-in never revives workers or results from before a revocation.
+      if (databaseRead !== undefined) {
+        this.run('UPDATE workspace_grants SET db_consent=CASE WHEN ? THEN coalesce(db_consent, ?) ELSE NULL END WHERE hash=?',
+          Number(databaseRead), randomUUID(), hash);
+      }
       this.run('UPDATE workspace_grants SET revision=? WHERE hash=?', randomUUID(), hash);
     });
+    this.workspaceAccessChanged();
   }
   private openWorkspaceJob(row: { payload: string; project: string }): WorkspaceJob {
     if (!this.sealer) throw new Error('Workspace storage requires encryption');
