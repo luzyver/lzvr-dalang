@@ -313,24 +313,67 @@ function WorkspaceRules({ active, disabled, personal }) {
   const [rules, setRules] = useState(null);
   const [project, setProject] = useState(active.project_ids[0]);
   const [stream, setStream] = useState('');
+  const [allStreams, setAllStreams] = useState(false);
+  const [allProjects, setAllProjects] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const choices = projects.value.filter(p => active.project_ids.includes(p.id));
   const projectLabel = p => [p.name, p.path, p.id].filter(Boolean).join(' · ');
   const selected = choices.find(p => p.id === project);
+  const projectName = id => id === '*' ? 'All linked projects' : projectLabel(choices.find(p => p.id === id) || { id });
+  const streamName = id => id === '*' ? 'All streams' : 'Stream · ' + id;
   useEffect(() => { api(path).then(setRules).catch(e => setError(e.message)); }, []);
+  const sharing = rule => guarded(async () => {
+    if (busy || disabled) return;
+    const enabled = !rule.share_queries;
+    if (enabled && !await confirmDialog({
+      title: 'Share query results automatically?',
+      message: [projectName(rule.project), streamName(rule.stream),
+        'Questions and answers, including authorized SQL results, will be visible to the selected project’s members and everyone in the original thread.',
+        rule.project === '*' && 'This includes projects you link later.',
+        rule.stream === '*' && 'This includes all channels and direct messages accessible to the bot.',
+      ].filter(Boolean).join('\n'),
+      confirmText: 'Enable sharing',
+    })) return;
+    setBusy(true);
+    setError('');
+    try {
+      setRules(await api(path + '/' + rule.id, { method: 'PUT', body: { enabled } }));
+      toast(enabled ? 'Query sharing enabled' : 'Query sharing disabled');
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  });
   const change = id => guarded(async () => {
     if (busy || disabled) return;
     setBusy(true);
     setError('');
     try {
       if (id) {
-        await api(path + '/' + id, { method: 'DELETE' });
-        setRules(rules.filter(rule => rule.id !== id));
+        const url = path + '/' + id;
+        try {
+          await api(url, { method: 'DELETE' });
+        } catch (e) {
+          if (e.status !== 409 || !e.detail?.confirmation) throw e;
+          const rule = rules.find(r => r.id === id);
+          if (!await confirmDialog({
+            title: 'Remove rule and enable query sharing?',
+            message: [projectName(rule.project), streamName(rule.stream),
+              'A broader rule will automatically share future questions and answers, including authorized SQL results, in affected project chats and Workspace threads. Everyone with access can see them.',
+              'To keep results private, cancel and stop sharing on the broader rule first.',
+            ].join('\n'),
+            confirmText: 'Remove and enable sharing', danger: true,
+          })) return;
+          await api(url, { method: 'DELETE', body: { confirmation: e.detail.confirmation } });
+        }
+        setRules(await api(path));
         toast('Automation rule removed');
       } else {
-        setRules(await api(path, { method: 'POST', body: { project, stream: stream.trim(), revision: active.revision } }));
+        setRules(await api(path, { method: 'POST', body: {
+          project: allProjects ? '*' : project, stream: allStreams ? '*' : stream.trim(), revision: active.revision,
+        } }));
         setStream('');
+        setAllStreams(false);
+        setAllProjects(false);
         toast('Automation rule saved');
       }
     } catch (e) { setError(e.message); }
@@ -338,23 +381,35 @@ function WorkspaceRules({ active, disabled, personal }) {
   });
   return html`<section class="form-card" aria-label="My automation rules">
     <strong>My automation rules</strong>
-    <span class="dim small">With the owner’s bot connected, tasks from your own messages run without Dalang approval. Everyone in the thread can see the bot’s answer.</span>
+    <span class="dim small">Rules run verified project tasks without Dalang approval. Query sharing is off by default. A stream-specific rule takes priority, then a project-specific rule.</span>
     ${error && html`<div class="form-error" role="alert">${error}</div>`}
     ${rules?.map(rule => html`<div key=${rule.id} class="setting-row">
-      <div style="min-width:0;overflow-wrap:anywhere"><strong>${projectLabel(choices.find(p => p.id === rule.project) || { id: rule.project })}</strong>
-        <div class="mono small">Stream · ${rule.stream}</div></div>
+      <div style="min-width:0;overflow-wrap:anywhere"><strong>${projectName(rule.project)}</strong>
+        <div class="mono small">${streamName(rule.stream)}</div>
+        <div class="row wrap">
+          <span class="small">${rule.share_queries ? 'Query sharing on' : 'Query sharing off'}</span>
+          <${AsyncButton} class="btn sm" disabled=${busy || disabled} onClick=${sharing(rule)}>
+            ${rule.share_queries ? 'Stop sharing' : 'Share query results'}<//>
+        </div>
+      </div>
       <${AsyncButton} class="btn ghost danger sm" disabled=${busy || disabled} onClick=${change(rule.id)}>Remove<//>
     </div>`)}
     ${!personal ? html`<span class="small">Connect your personal Workspace account via OAuth to add a rule. Read-only access is enough.</span>`
       : rules && html`
-        <${Field} label="Linked project" hint=${selected && html`<span style="overflow-wrap:anywhere">${selected.path} · ${selected.id}</span>`}>
+        <label class="check"><input type="checkbox" disabled=${busy || disabled} checked=${allProjects}
+          onChange=${e => setAllProjects(e.currentTarget.checked)} />All linked projects</label>
+        ${allProjects ? html`<span class="dim small">Includes future linked projects. Specify one project per request when several match.</span>`
+          : html`<${Field} label="Linked project" hint=${selected && html`<span style="overflow-wrap:anywhere">${selected.path} · ${selected.id}</span>`}>
           <select disabled=${busy || disabled} value=${project} onChange=${e => setProject(e.currentTarget.value)}>
             ${choices.map(p => html`<option key=${p.id} value=${p.id}>${projectLabel(p)}</option>`)}
-          </select><//>
-        <${Field} label="Workspace stream ID" hint="Paste the channel or direct message UUID. Dalang checks your access before saving.">
-          <input disabled=${busy || disabled} value=${stream} spellcheck="false" onInput=${e => setStream(e.currentTarget.value)} /><//>
+          </select><//>`}
+        <label class="check"><input type="checkbox" disabled=${busy || disabled} checked=${allStreams}
+          onChange=${e => setAllStreams(e.currentTarget.checked)} />All streams</label>
+        ${allStreams ? html`<span class="dim small">Applies to your own requests in every channel and direct message the bot can access. Replies stay in the original thread.</span>`
+          : html`<${Field} label="Workspace stream ID" hint="Paste the channel or direct message UUID. Dalang checks your access before saving.">
+          <input disabled=${busy || disabled} value=${stream} spellcheck="false" onInput=${e => setStream(e.currentTarget.value)} /><//>`}
         <div class="row wrap">
-          <${AsyncButton} class="btn sm" disabled=${busy || disabled || !stream.trim() || !project} busyText="Verifying…" onClick=${change()}>Add rule<//>
+          <${AsyncButton} class="btn sm" disabled=${busy || disabled || (!allStreams && (!stream.trim() || stream.trim() === '*')) || (!allProjects && !project)} busyText="Verifying…" onClick=${change()}>Add rule<//>
         </div>`}
     ${disabled && html`<span class="small">Save or undo your project access changes to edit rules.</span>`}
   </section>`;
@@ -411,7 +466,7 @@ function WorkspaceInboundCard({ personal }) {
         : 'Workspace needs OAuth. Set LZVR_ORIGIN to the public HTTPS origin and disable authentication bypass.'}>
         <input class="mono" readonly value=${active.oauth_url || location.origin + '/mcp/workspace'} /><//>
       ${active.kind && html`<strong>${active.kind === 'oauth' ? 'Workspace OAuth connected' : 'Manual token active'}</strong>`}
-      <span class="dim small">Questions run immediately. Project tasks wait in Approvals unless you enable automation for that project and stream. Automated tasks share the first answer with the Workspace thread.</span>
+      <span class="dim small">Project tasks wait in Approvals unless you enable automation. In Workspace → Outside services, set start_job to Change. Set query to Change only if you enable query sharing.</span>
       ${active.kind !== 'oauth' && html`<span class="dim small">Manual tokens are for other MCP clients. The Workspace Assistant uses OAuth.</span>`}
       <${ProjectChoices} projects=${projects.value} selected=${selected} disabled=${busy}
         onChange=${ids => { setSelected(ids); setToken(''); }} />

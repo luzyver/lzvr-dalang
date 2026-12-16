@@ -7,20 +7,25 @@ import { withWorkspaceClient } from './workspace-client.js';
 
 type Target = NonNullable<WorkspaceJob['target']>;
 
-export function botFor(store: Store, hash: string, project: string, target: Target) {
+export function botFor(store: Store, hash: string, project: string, target: Target, query = false) {
   const rule = store.workspaceBotRule(hash, project, target.stream_id);
-  if (!rule) return;
+  if (!rule || (query && !rule.query_consent)) return;
   const generation = store.workspaceBotGeneration();
   const token = store.getKv('workspace_bot');
   if (!token) return;
-  return { token, ...rule, current: () => store.workspaceBotGeneration() === generation &&
-    store.workspaceBotRule(hash, project, target.stream_id)?.id === rule.id };
+  return { token, ...rule, current: () => {
+    const latest = store.workspaceBotRule(hash, project, target.stream_id);
+    return store.workspaceBotGeneration() === generation && latest?.id === rule.id &&
+      (!query || latest.query_consent === rule.query_consent);
+  } };
 }
 
 export async function verifyAutomationAuthor(client: Client, stream: string) {
   const identity = await client.callTool({ name: 'whoami', arguments: {} });
   if (identity.isError) throw Error('Identity unavailable');
   const principal = z.object({ kind: z.literal('oauth'), principal_id: z.uuid() }).parse(identity.structuredContent);
+  // For all streams the bot verifies the concrete thread and staff author on every request.
+  if (stream === '*') return principal.principal_id;
   const access = await client.callTool({ name: 'read_messages', arguments: { stream_id: stream, limit: 1 } });
   if (access.isError) throw Error('Stream unavailable');
   return principal.principal_id;
@@ -98,14 +103,16 @@ export function startReplies(store: Store, signal: AbortSignal,
   async function deliver(id: string, hash: string, attempts: number) {
     const job = store.workspaceJobById(hash, id);
     const user = store.workspaceGrantByHash(hash)?.user_key;
-    if (!job?.target || !job.conv || !job.execution || !user) return store.scheduleWorkspaceReply(id, null);
+    if (!job?.target || !job.conv || (!job.execution && !job.query) || !user) return store.scheduleWorkspaceReply(id, null);
     const target = job.target;
-    const bot = botFor(store, hash, job.project, target);
+    const bot = botFor(store, hash, job.project, target, !!job.query);
     const active = () => !signal.aborted && !!bot && bot.current() && !!store.workspaceJobById(hash, id) && allowed(user, hash, job);
     const sourceHash = job.sourceHash;
-    if (!bot || bot.id !== job.botRule || !sourceHash || !target.source_message_id || !active()) return store.scheduleWorkspaceReply(id, null);
+    if (!bot || bot.id !== job.botRule || (job.query && job.queryConsent !== bot.query_consent) || !sourceHash || !target.source_message_id || !active()) return store.scheduleWorkspaceReply(id, null);
     if (job.replyBody === undefined) {
-      const outcome = store.workspaceExecution(job.conv, job.execution);
+      const outcome = job.query
+        ? { status: job.query.status === 'done' ? 'completed' : 'failed', answer: job.query.answer }
+        : store.workspaceExecution(job.conv, job.execution!);
       if (outcome.status === 'queued' || outcome.status === 'running') {
         return store.scheduleWorkspaceReply(id, Date.now() + 1000);
       }

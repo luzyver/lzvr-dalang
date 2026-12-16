@@ -228,10 +228,10 @@ The Assistant uses OAuth. Outgoing Workspace credentials are managed separately.
 1. In Workspace **Settings → Outside services**, add the Streamable HTTP server
    `https://<dalang-host>/mcp/workspace`. Sign in on the Dalang panel, check the account and
    project names, then select **Allow access**. No project is selected by default.
-2. Set `query` and `get_job` to **Read** and `start_job` to **Change**. Check these settings
+2. Set `get_job` to **Read** and `start_job` to **Change**. Set `query` to **Change** when a bot token is saved and query sharing is enabled on any rule, otherwise **Read**. Check these settings
    again after a tool description or schema update, since Workspace may turn changed tools Off.
 3. Mention the Assistant with your question. A read needs no project name or ID. With one linked
-   project, Dalang uses its context. With several, an unnamed read uses the default agent without
+   project, Dalang uses its context. With several, an unnamed read outside automation uses the default agent without
    project context. A change needs a specific project when several are linked. Both tools accept
    an exact name ignoring case, a unique word such as `Koperasi` in `AHU Koperasi`, or an
    authorized project UUID. For duplicate names, check the path in Dalang's Workspace settings
@@ -258,12 +258,12 @@ A successful new connection replaces the previous one, including any manual toke
 
 | Tool | Input | Behavior |
 | --- | --- | --- |
-| `query` (Read) | `question`, optional `project` | Analyzes supplied evidence and can read authorized SQL databases. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
+| `query` (Read or Change) | `question`, optional `project` and thread metadata | Analyzes supplied evidence and can read authorized SQL databases. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
 | `start_job` (Change) | `prompt`, optional `project`, `stream_id`, `thread_root_id` | Use IDs from the originating conversation. Automation also requires `source_message_id` and accepts `source_seq`. Other requests wait for approval. |
 | `get_job` (Read) | `job_id` | Returns `queued`, `running`, `done` or `failed`. Only jobs from this connection and its current projects are visible. |
 
 For example, mention the Assistant with “How many distinct notaries are in staging?”
-A read creates no project chat. The isolated worker has only `db_list_connections`,
+A question without matching thread metadata creates no project chat. The isolated worker has only `db_list_connections`,
 `db_schema` and `db_query` through a temporary loopback endpoint. Project selection controls
 the project context. The caller's database permissions apply separately across projects.
 Only SQL connections visible to that person with agent access enabled are available.
@@ -277,7 +277,7 @@ up to 100 rows. The database log records the caller, timing, status and row coun
 SQL or schema call, including failures, cancellations and worker timeouts. It omits SQL
 literals and driver error details. Dalang rechecks access before delivering data and when retrieving saved answers.
 This includes every connection whose metadata the worker received from `db_list_connections`.
-For a `pending` result, mention the Assistant again with the job ID to check its status.
+For an ordinary `pending` result, mention the Assistant again with the job ID to check its status.
 
 Each structured response includes `job_id` (UUID), `status`, `progress` and, when ready, `result`.
 A rejected job has progress `rejected`. After restart, approved chats can resume with the same job ID.
@@ -286,8 +286,7 @@ An interrupted read fails with progress `interrupted`. Later chat messages and t
 Workspace allows 15 seconds for a read including initialization, and 60 seconds for a change. The default query
 wait is 8 seconds. Set `LZVR_WORKSPACE_QUERY_BUDGET_MS` between 0 and 10000 to tune it. The worker can continue
 for up to 120 seconds. The log events `workspace_call` and `workspace_worker` measure response and execution time
-separately in `elapsed_ms`. For each person, **Settings → Outside services** must allow Read for `query` and
-`get_job`, and Change for `start_job`. A new change tool starts Off. Its destructive hint requires an explicit click.
+separately in `elapsed_ms`. Check **Settings → Outside services** after enabling or disabling query sharing. A new change tool starts Off. Its destructive hint requires an explicit click.
 
 Each Dalang account has one active inbound connection. It allows two concurrent reads, ten
 tasks awaiting approval and 1,000 distinct requests. Prompts are limited to 16,000 characters. Dalang computes
@@ -310,15 +309,44 @@ bot replies. Personal Workspace connections are independent.
 
 Use a dedicated bot limited to trusted streams. Each user manages **My automation rules**
 in **Settings → MCP → Valid Workspace → Run Dalang from Workspace**. Connect your personal
-Workspace account via OAuth (read-only is sufficient), link a project, then choose that project,
-paste the Workspace stream UUID and select **Add rule**. Dalang verifies the staff identity
-with `whoami` and checks stream access using the personal connection. Anyone in the thread can
-see the answer. Enable automation only where everyone in that stream may see project results.
+Workspace account via OAuth (read-only is sufficient). Use **Select all projects** and save
+access to link the current list at once (up to 200). Under **My automation rules**, choose a
+project or **All linked projects**, enter a stream UUID or check **All streams**, then select
+**Add rule**. Both options work together. Each applies to future matches too, including projects
+you link later. Unlinked projects remain inaccessible. A request runs in one project only.
+Specify the project name or UUID when several match.
+
+Dalang checks your personal identity with `whoami` and verifies access to a specific stream
+when saving its rule. **All streams** covers channels and direct messages accessible to the bot.
+It does not monitor messages. Only an incoming tool call with a verified message from your own
+account can trigger automation. Replies go to the originating thread. An exact stream takes
+priority over all streams, then an exact project over all linked projects. Only the winning
+rule's query sharing setting applies. Dalang asks for confirmation if deleting an exception would enable query sharing through a broader rule.
+To keep results private, disable sharing on the broader rule first. With no bot token, new
+questions use the ordinary read flow even if multiple projects have sharing enabled.
 
 Changes apply without a restart. Removing a rule blocks outstanding replies for that rule.
-Removing project access deletes its rules. Replacing or revoking the inbound connection or
+Removing project access deletes project-specific rules and stops all-project rules for that project. Replacing or revoking the inbound connection or
 personal sign-in clears its rules. Dalang ignores `LZVR_WORKSPACE_BOT_TOKEN` and
 `LZVR_WORKSPACE_BOT_RULES`. Save a fresh bot token and recreate any previous rules in the panel.
+
+New and existing rules automate project tasks only by default. On a saved rule, select
+**Share query results** and confirm **Enable sharing** to opt in for that project and stream.
+This does not grant SQL access. **Stop sharing** cancels outstanding query replies for the
+rule, even if sharing is enabled again. Replacing the owner’s bot token allows unfinished
+queries to use the replacement after verification. Removing the token cancels pending replies.
+
+For automatic questions, send `stream_id`, `thread_root_id` and `source_message_id` together
+with the original Markdown in `question`, including mentions. The 512-byte argument limit includes
+these fields. A unique matching rule with query sharing enabled selects the project. Specify `project` if several match.
+An automated query returns `pending` with progress `bot_reply_pending`. The isolated worker runs
+once and the bot posts the result without a follow-up request. A question without thread IDs
+uses the ordinary read flow. Partial IDs fail validation.
+
+The question and filtered answer appear in a project chat visible to everyone with project access.
+Only enable rules if the project and stream audiences may see the results, including SQL data.
+Revocation blocks future delivery and retrieval of protected results through MCP. It cannot
+retract answers already recorded in a chat or sent to Workspace.
 
 For automatic execution, pass the human message ID as `source_message_id` (the root ID if it
 started the thread) and copy its Markdown body into `prompt`, including mentions. Only leading
@@ -336,7 +364,7 @@ Workspace's **Do it** confirmation and existing SQL and SSH policies still apply
 check that Workspace still enables the updated `start_job` tool as Change.
 
 Dalang verifies the bot identity, scopes and thread before execution and again before delivery.
-A failed initial check prevents execution. Unmatched requests keep the manual approval flow.
+A failed initial check prevents execution. Unmatched project tasks keep the manual approval flow.
 Dalang rejects new automated jobs while the user or project has a queued or running Workspace
 task. Retry after that task ends. Repeating an accepted request still returns its existing job.
 The bot saves the filtered reply in the encrypted job before sending it. Retries reuse the same

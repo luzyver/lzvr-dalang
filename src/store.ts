@@ -101,9 +101,11 @@ CREATE TABLE IF NOT EXISTS workspace_projects (
   grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE,
   project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, PRIMARY KEY(grant_hash,project));
 CREATE TABLE IF NOT EXISTS workspace_bot_rules (
-  id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL, project TEXT NOT NULL, stream TEXT NOT NULL, author TEXT NOT NULL,
+  id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE,
+  project TEXT, stream TEXT NOT NULL, author TEXT NOT NULL, query_consent TEXT,
   UNIQUE(grant_hash,project,stream),
   FOREIGN KEY(grant_hash,project) REFERENCES workspace_projects(grant_hash,project) ON DELETE CASCADE);
+CREATE UNIQUE INDEX IF NOT EXISTS workspace_all_projects ON workspace_bot_rules(grant_hash,stream) WHERE project IS NULL;
 CREATE TABLE IF NOT EXISTS workspace_jobs (
   id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE, project TEXT NOT NULL,
   request_hash TEXT NOT NULL, pending INTEGER NOT NULL, payload TEXT NOT NULL, expires_at INTEGER NOT NULL,
@@ -123,6 +125,7 @@ export interface WorkspaceJob {
   replyBody?: string;
   sourceHash?: string;
   botRule?: string;
+  queryConsent?: string;
   target?: { stream_id: string; thread_root_id: string; source_message_id?: string; source_seq?: number };
   query?: { status: 'running' | 'done' | 'failed'; answer?: string; databases?: WorkspaceDbSource[]; dbConsent?: string };
 }
@@ -294,7 +297,17 @@ export class Store {
           DROP INDEX IF EXISTS workspace_pending;
           DROP INDEX IF EXISTS workspace_expiry;`);
       }
+      // NULL project follows the grant. Concrete projects still cascade on unlink.
+      const oldRules = this.db.prepare(`SELECT 1 FROM pragma_table_info('workspace_bot_rules')
+        WHERE name='project' AND "notnull"=1`).get();
+      if (oldRules) {
+        this.ensureColumn('workspace_bot_rules', 'query_consent', 'TEXT');
+        this.db.exec('ALTER TABLE workspace_bot_rules RENAME TO workspace_bot_rules_old');
+      }
       this.db.exec(WORKSPACE_SCHEMA);
+      if (oldRules) this.db.exec(`INSERT INTO workspace_bot_rules(id,grant_hash,project,stream,author,query_consent)
+        SELECT id,grant_hash,project,stream,author,query_consent FROM workspace_bot_rules_old ORDER BY rowid;
+        DROP TABLE workspace_bot_rules_old;`);
       // NULL keeps every pre-consent grant evidence-only, including legacy tokens restored below.
       this.ensureColumn('workspace_grants', 'db_consent', 'TEXT');
       if (legacy) {
@@ -594,15 +607,24 @@ export class Store {
   }
 
   workspaceBotRules(hash: string) {
-    return this.all<{ id: string; project: string; stream: string; author: string }>(
-      'SELECT id,project,stream,author FROM workspace_bot_rules WHERE grant_hash=? ORDER BY rowid', hash);
+    return this.all<{ id: string; project: string; stream: string; author: string; share_queries: number }>(
+      `SELECT id,coalesce(project,'*') AS project,stream,author,query_consent IS NOT NULL AS share_queries
+       FROM workspace_bot_rules WHERE grant_hash=? ORDER BY rowid`, hash);
   }
-  workspaceBotRule(hash: string, project: string, stream: string) {
-    return this.get<{ id: string; author: string }>(
-      'SELECT id,author FROM workspace_bot_rules WHERE grant_hash=? AND project=? AND stream=?', hash, project, stream);
+  workspaceBotRule(hash: string, project: string, stream: string, excludeId = '') {
+    return this.get<{ id: string; author: string; query_consent: string | null }>(
+      // The most specific rule controls both tasks and sharing. Prefer an exact stream on a tie.
+      `SELECT id,author,query_consent FROM workspace_bot_rules
+       WHERE grant_hash=? AND (project=? OR project IS NULL) AND stream IN (?, '*') AND id<>?
+       AND EXISTS (SELECT 1 FROM workspace_projects WHERE grant_hash=? AND project=?)
+       ORDER BY (stream <> '*') DESC, (project IS NOT NULL) DESC LIMIT 1`, hash, project, stream, excludeId, hash, project);
   }
   addWorkspaceBotRule(hash: string, project: string, stream: string, author: string) {
-    return !!this.run('INSERT OR IGNORE INTO workspace_bot_rules VALUES (?,?,?,?,?)', randomUUID(), hash, project, stream, author).changes;
+    return !!this.run('INSERT OR IGNORE INTO workspace_bot_rules(id,grant_hash,project,stream,author) VALUES (?,?,?,?,?)', randomUUID(), hash, project === '*' ? null : project, stream, author).changes;
+  }
+  setWorkspaceQuerySharing(hash: string, id: string, enabled: boolean) {
+    return !!this.run(`UPDATE workspace_bot_rules SET query_consent=CASE WHEN ? THEN coalesce(query_consent,?) ELSE NULL END
+      WHERE grant_hash=? AND id=?`, Number(enabled), randomUUID(), hash, id).changes;
   }
   removeWorkspaceBotRule(hash: string, id: string) {
     return !!this.run('DELETE FROM workspace_bot_rules WHERE grant_hash=? AND id=?', hash, id).changes;
@@ -610,6 +632,7 @@ export class Store {
   clearWorkspaceBotRules(user: string) {
     this.run('DELETE FROM workspace_bot_rules WHERE grant_hash IN (SELECT hash FROM workspace_grants WHERE user_key=?)', user);
   }
+  workspaceBotRemoval() { return this.getKv('workspace_bot_removal'); }
   workspaceBotGeneration() { return this.getKv('workspace_bot_generation'); }
   setWorkspaceBotToken(token: string | null) {
     if (!this.sealer || !this.sealed.has('workspace_bot')) throw Error('Bot storage requires encryption');
@@ -618,6 +641,7 @@ export class Store {
       this.setKv('workspace_bot_generation', randomUUID());
       if (token) this.setKv('workspace_bot', token);
       else {
+        this.setKv('workspace_bot_removal', randomUUID());
         this.deleteKv('workspace_bot');
         this.run('UPDATE workspace_jobs SET reply_at=NULL WHERE reply_at IS NOT NULL');
       }

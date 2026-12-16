@@ -565,7 +565,7 @@ it('preserves an encrypted pending change and its fingerprint across the single-
   const job = { id: missing, request: 'change:' + digest, digest, target, prompt: 'hello' };
   const expires = Date.now() + 60_000;
   const payload = new Sealer('test-secret-key').seal(JSON.stringify(job));
-  old.db.exec(`DROP TABLE workspace_jobs; DROP TABLE workspace_projects; DROP TABLE workspace_oauth_used;
+  old.db.exec(`DROP TABLE workspace_bot_rules; DROP TABLE workspace_jobs; DROP TABLE workspace_projects; DROP TABLE workspace_oauth_used;
     DROP TABLE workspace_oauth_retired; DROP TABLE workspace_revocations;
     DROP TABLE workspace_oauth_sessions; DROP TABLE workspace_grants;
     CREATE TABLE workspace_grants (user_key TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE,
@@ -887,7 +887,7 @@ async function botFixture(store = new Store()) {
   const lookup = vi.fn(async () => ({ structuredContent: identity }));
   const readThread = vi.fn(async () => ({ structuredContent: { root, replies: { items: replies } } }));
   const clientSpy = vi.spyOn(workspaceClient, 'withWorkspaceClient').mockImplementation(async (token, active, run) => {
-    expect(token).toBe('vwb_fixture');
+    expect(['vwb_fixture', 'vwb_replacement']).toContain(token);
     expect(active()).toBe(true);
     const result = await run({ callTool: async (call: { name: string }) => {
       if (!active()) throw Error('Connection changed');
@@ -906,7 +906,9 @@ async function botFixture(store = new Store()) {
   const disable = () => t.store.removeWorkspaceBotRule(hash, t.store.workspaceBotRules(hash)[0]!.id);
   enable();
   const run = (prompt = 'hello', id = root.id) => client.call('start_job', { ...target, prompt, source_message_id: id });
-  return { ...t, ...client, enable, disable, run, calls, rootMessage: root, replies, send, identity, lookup, readThread, clientSpy };
+  const share = (enabled: boolean, headers = t.headers) => t.app.inject({ method: 'PUT', headers,
+    url: settings + '/rules/' + t.store.workspaceBotRules(hash)[0]!.id, payload: { enabled } });
+  return { ...t, ...client, share, enable, disable, run, calls, rootMessage: root, replies, send, identity, lookup, readThread, clientSpy };
 }
 
 it('runs a trusted job once as the requester and replies as the bot', async () => {
@@ -1273,8 +1275,15 @@ it('scopes automation rules to the caller, verified personal identity and linked
   expect((await add({ ...data, project: missing })).statusCode).toBe(404);
   expect((await add({ ...data, revision: 'old' })).statusCode).toBe(409);
   expect((await add()).statusCode).toBe(400);
+  const all = { ...data, project: '*', stream: '*' };
+  expect((await add(all)).statusCode).toBe(400);
   kind = 'oauth';
   expect((await add()).statusCode).toBe(400);
+  const broad = await add(all);
+  expect(broad.statusCode).toBe(201);
+  expect(broad.json()[0]).toMatchObject({ project: '*', stream: '*', author: missing, share_queries: 0 });
+  expect((await add(all)).statusCode).toBe(409);
+  await t.app.inject({ method: 'DELETE', url: url + '/' + broad.json()[0].id, headers: t.headers });
   denied = false;
   expect((await add()).statusCode).toBe(201);
   expect((await add()).statusCode).toBe(409);
@@ -1315,4 +1324,250 @@ it('does not deliver a pending answer under a recreated rule', async () => {
   await until(() => !t.store.db.prepare('SELECT id FROM workspace_jobs WHERE reply_at IS NOT NULL').get());
   expect(t.lookup).toHaveBeenCalledTimes(1);
   expect(t.calls).toEqual([]);
+});
+
+it('records a verified thread query once and replies after the isolated worker finishes', async () => {
+  const t = await botFixture();
+  await t.share(true);
+  const tool = (await t.client.listTools()).tools.find(item => item.name === 'query')!;
+  expect(tool.annotations?.readOnlyHint).toBe(false);
+  let finish!: (value: string) => void;
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockImplementation(() => new Promise<string>(resolve => { finish = resolve; }));
+  const args = { question: 'hello', ...target, source_message_id: target.thread_root_id };
+  const pending = await t.call('query', args);
+  expect(pending).toMatchObject({ status: 'pending', progress: 'bot_reply_pending' });
+  await until(() => ask.mock.calls.length === 1);
+  expect(ask.mock.calls[0]![2].isolated).toBe(true);
+  expect(await t.call('query', args)).toEqual(pending);
+  const chats = t.store.listConversations(t.project.id);
+  expect(chats).toHaveLength(1);
+  expect(t.calls).toEqual([]);
+  finish('42');
+  await until(() => t.calls.length === 1);
+  expect(t.calls[0]).toMatchObject({ name: 'reply_in_thread', arguments: { message_id: target.thread_root_id, body_md: '42', idempotency_key: pending.job_id } });
+  expect(t.store.priorTurns(chats[0]!.id, 1e9)).toMatchObject([{ prompt: 'hello', answer: '42' }]);
+  expect(await t.call('get_job', { job_id: pending.job_id })).toMatchObject({ status: 'done', result: '42' });
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it('rejects forged query sources and leaves unconfigured streams on ordinary reads', async () => {
+  const t = await botFixture();
+  await t.share(true);
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('ordinary');
+  const args = { question: 'different', ...target, source_message_id: target.thread_root_id };
+  expect(await t.call('query', args)).toEqual({ error: true });
+  expect(ask).not.toHaveBeenCalled();
+  expect(await t.call('query', { ...args, stream_id: missing })).toMatchObject({ status: 'done', result: 'ordinary' });
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+  expect(t.calls).toEqual([]);
+});
+
+it('blocks query delivery if SQL read consent changes during thread verification', async () => {
+  const t = await botFixture();
+  await t.share(true);
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  t.store.updateWorkspaceProjects(hash, [t.project.id], true);
+  t.store.setKv('db_connections', JSON.stringify([{ id: 'staging', driver: 'sqlite', file: 'unused', access: 'all', agent: 'read-only' }]));
+  vi.spyOn(t.dispatcher, 'ask').mockImplementation(async (_, __, { queryMcp }) => {
+    const client = new Client({ name: 'fixture', version: '1' });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(queryMcp!.url), { requestInit: { headers: bearer(queryMcp!.token) } }));
+      await client.callTool({ name: 'db_list_connections', arguments: {} });
+      return 'Found staging';
+    } finally { await client.close(); }
+  });
+  const job = await t.call('query', { ...target, question: 'hello', source_message_id: target.thread_root_id });
+  t.readThread.mockImplementationOnce(async () => {
+    t.store.updateWorkspaceProjects(hash, [t.project.id], false);
+    return { structuredContent: { root: t.rootMessage, replies: { items: [] } } };
+  });
+  await until(() => t.readThread.mock.calls.length === 2);
+  expect(await t.call('get_job', { job_id: job.job_id })).toEqual({ error: true });
+  expect(t.calls).toEqual([]);
+});
+
+const threadQuestion = { question: 'hello', ...target, source_message_id: target.thread_root_id };
+
+it('keeps task-only rules private until the caller explicitly enables query sharing', async () => {
+  const t = await botFixture();
+  const readOnly = async () => (await t.client.listTools()).tools.find(tool => tool.name === 'query')!.annotations?.readOnlyHint;
+  expect(await readOnly()).toBe(true);
+  vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('private answer');
+  expect(await t.call('query', threadQuestion)).toMatchObject({ status: 'done' });
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+  expect(t.lookup).not.toHaveBeenCalled();
+  expect((await t.share(true, AUTH)).statusCode).toBe(404);
+  expect((await t.share(true)).statusCode).toBe(200);
+  expect(await readOnly()).toBe(false);
+  expect((await t.share(false)).statusCode).toBe(200);
+  expect(await readOnly()).toBe(true);
+});
+
+it('recovers an unscoped query across linked projects after removing its rule', async () => {
+  const t = await botFixture();
+  const other = t.store.createProject('Other', t.root, 'read-only');
+  t.store.updateWorkspaceProjects(t.store.workspaceGrant(t.user.id)!.hash, [other.id, t.project.id]);
+  await t.share(true);
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('42');
+  const job = await t.call('query', threadQuestion);
+  await until(() => t.calls.length === 1);
+  t.disable();
+  expect(await t.call('query', threadQuestion)).toMatchObject({ job_id: job.job_id, result: '42' });
+  expect(ask).toHaveBeenCalledTimes(1);
+});
+
+it.each(['replace', 'remove', 'withdraw sharing'])('handles %s during an automated read', async action => {
+  const t = await botFixture();
+  await t.share(true);
+  let finish!: (s: string) => void;
+  vi.spyOn(t.dispatcher, 'ask').mockImplementation(() => new Promise<string>(resolve => { finish = resolve; }));
+  await t.call('query', threadQuestion);
+  await until(() => !!finish);
+  if (action === 'withdraw sharing') {
+    await t.share(false);
+    await t.share(true);
+  } else {
+    if (action === 'remove') t.store.setWorkspaceBotToken(null);
+    t.store.setWorkspaceBotToken('vwb_replacement');
+  }
+  finish('42');
+  await until(() => !t.dispatcher.isRunning(t.store.listConversations(t.project.id)[0]!.id));
+  if (action === 'replace') {
+    await until(() => t.calls.length === 1);
+    expect(t.clientSpy.mock.calls.at(-1)![0]).toBe('vwb_replacement');
+  } else {
+    expect(t.store.dueWorkspaceReplies()).toEqual([]);
+    expect(t.calls).toEqual([]);
+  }
+});
+
+it('applies one wildcard rule to linked projects and verifies the actual author, stream and thread', async () => {
+  const t = await botFixture();
+  t.disable();
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  expect(t.store.addWorkspaceBotRule(hash, '*', '*', missing)).toBe(true);
+  const other = t.store.createProject('Other', t.root, 'read-only');
+  const stream = crypto.randomUUID();
+  const run = (project?: string) => t.call('start_job', { ...target, stream_id: stream,
+    prompt: 'hello', project, source_message_id: target.thread_root_id });
+  expect(await run(other.id)).toEqual({ error: true });
+  t.store.updateWorkspaceProjects(hash, [t.project.id, other.id]);
+  expect(await run()).toEqual({ error: true });
+  expect(await run(other.id)).toEqual({ error: true });
+  t.rootMessage.stream_id = stream;
+  t.rootMessage.author.id = crypto.randomUUID();
+  expect(await run(other.id)).toEqual({ error: true });
+  t.rootMessage.author.id = missing;
+  const job = await run(other.id);
+  expect(job).toHaveProperty('job_id');
+  expect(await run(other.id)).toEqual(expect.objectContaining({ job_id: job.job_id }));
+  await until(() => t.calls.length === 1);
+  expect(t.calls[0]).toMatchObject({ arguments: { message_id: target.thread_root_id } });
+  expect(t.store.listConversations(other.id)).toHaveLength(1);
+  expect(t.store.listConversations(t.project.id)).toHaveLength(0);
+  t.store.updateWorkspaceProjects(hash, [t.project.id]);
+  expect(t.store.workspaceBotRule(hash, other.id, stream)).toBeNull();
+  expect(t.store.workspaceBotRules(hash)).toHaveLength(1);
+  t.store.revokeWorkspaceGrant(t.user.id);
+  expect(t.store.workspaceBotRules(hash)).toEqual([]);
+});
+
+it('prefers a specific stream and project over broader query sharing permissions', async () => {
+  const t = await botFixture();
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  const id = t.project.id;
+  const stream = target.stream_id;
+  t.store.addWorkspaceBotRule(hash, '*', '*', missing);
+  t.store.addWorkspaceBotRule(hash, id, '*', missing);
+  t.store.addWorkspaceBotRule(hash, '*', stream, missing);
+  const [exact, all, byProject, byStream] = t.store.workspaceBotRules(hash);
+  t.store.setWorkspaceQuerySharing(hash, all!.id, true);
+  expect(t.store.workspaceBotRule(hash, id, stream)?.id).toBe(exact!.id);
+  expect(t.store.workspaceBotRule(hash, id, stream)?.query_consent).toBeNull();
+  t.store.removeWorkspaceBotRule(hash, exact!.id);
+  expect(t.store.workspaceBotRule(hash, id, stream)?.id).toBe(byStream!.id);
+  expect(t.store.workspaceBotRule(hash, id, missing)?.id).toBe(byProject!.id);
+  t.store.removeWorkspaceBotRule(hash, byStream!.id);
+  t.store.removeWorkspaceBotRule(hash, byProject!.id);
+  vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('42');
+  expect(await t.call('query', threadQuestion)).toMatchObject({ progress: 'bot_reply_pending' });
+  await until(() => t.calls.length === 1);
+  expect(t.calls[0]).toMatchObject({ arguments: { body_md: '42' } });
+});
+
+it('upgrades existing scoped rules without widening their access or granting query consent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dalang-scoped-rules-'));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'state.db');
+  const old = new Store(file);
+  const project = old.createProject('Shared', dir);
+  old.setWorkspaceGrant('owner', 'hash', [project.id]);
+  old.db.exec(`DROP TABLE workspace_bot_rules;
+    CREATE TABLE workspace_bot_rules (
+      id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL, project TEXT NOT NULL, stream TEXT NOT NULL, author TEXT NOT NULL,
+      UNIQUE(grant_hash,project,stream),
+      FOREIGN KEY(grant_hash,project) REFERENCES workspace_projects(grant_hash,project) ON DELETE CASCADE);`);
+  old.db.prepare('INSERT INTO workspace_bot_rules VALUES (?,?,?,?,?)').run('existing', 'hash', project.id, target.stream_id, missing);
+  old.db.close();
+  const migrated = new Store(file);
+  cleanup.push(async () => migrated.db.close());
+  expect(migrated.workspaceBotRule('hash', project.id, target.stream_id)).toEqual({ id: 'existing', author: missing, query_consent: null });
+  expect(migrated.workspaceBotRule('hash', project.id, missing)).toBeNull();
+  expect(migrated.addWorkspaceBotRule('hash', '*', '*', missing)).toBe(true);
+  const other = migrated.createProject('Other', dir);
+  migrated.updateWorkspaceProjects('hash', [other.id]);
+  expect(migrated.workspaceBotRules('hash')).toMatchObject([{ project: '*', stream: '*' }]);
+});
+
+it('keeps unscoped questions on ordinary reads after removing the bot with several matching projects', async () => {
+  const t = await botFixture();
+  t.disable();
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  const other = t.store.createProject('Other', t.root, 'read-only');
+  t.store.updateWorkspaceProjects(hash, [t.project.id, other.id]);
+  t.store.addWorkspaceBotRule(hash, '*', '*', missing);
+  await t.share(true);
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('ordinary');
+  expect(await t.call('query', threadQuestion)).toEqual({ error: true });
+  expect(ask).not.toHaveBeenCalled();
+  t.store.setWorkspaceBotToken(null);
+  expect((await t.client.listTools()).tools.find(tool => tool.name === 'query')!.annotations?.readOnlyHint).toBe(true);
+  expect(await t.call('query', threadQuestion)).toMatchObject({ status: 'done', result: 'ordinary' });
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(t.lookup).not.toHaveBeenCalled();
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+  expect(t.store.listConversations(other.id)).toEqual([]);
+});
+
+it('requires current confirmation before deleting a rule that prevents wider query sharing', async () => {
+  const t = await botFixture();
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  t.store.addWorkspaceBotRule(hash, t.project.id, '*', missing);
+  const [specific, broader] = t.store.workspaceBotRules(hash);
+  t.store.setWorkspaceQuerySharing(hash, broader!.id, true);
+  const remove = (confirmation?: string) => t.app.inject({ method: 'DELETE', headers: t.headers,
+    url: settings + '/rules/' + specific!.id, ...(confirmation && { payload: { confirmation } }) });
+  const first = await remove();
+  expect(first.statusCode).toBe(409);
+  expect(first.json().confirmation).toEqual(expect.any(String));
+  expect(t.store.workspaceBotRule(hash, t.project.id, target.stream_id)?.query_consent).toBeNull();
+  t.store.addWorkspaceBotRule(hash, '*', target.stream_id, missing);
+  const next = t.store.workspaceBotRules(hash).at(-1)!;
+  t.store.setWorkspaceQuerySharing(hash, next.id, true);
+  const stale = await remove(first.json().confirmation);
+  expect(stale.statusCode).toBe(409);
+  expect((await remove(stale.json().confirmation)).statusCode).toBe(204);
+  expect(t.store.workspaceBotRule(hash, t.project.id, target.stream_id)?.id).toBe(next.id);
+});
+
+it('checks actual fallback precedence for stream-wide exclusions', async () => {
+  const t = await botFixture();
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  t.store.addWorkspaceBotRule(hash, t.project.id, '*', missing);
+  t.store.addWorkspaceBotRule(hash, '*', target.stream_id, missing);
+  const [exact, project, stream] = t.store.workspaceBotRules(hash);
+  t.store.setWorkspaceQuerySharing(hash, project!.id, true);
+  const remove = (id: string) => t.app.inject({ method: 'DELETE', headers: t.headers, url: settings + '/rules/' + id });
+  expect((await remove(exact!.id)).statusCode).toBe(204);
+  expect((await remove(stream!.id)).statusCode).toBe(409);
 });
