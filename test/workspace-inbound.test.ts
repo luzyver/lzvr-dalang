@@ -1,3 +1,4 @@
+import * as workspaceClient from '../src/workspace-client.js';
 import { DatabaseSync } from 'node:sqlite';
 import { Dispatcher } from '../src/dispatcher.js';
 import * as databases from '../src/databases.js';
@@ -872,4 +873,446 @@ it.each(['consent', 'connection', 'grant', 'schema'])('cancels a live read on %s
   expect(audit).toHaveLength(1);
   expect(audit[0]).toMatchObject({ who: 'sari', ok: false, error: 'cancelled', rows: 0 });
   expect(JSON.stringify(audit)).not.toMatch(/private-literal|information_schema|private answer/);
+});
+
+
+async function botFixture(store = new Store()) {
+  const t = await boot({}, store);
+  const identity = { kind: 'bot', scopes: ['read', 'write'] };
+  const calls: unknown[] = [];
+  const root = { id: target.thread_root_id, stream_id: target.stream_id, author: { kind: 'staff', id: missing },
+    created_at: new Date().toISOString(), body_md: 'hello', seq: 1 };
+  const replies: (typeof root & { thread_root_id: string })[] = [];
+  const send = vi.fn(async () => ({ content: [] }));
+  const lookup = vi.fn(async () => ({ structuredContent: identity }));
+  const readThread = vi.fn(async () => ({ structuredContent: { root, replies: { items: replies } } }));
+  const clientSpy = vi.spyOn(workspaceClient, 'withWorkspaceClient').mockImplementation(async (token, active, run) => {
+    expect(token).toBe('vwb_fixture');
+    expect(active()).toBe(true);
+    const result = await run({ callTool: async (call: { name: string }) => {
+      if (!active()) throw Error('Connection changed');
+      if (call.name === 'whoami') return lookup();
+      if (call.name === 'read_thread') return readThread();
+      calls.push(call);
+      return send();
+    } } as unknown as Client);
+    if (!active()) throw Error('Access revoked');
+    return result;
+  });
+  t.store.setWorkspaceBotToken('vwb_fixture');
+  const client = await t.connect();
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  const enable = () => t.store.addWorkspaceBotRule(hash, t.project.id, target.stream_id, missing);
+  const disable = () => t.store.removeWorkspaceBotRule(hash, t.store.workspaceBotRules(hash)[0]!.id);
+  enable();
+  const run = (prompt = 'hello', id = root.id) => client.call('start_job', { ...target, prompt, source_message_id: id });
+  return { ...t, ...client, enable, disable, run, calls, rootMessage: root, replies, send, identity, lookup, readThread, clientSpy };
+}
+
+it('runs a trusted job once as the requester and replies as the bot', async () => {
+  const t = await botFixture();
+  const job = await t.run();
+  expect(job.progress).not.toBe('awaiting_approval');
+  expect((await t.run()).job_id).toBe(job.job_id);
+  await until(() => t.calls.length > 0);
+  expect(t.calls).toEqual([{ name: 'reply_in_thread', arguments: {
+    message_id: target.thread_root_id, body_md: 'hello', idempotency_key: job.job_id,
+  } }]);
+  const chats = t.store.listConversations(t.project.id);
+  expect(chats).toHaveLength(1);
+  expect(t.store.promptOrigins(chats[0]!.id).values().next().value?.author).toBe('sari');
+});
+
+it('refuses a mismatched stream and keeps unrelated streams on manual approval', async () => {
+  const t = await botFixture();
+  t.rootMessage.stream_id = missing;
+  expect(await t.run()).toEqual({ error: true });
+  expect(await t.call('start_job', { ...target, stream_id: missing, prompt: 'hello' })).toMatchObject({ progress: 'awaiting_approval' });
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+  expect(t.calls).toEqual([]);
+});
+
+it('retries a bot timeout with the same key and removes a successful delivery', async () => {
+  const t = await botFixture();
+  t.send.mockRejectedValueOnce(Error('timeout'));
+  const job = await t.run();
+  await until(() => t.calls.length === 1);
+  t.store.deleteConversation(t.store.listConversations(t.project.id)[0]!.id);
+  t.store.scheduleWorkspaceReply(String(job.job_id), Date.now());
+  await until(() => t.calls.length === 2);
+  expect(t.calls[1]).toEqual(t.calls[0]);
+  expect(t.store.dueWorkspaceReplies()).toEqual([]);
+});
+
+it('does not post after the requester revokes the grant', async () => {
+  const t = await botFixture();
+  const job = await t.run();
+  expect(job.progress).not.toBe('awaiting_approval');
+  t.store.revokeWorkspaceGrant(t.user.id);
+  expect(t.store.dueWorkspaceReplies()).toEqual([]);
+  expect(t.calls).toEqual([]);
+});
+
+it('refuses personal credentials or a read-only bot before starting', async () => {
+  const t = await botFixture();
+  t.identity.kind = 'oauth';
+  expect(await t.run()).toEqual({ error: true });
+  t.identity.kind = 'bot';
+  t.identity.scopes = ['read'];
+  expect(await t.run()).toEqual({ error: true });
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+});
+
+it('delivers the original execution after restarting with an unsent reply', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dalang-bot-'));
+  const file = join(dir, 'state.db');
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const t = await botFixture(new Store(file));
+  vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+  const job = await t.run();
+  const conv = t.store.listConversations(t.project.id)[0]!.id;
+  await t.app.close();
+  t.store.db.close();
+  const reopened = new Store(file);
+  cleanup.push(async () => reopened.db.close());
+  const after = await listen({ FAKE_ANSWER: 'resumed vwb_private' }, reopened);
+  after.dispatcher.kick(conv);
+  await until(() => t.calls.length > 0);
+  expect(t.calls).toMatchObject([{ arguments: { body_md: 'resumed [redacted]', idempotency_key: job.job_id } }]);
+});
+
+it('limits automated work across users and projects until the active execution ends', async () => {
+  const t = await botFixture();
+  vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+  const other = t.store.createProject('Other', t.root, 'read-only');
+  const grant = t.store.workspaceGrant(t.user.id)!;
+  t.store.updateWorkspaceProjects(grant.hash, [t.project.id, other.id]);
+  t.store.addWorkspaceBotRule(grant.hash, other.id, target.stream_id, missing);
+  const issued = await t.app.inject({ method: 'POST', url: settings, headers: AUTH, payload: { project_id: t.project.id } });
+  const owner = await t.resume(issued.json().token);
+  t.store.addWorkspaceBotRule(t.store.workspaceGrant('owner')!.hash, t.project.id, target.stream_id, missing);
+  const run = (prompt: string) => {
+    const id = crypto.randomUUID();
+    t.replies.push({ ...t.rootMessage, thread_root_id: target.thread_root_id, id, body_md: prompt, seq: 2 + t.replies.length });
+    return t.call('start_job', { ...target, project: t.project.id, prompt, source_message_id: id });
+  };
+  const results = await Promise.all([run('first'), run('second')]);
+  expect(results.filter(r => r.job_id)).toHaveLength(1);
+  expect(await t.call('start_job', { ...target, project: other.id, prompt: 'third' })).toEqual({ error: true });
+  const conv = t.store.listConversations(t.project.id)[0]!.id;
+  t.store.popQueue(conv);
+  expect(await owner.call('start_job', { ...target, prompt: 'hello', source_message_id: target.thread_root_id })).toEqual({ error: true });
+  t.store.endRunning(conv);
+  expect(await owner.call('start_job', { ...target, prompt: 'hello', source_message_id: target.thread_root_id })).toHaveProperty('job_id');
+});
+
+it('defers a corrupt job without blocking a later reply', async () => {
+  const t = await botFixture();
+  t.rootMessage.body_md = 'corrupt';
+  const bad = await t.run('corrupt');
+  const conv = t.store.listConversations(t.project.id)[0]!.id;
+  await until(() => turnsDone(t.store, conv, 1));
+  t.store.db.prepare("UPDATE workspace_jobs SET payload='broken',reply_at=1 WHERE id=?").run(String(bad.job_id));
+  t.replies.push({ ...t.rootMessage, id: missing, body_md: 'good', thread_root_id: target.thread_root_id, seq: 2 });
+  const good = await t.run('good', missing);
+  await until(() => t.calls.some(c => JSON.stringify(c).includes(String(good.job_id))), 4500);
+  expect(t.store.dueWorkspaceReplies()).toEqual([]);
+});
+
+it('blocks bot loops, missing sources, stale messages, forged prompts and other authors', async () => {
+  const t = await botFixture();
+  expect(await t.call('start_job', { ...target, prompt: 'hello' })).toEqual({ error: true });
+  expect(await t.run('different')).toEqual({ error: true });
+  t.rootMessage.author.kind = 'bot';
+  expect(await t.run()).toEqual({ error: true });
+  t.rootMessage.author = { kind: 'staff', id: crypto.randomUUID() };
+  expect(await t.run()).toEqual({ error: true });
+  t.rootMessage.author.id = missing;
+  t.rootMessage.created_at = new Date(Date.now() - 3600000).toISOString();
+  expect(await t.run()).toEqual({ error: true });
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+});
+
+it('blocks delivery after the source message changes', async () => {
+  const t = await botFixture();
+  expect(await t.run()).toHaveProperty('job_id');
+  t.rootMessage.body_md = 'changed';
+  await until(() => t.store.db.prepare('SELECT reply_at FROM workspace_jobs').get()?.reply_at === null);
+  expect(t.calls).toEqual([]);
+});
+
+it('stops retrying after three failed attempts', async () => {
+  const t = await botFixture();
+  t.send.mockRejectedValue(Error('timeout'));
+  const job = await t.run();
+  for (let n = 1; n <= 3; n++) {
+    await until(() => t.calls.length === n);
+    if (n < 3) t.store.scheduleWorkspaceReply(String(job.job_id), Date.now());
+  }
+  expect(t.store.db.prepare('SELECT reply_at FROM workspace_jobs').get()?.reply_at).toBeNull();
+});
+
+it('limits each thread separately across restarts and prevents source reuse', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dalang-bot-limit-'));
+  const file = join(dir, 'state.db');
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  let store = new Store(file);
+  const now = Date.now();
+  expect(store.reserveWorkspaceMessage('thread', 'one', now)).toBe(true);
+  expect(store.reserveWorkspaceMessage('thread', 'one', now)).toBe(false);
+  for (let i = 0; i < 3; i++) expect(store.reserveWorkspaceSend('thread', now)).toBe(true);
+  store.db.close();
+  store = new Store(file);
+  expect(store.reserveWorkspaceMessage('thread', 'one', now)).toBe(false);
+  expect(store.reserveWorkspaceMessage('thread', 'two', now)).toBe(true);
+  expect(store.reserveWorkspaceMessage('thread', 'three', now)).toBe(true);
+  expect(store.reserveWorkspaceMessage('thread', 'four', now)).toBe(false);
+  expect(store.reserveWorkspaceSend('thread', now)).toBe(false);
+  expect(store.reserveWorkspaceSend('another', now)).toBe(true);
+  expect(store.reserveWorkspaceSend('thread', now + 60001)).toBe(true);
+  store.db.close();
+});
+
+it('keeps unmatched requests on manual approval without changing retry identity', async () => {
+  const t = await botFixture();
+  t.disable();
+  const manual = await t.call('start_job', { ...target, prompt: 'hello' });
+  expect(manual.progress).toBe('awaiting_approval');
+  expect(await t.run()).toEqual(manual);
+  expect(t.calls).toEqual([]);
+});
+
+it('preserves a manual rejection after enabling automation', async () => {
+  const t = await botFixture();
+  t.disable();
+  const manual = await t.run();
+  expect((await t.decide(String(manual.job_id), 'reject')).statusCode).toBe(200);
+  t.enable();
+  expect(await t.run()).toMatchObject({ job_id: manual.job_id, progress: 'rejected' });
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+  expect(t.lookup).not.toHaveBeenCalled();
+});
+
+it('preserves a completed job after disabling automation', async () => {
+  const t = await botFixture();
+  const job = await t.run();
+  await until(() => t.calls.length === 1);
+  t.disable();
+  expect(await t.run()).toMatchObject({ job_id: job.job_id, status: 'done' });
+  expect((await t.get(approvals)).json()).toEqual([]);
+});
+
+it('persists the attempt and deadline across restart during a Workspace lookup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dalang-lookup-'));
+  const file = join(dir, 'state.db');
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const t = await botFixture(new Store(file));
+  let interrupt!: () => void;
+  const gate = new Promise<void>(resolve => { interrupt = resolve; });
+  t.lookup.mockImplementationOnce(async () => ({ structuredContent: t.identity }))
+    .mockImplementationOnce(async () => { await gate; throw Error('interrupted'); });
+  const job = await t.run();
+  await until(() => t.lookup.mock.calls.length === 2);
+  await t.app.close();
+  t.store.db.close();
+  interrupt();
+  const reopened = new Store(file);
+  cleanup.push(async () => reopened.db.close());
+  const after = await listen({}, reopened);
+  const row = reopened.db.prepare('SELECT reply_attempts, reply_at FROM workspace_jobs WHERE id=?').get(String(job.job_id));
+  expect(row?.reply_attempts).toBe(1);
+  expect(Number(row?.reply_at)).toBeGreaterThan(Date.now());
+  expect(reopened.dueWorkspaceReplies()).toEqual([]);
+  reopened.scheduleWorkspaceReply(String(job.job_id), Date.now());
+  await until(() => t.calls.length === 1);
+  expect(reopened.db.prepare('SELECT reply_attempts FROM workspace_jobs').get()?.reply_attempts).toBe(2);
+});
+
+it('defers a rate-limited delivery without using its last attempt', async () => {
+  const t = await botFixture();
+  t.lookup.mockImplementationOnce(async () => ({ structuredContent: t.identity }))
+    .mockImplementationOnce(async () => {
+      for (let i = 0; i < 3; i++) t.store.reserveWorkspaceSend(target.thread_root_id, Date.now());
+      return { structuredContent: t.identity };
+    });
+  await t.run();
+  t.store.db.prepare('UPDATE workspace_jobs SET reply_attempts=2').run();
+  await until(() => t.lookup.mock.calls.length === 2 && !t.store.dueWorkspaceReplies().length);
+  const row = t.store.db.prepare('SELECT reply_attempts, reply_at FROM workspace_jobs').get();
+  expect(row?.reply_attempts).toBe(2);
+  expect(Number(row?.reply_at)).toBeGreaterThan(Date.now());
+  expect(t.calls).toEqual([]);
+});
+
+it('keeps a source rejection across whitespace-only changes and automation activation', async () => {
+  const t = await botFixture();
+  t.disable();
+  const manual = await t.run(' \thello\n');
+  expect(await t.run('hello')).toEqual(manual);
+  expect((await t.decide(String(manual.job_id), 'reject')).statusCode).toBe(200);
+  t.enable();
+  expect(await t.run('\nhello  ')).toMatchObject({ job_id: manual.job_id, progress: 'rejected' });
+  expect(t.lookup).not.toHaveBeenCalled();
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+});
+
+it('recognizes a pre-normalization rejection even when its original prompt is gone', async () => {
+  const t = await botFixture();
+  const digest = sessionHash(JSON.stringify(['start_job', '  hello\n', target.stream_id, target.thread_root_id]));
+  const request = 'change:' + sessionHash(digest + target.thread_root_id);
+  const hash = t.store.workspaceGrant(t.user.id)!.hash;
+  t.store.saveWorkspaceJob(hash, { id: missing, project: t.project.id, digest, request,
+    target: { ...target, source_message_id: target.thread_root_id } });
+  t.store.db.prepare('UPDATE workspace_jobs SET source_key=NULL WHERE id=?').run(missing);
+  expect(await t.run('hello ')).toMatchObject({ job_id: missing, progress: 'rejected' });
+  expect(t.lookup).not.toHaveBeenCalled();
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+});
+
+it('returns the same automatic job for a padded retry without rechecking the source', async () => {
+  const t = await botFixture();
+  vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+  const job = await t.run('hello');
+  expect(job).toHaveProperty('job_id');
+  expect(await t.run('\t hello\r\n')).toEqual(job);
+  expect(t.lookup).toHaveBeenCalledTimes(1);
+});
+
+it('restricts bot settings to the owner and stores only verified bot tokens encrypted', async () => {
+  const t = await botFixture();
+  t.store.setWorkspaceBotToken(null);
+  const url = '/api/settings/valid-workspace/bot';
+  const put = (token: string) => t.app.inject({ method: 'PUT', url, headers: AUTH, payload: { token } });
+  for (const method of ['GET', 'PUT', 'DELETE'] as const) {
+    const res = await t.app.inject({ method, url, headers: t.headers, ...(method === 'PUT' && { payload: { token: 'vwb_fixture' } }) });
+    expect(res.statusCode).toBe(403);
+  }
+  expect(t.lookup).not.toHaveBeenCalled();
+  expect((await put('wrong')).statusCode).toBe(400);
+  t.identity.kind = 'oauth';
+  expect((await put('vwb_fixture')).statusCode).toBe(400);
+  t.identity.kind = 'bot';
+  t.identity.scopes = ['read', 'write'];
+  const saved = await put('vwb_fixture');
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toEqual({ connected: true });
+  expect((await t.get(url, AUTH)).json()).toEqual(saved.json());
+  const row = t.store.db.prepare("SELECT value FROM kv WHERE key='workspace_bot'").get();
+  expect(Sealer.isSealed(String(row?.value))).toBe(true);
+  expect(row?.value).not.toContain('vwb_fixture');
+  t.identity.scopes = ['read'];
+  expect((await put('vwb_fixture')).statusCode).toBe(400);
+  expect((await t.get(url, AUTH)).json().connected).toBe(true);
+  const removed = await t.app.inject({ method: 'DELETE', url, headers: AUTH });
+  expect(removed.json()).toEqual({ connected: false });
+  expect(t.store.getKv('workspace_bot')).toBeNull();
+  expect(await t.run()).toMatchObject({ progress: 'awaiting_approval' });
+});
+
+it('removing the bot invalidates a pending token check and cancels outstanding replies', async () => {
+  const t = await botFixture();
+  vi.spyOn(t.dispatcher, 'kick').mockImplementation(() => {});
+  expect(await t.run()).toHaveProperty('job_id');
+  const url = '/api/settings/valid-workspace/bot';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  t.lookup.mockImplementationOnce(async () => { await gate; return { structuredContent: t.identity }; });
+  const pending = t.app.inject({ method: 'PUT', url, headers: AUTH, payload: { token: 'vwb_fixture' } }).then(r => r.statusCode);
+  await until(() => t.lookup.mock.calls.length === 2);
+  await t.app.inject({ method: 'DELETE', url, headers: AUTH });
+  release();
+  expect(await pending).toBe(409);
+  expect(t.store.getKv('workspace_bot')).toBeNull();
+  expect(t.store.db.prepare('SELECT reply_at FROM workspace_jobs').get()?.reply_at).toBeNull();
+});
+
+it.each(['start', 'reply'] as const)('invalidates a pending %s lookup when the same bot token is removed and saved again', async phase => {
+  const t = await botFixture();
+  const url = '/api/settings/valid-workspace/bot';
+  if (phase === 'reply') expect(await t.run()).toHaveProperty('job_id');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  t.readThread.mockImplementationOnce(async () => {
+    await gate;
+    return { structuredContent: { root: t.rootMessage, replies: { items: [] } } };
+  });
+  const pending = phase === 'start' ? t.run() : undefined;
+  const index = phase === 'start' ? 0 : 1;
+  await until(() => t.readThread.mock.calls.length > index);
+  const lookup = t.clientSpy.mock.results[index]!.value;
+  try {
+    expect((await t.app.inject({ method: 'DELETE', url, headers: AUTH })).statusCode).toBe(200);
+    expect((await t.app.inject({ method: 'PUT', url, headers: AUTH, payload: { token: 'vwb_fixture' } })).statusCode).toBe(200);
+  } finally { release(); }
+  if (pending) expect(await pending).toEqual({ error: true });
+  await expect(lookup).rejects.toThrow('Access revoked');
+  expect(t.store.listConversations(t.project.id)).toHaveLength(index);
+  expect(t.calls).toEqual([]);
+  expect(t.store.db.prepare('SELECT id FROM workspace_jobs WHERE reply_at IS NOT NULL').all()).toEqual([]);
+});
+
+it('scopes automation rules to the caller, verified personal identity and linked projects', async () => {
+  const t = await boot();
+  await t.connect();
+  const url = settings + '/rules';
+  const data = { project: t.project.id, stream: target.stream_id, revision: t.store.workspaceGrant(t.user.id)!.revision };
+  const add = (payload = data) => t.app.inject({ method: 'POST', url, headers: t.headers, payload });
+  expect((await add()).statusCode).toBe(400);
+  t.store.setKv('valid_workspace', JSON.stringify({ clients: {}, send: false, users: {
+    [t.user.id]: { session: 'personal', write: false, clientId: 'client',
+      grant: { access: 'personal', refresh: '', expires: Date.now() + 3600000 } },
+  } }));
+  let kind = 'bot', denied = true;
+  vi.spyOn(workspaceClient, 'withWorkspaceClient').mockImplementation(async (token, active, run) => {
+    expect(token).toBe('personal');
+    expect(active()).toBe(true);
+    return run({ callTool: async ({ name }: { name: string }) => name === 'whoami'
+      ? { structuredContent: { kind, principal_id: missing } } : { isError: denied } } as unknown as Client);
+  });
+  expect((await add({ ...data, ...{ user: 'owner' } })).statusCode).toBe(400);
+  expect((await add({ ...data, project: missing })).statusCode).toBe(404);
+  expect((await add({ ...data, revision: 'old' })).statusCode).toBe(409);
+  expect((await add()).statusCode).toBe(400);
+  kind = 'oauth';
+  expect((await add()).statusCode).toBe(400);
+  denied = false;
+  expect((await add()).statusCode).toBe(201);
+  expect((await add()).statusCode).toBe(409);
+  const [rule] = (await t.get(url)).json();
+  expect(rule).toMatchObject({ project: data.project, stream: data.stream, author: missing });
+  await t.app.inject({ method: 'POST', url: settings, headers: AUTH, payload: { project_id: data.project } });
+  expect((await t.get(url, AUTH)).json()).toEqual([]);
+  const remove = (headers = t.headers) => t.app.inject({ method: 'DELETE', url: url + '/' + rule.id, headers });
+  expect((await remove(AUTH)).statusCode).toBe(404);
+  expect((await remove()).statusCode).toBe(204);
+  expect((await add()).statusCode).toBe(201);
+  await t.issue();
+  expect((await t.get(url)).json()).toEqual([]);
+  data.revision = t.store.workspaceGrant(t.user.id)!.revision;
+  expect((await add()).statusCode).toBe(201);
+  await t.app.inject({ method: 'DELETE', url: '/api/settings/valid-workspace', headers: t.headers });
+  expect((await t.get(url)).json()).toEqual([]);
+});
+
+it('invalidates a lookup when a rule is removed and recreated', async () => {
+  const t = await botFixture();
+  const initial = t.store.workspaceBotRules(t.store.workspaceGrant(t.user.id)!.hash)[0]!;
+  t.lookup.mockImplementationOnce(async () => {
+    t.disable();
+    t.enable();
+    return { structuredContent: t.identity };
+  });
+  expect(await t.run()).toEqual({ error: true });
+  expect(t.store.workspaceBotRules(t.store.workspaceGrant(t.user.id)!.hash)[0]!.id).not.toBe(initial.id);
+  expect(t.store.listConversations(t.project.id)).toEqual([]);
+});
+
+it('does not deliver a pending answer under a recreated rule', async () => {
+  const t = await botFixture();
+  expect(await t.run()).toHaveProperty('job_id');
+  t.disable();
+  t.enable();
+  await until(() => !t.store.db.prepare('SELECT id FROM workspace_jobs WHERE reply_at IS NOT NULL').get());
+  expect(t.lookup).toHaveBeenCalledTimes(1);
+  expect(t.calls).toEqual([]);
 });

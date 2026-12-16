@@ -207,9 +207,10 @@ function WorkspaceTokenForm({ status, onConnect }) {
     </div>`;
 }
 
-function ValidWorkspaceCard() {
+function ValidWorkspaceCard({ onPersonal }) {
   const path = '/api/settings/valid-workspace';
   const [status, setStatus] = useState(null);
+  useEffect(() => { onPersonal(!!status?.connected && !status.viaToken); }, [status]);
   const [method, setMethod] = useState('oauth');
   useEffect(() => { api(path).then(s => {
     setMethod(s.viaToken ? 'token' : 'oauth');
@@ -224,7 +225,7 @@ function ValidWorkspaceCard() {
     location.href = url;
   });
   const disconnect = guarded(async () => {
-    if (!await confirmDialog({ title: 'Disconnect Valid Workspace?', message: 'Dalang will forget your connection for future turns.', confirmText: 'Disconnect' })) return;
+    if (!await confirmDialog({ title: 'Disconnect Valid Workspace?', message: 'Dalang will remove your personal connection and automation rules.', confirmText: 'Disconnect' })) return;
     setStatus(await api(path, { method: 'DELETE' }));
   });
   const toggle = guarded(async () => {
@@ -233,7 +234,7 @@ function ValidWorkspaceCard() {
       title: send ? 'Allow write access for everyone?' : 'Disable write access for everyone?',
       message: send
         ? 'Each user must authorize write access. Each change will wait for approval from the user who requested it.'
-        : 'This disconnects everyone who granted write access. They can reconnect for reading. Pending changes cannot be approved after you disable writes.',
+        : 'This disconnects everyone who granted write access and clears their automation rules. Pending changes cannot be approved after you disable writes.',
       confirmText: send ? 'Allow writes' : 'Disable writes',
     })) return;
     setStatus(await api(path, { method: 'PUT', body: { send } }));
@@ -247,6 +248,7 @@ function ValidWorkspaceCard() {
           ? `Connected via ${status.viaToken ? 'token' : 'OAuth'} · ${status.write ? 'Read and write' : 'Read only'}` : 'Not connected'}</span>
         ${status.connected && html`<${AsyncButton} class="btn ghost sm" onClick=${disconnect}>Disconnect<//>`}
       </div>
+      ${status.connected && !status.viaToken && html`<span class="dim small">Reconnecting or switching accounts clears your automation rules.</span>`}
       <div class="row"><${Seg} small label="Connection method" value=${method}
         options=${[['oauth', 'OAuth'], ['token', 'Token']]} onChange=${setMethod} /></div>
       ${method === 'token' ? html`<${WorkspaceTokenForm} key=${status.send} status=${status} onConnect=${connectToken} />`
@@ -264,7 +266,101 @@ function ValidWorkspaceCard() {
   </section>`;
 }
 
-function WorkspaceInboundCard() {
+function WorkspaceBotCard() {
+  const path = '/api/settings/valid-workspace/bot';
+  const [status, setStatus] = useState(null);
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { api(path).then(setStatus).catch(e => setError(e.message)); }, []);
+  const update = method => guarded(async () => {
+    if (!window.isSecureContext || busy) return;
+    if (method === 'DELETE' && !await confirmDialog({
+      title: 'Remove the Dalang bot token?',
+      message: 'Pending bot replies will be cancelled. New project tasks will wait for approval. Personal connections stay connected.',
+      confirmText: 'Remove token',
+    })) return;
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await api(path, { method, body: method === 'PUT' ? { token: token.trim() } : undefined }));
+      setToken('');
+      toast(method === 'PUT' ? 'Bot token verified and saved' : 'Bot token removed');
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  });
+  return html`<section class="form-card" aria-label="Dalang bot">
+    <strong>Dalang bot</strong>
+    <span class="dim small">Only the owner can manage this token. Automated jobs run as the requester and the bot replies in the original thread.</span>
+    ${error && html`<span role="alert">${error}</span>`}
+    ${status && html`
+      <span role="status">${status.connected ? 'Bot token saved' : 'No bot token'}</span>
+      <span class="dim small">Each user manages their own automation rules. Unmatched tasks wait for approval.</span>
+      ${!window.isSecureContext ? html`<span>Open Dalang over HTTPS or localhost to manage the bot.</span>` : html`
+        <${Field} label="Dalang bot token" hint="Use a dedicated Workspace bot with read and write access. You cannot view the token after saving.">
+          <input type="password" autocomplete="new-password" spellcheck="false" placeholder="vwb_…" disabled=${busy}
+            value=${token} onInput=${e => setToken(e.currentTarget.value)} /><//>
+        <div class="row wrap">
+          <${AsyncButton} class="btn primary sm" disabled=${busy || !token.trim()} busyText="Verifying…" onClick=${update('PUT')}>${status.connected ? 'Replace bot token' : 'Save bot token'}<//>
+          ${status.connected && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${update('DELETE')}>Remove bot token<//>`}
+        </div>`}
+    `}
+  </section>`;
+}
+
+function WorkspaceRules({ active, disabled, personal }) {
+  const path = '/api/settings/valid-workspace/inbound/rules';
+  const [rules, setRules] = useState(null);
+  const [project, setProject] = useState(active.project_ids[0]);
+  const [stream, setStream] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const choices = projects.value.filter(p => active.project_ids.includes(p.id));
+  const projectLabel = p => [p.name, p.path, p.id].filter(Boolean).join(' · ');
+  const selected = choices.find(p => p.id === project);
+  useEffect(() => { api(path).then(setRules).catch(e => setError(e.message)); }, []);
+  const change = id => guarded(async () => {
+    if (busy || disabled) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (id) {
+        await api(path + '/' + id, { method: 'DELETE' });
+        setRules(rules.filter(rule => rule.id !== id));
+        toast('Automation rule removed');
+      } else {
+        setRules(await api(path, { method: 'POST', body: { project, stream: stream.trim(), revision: active.revision } }));
+        setStream('');
+        toast('Automation rule saved');
+      }
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  });
+  return html`<section class="form-card" aria-label="My automation rules">
+    <strong>My automation rules</strong>
+    <span class="dim small">With the owner’s bot connected, tasks from your own messages run without Dalang approval. Everyone in the thread can see the bot’s answer.</span>
+    ${error && html`<div class="form-error" role="alert">${error}</div>`}
+    ${rules?.map(rule => html`<div key=${rule.id} class="setting-row">
+      <div style="min-width:0;overflow-wrap:anywhere"><strong>${projectLabel(choices.find(p => p.id === rule.project) || { id: rule.project })}</strong>
+        <div class="mono small">Stream · ${rule.stream}</div></div>
+      <${AsyncButton} class="btn ghost danger sm" disabled=${busy || disabled} onClick=${change(rule.id)}>Remove<//>
+    </div>`)}
+    ${!personal ? html`<span class="small">Connect your personal Workspace account via OAuth to add a rule. Read-only access is enough.</span>`
+      : rules && html`
+        <${Field} label="Linked project" hint=${selected && html`<span style="overflow-wrap:anywhere">${selected.path} · ${selected.id}</span>`}>
+          <select disabled=${busy || disabled} value=${project} onChange=${e => setProject(e.currentTarget.value)}>
+            ${choices.map(p => html`<option key=${p.id} value=${p.id}>${projectLabel(p)}</option>`)}
+          </select><//>
+        <${Field} label="Workspace stream ID" hint="Paste the channel or direct message UUID. Dalang checks your access before saving.">
+          <input disabled=${busy || disabled} value=${stream} spellcheck="false" onInput=${e => setStream(e.currentTarget.value)} /><//>
+        <div class="row wrap">
+          <${AsyncButton} class="btn sm" disabled=${busy || disabled || !stream.trim() || !project} busyText="Verifying…" onClick=${change()}>Add rule<//>
+        </div>`}
+    ${disabled && html`<span class="small">Save or undo your project access changes to edit rules.</span>`}
+  </section>`;
+}
+
+function WorkspaceInboundCard({ personal }) {
   const path = '/api/settings/valid-workspace/inbound';
   const [active, setActive] = useState(null);
   const [selected, setSelected] = useState([]);
@@ -291,8 +387,8 @@ function WorkspaceInboundCard() {
     if (active.kind && (!update || removing) && !await confirmDialog({
       title: update ? 'Remove project access?' : action + ' Dalang connection?',
       confirmText: update ? 'Update access' : action, danger: true,
-      message: update ? 'Workspace will lose pending requests and results for removed projects. Approved chats continue.'
-        : 'The current connection will stop working. Pending requests will be removed. Approved chats continue.',
+      message: update ? 'Removed projects will lose automation rules, pending requests and results. Approved chats continue.'
+        : 'The current connection will stop working. Automation rules and pending requests will be removed. Approved chats continue.',
     })) return;
     if (!window.isSecureContext) throw new Error(hint);
     setBusy(true);
@@ -315,7 +411,7 @@ function WorkspaceInboundCard() {
         : 'Workspace needs OAuth. Set LZVR_ORIGIN to the public HTTPS origin and disable authentication bypass.'}>
         <input class="mono" readonly value=${active.oauth_url || location.origin + '/mcp/workspace'} /><//>
       ${active.kind && html`<strong>${active.kind === 'oauth' ? 'Workspace OAuth connected' : 'Manual token active'}</strong>`}
-      <span class="dim small">Questions run immediately. Project tasks wait in Approvals. Workspace can read the first answer from an approved chat.</span>
+      <span class="dim small">Questions run immediately. Project tasks wait in Approvals unless you enable automation for that project and stream. Automated tasks share the first answer with the Workspace thread.</span>
       ${active.kind !== 'oauth' && html`<span class="dim small">Manual tokens are for other MCP clients. The Workspace Assistant uses OAuth.</span>`}
       <${ProjectChoices} projects=${projects.value} selected=${selected} disabled=${busy}
         onChange=${ids => { setSelected(ids); setToken(''); }} />
@@ -333,12 +429,14 @@ function WorkspaceInboundCard() {
         ${active.kind !== 'oauth' && html`<${AsyncButton} class="btn sm" disabled=${busy || !selected.length} onClick=${change('POST')}>${active.kind ? 'Replace token' : 'Create MCP token'}<//>`}
         ${active.kind && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${change('DELETE')}>Revoke connection<//>`}
       </div>`}
+    ${active?.kind && html`<${WorkspaceRules} key=${active.revision + String(personal)} active=${active} disabled=${busy || dirty} personal=${personal} />`}
   </section>`;
 }
 
 /** Personal connections for everyone. Only the owner manages additional servers. */
 export function McpSection() {
   const owner = isOwner.value;
+  const [personal, setPersonal] = useState(false);
   const [list, setList] = useState(owner ? null : []);
   const [tab, setTab] = useState(initialMcpTab);
   const load = () => api('/api/settings/mcp-servers').then(setList).catch((e) => toast(e.message, 'err'));
@@ -356,7 +454,7 @@ export function McpSection() {
         title=${on ? '' : 'Off'} onClick=${() => setTab(k)}>${k === 'add' && html`<${Icon} name="plus" />`}<span class=${cx(k !== 'clickup' && k !== 'valid.workspace' && k !== 'add' && 'mono')}>${label}</span></button>`)}
     </div>
     ${current === 'clickup' ? html`<${ClickUpCard} />`
-      : current === 'valid.workspace' ? html`<${ValidWorkspaceCard} /><${WorkspaceInboundCard} />`
+      : current === 'valid.workspace' ? html`<${ValidWorkspaceCard} onPersonal=${setPersonal} />${owner && html`<${WorkspaceBotCard} />`}<${WorkspaceInboundCard} personal=${personal} />`
       : current === 'add' ? html`<${AddTab} list=${list} onSaved=${async (name) => { await load(); setTab(name); }} />`
       : html`<${ServerTab} key=${server.name} s=${server} onChange=${load} onRemoved=${async () => { await load(); setTab('clickup'); }} />`}`;
 }

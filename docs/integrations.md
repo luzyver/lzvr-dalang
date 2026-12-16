@@ -236,12 +236,11 @@ The Assistant uses OAuth. Outgoing Workspace credentials are managed separately.
    an exact name ignoring case, a unique word such as `Koperasi` in `AHU Koperasi`, or an
    authorized project UUID. For duplicate names, check the path in Dalang's Workspace settings
    and copy the project ID. An ambiguous or unavailable selection returns an error.
-4. For a change, select **Do it** in the private Workspace card. In Dalang **Approvals**, review
+4. For a change, select **Do it** in the private Workspace card. Unless automation applies, open Dalang **Approvals** and review
    the project, prompt and thread IDs before selecting **Approve and run** or **Reject**. A project
    chat runs as you. Others with project access can see that chat.
 5. To check progress, mention the Assistant again and quote the `job_id` shown on the card.
-   The Assistant does no background polling. Automatic thread replies and live AHU telemetry
-   are still pending.
+   For automated tasks the Dalang bot also replies in the original thread.
 
 Manage access in **Dalang → Settings → MCP → Valid Workspace → Run Dalang from Workspace**.
 Choose projects and select **Save access** or use **Revoke connection** to remove all access.
@@ -260,7 +259,7 @@ A successful new connection replaces the previous one, including any manual toke
 | Tool | Input | Behavior |
 | --- | --- | --- |
 | `query` (Read) | `question`, optional `project` | Analyzes supplied evidence and can read authorized SQL databases. Returns `done`, `pending` or `failed`. The argument object is limited to 512 UTF-8 bytes. |
-| `start_job` (Change) | `prompt`, optional `project`, `stream_id`, `thread_root_id` | Both UUIDs must already be visible in the originating conversation. Returns immediately with `queued` and progress `awaiting_approval`. |
+| `start_job` (Change) | `prompt`, optional `project`, `stream_id`, `thread_root_id` | Use IDs from the originating conversation. Automation also requires `source_message_id` and accepts `source_seq`. Other requests wait for approval. |
 | `get_job` (Read) | `job_id` | Returns `queued`, `running`, `done` or `failed`. Only jobs from this connection and its current projects are visible. |
 
 For example, mention the Assistant with “How many distinct notaries are in staging?”
@@ -292,10 +291,64 @@ separately in `elapsed_ms`. For each person, **Settings → Outside services** m
 
 Each Dalang account has one active inbound connection. It allows two concurrent reads, ten
 tasks awaiting approval and 1,000 distinct requests. Prompts are limited to 16,000 characters. Dalang computes
-a fingerprint of the exact prompt and thread per project on this connection. Retrying the same change returns its
-current status. Changing the prompt or thread creates a separate approval. Job payloads expire after seven days.
+a fingerprint per connection and project using the prompt, thread and source message ID.
+With a source ID, verification and deduplication both ignore leading and trailing whitespace.
+Without a source ID, the exact prompt still matters. Retries retain the original decision across
+automation changes. Dalang also checks earlier fingerprints and uses the stored source ID
+to recognize old rejections after the prompt has been removed. Use a new message for a new
+task. Job payloads expire after seven days.
 The fingerprint remains reserved until revocation to prevent replay. Chat retention is independent. Revocation,
 replacement, account deletion or lost access removes pending requests and result access.
+
+#### Automatic project tasks and bot replies
+
+Automation requires both a bot token and a matching personal rule. Only the panel owner can
+save, replace or remove the token in **Settings → MCP → Valid Workspace → Dalang bot**.
+Dalang checks the bot identity and read/write scopes before saving it encrypted. The panel
+never returns the saved token. Changes apply immediately. Removing the token cancels pending
+bot replies. Personal Workspace connections are independent.
+
+Use a dedicated bot limited to trusted streams. Each user manages **My automation rules**
+in **Settings → MCP → Valid Workspace → Run Dalang from Workspace**. Connect your personal
+Workspace account via OAuth (read-only is sufficient), link a project, then choose that project,
+paste the Workspace stream UUID and select **Add rule**. Dalang verifies the staff identity
+with `whoami` and checks stream access using the personal connection. Anyone in the thread can
+see the answer. Enable automation only where everyone in that stream may see project results.
+
+Changes apply without a restart. Removing a rule blocks outstanding replies for that rule.
+Removing project access deletes its rules. Replacing or revoking the inbound connection or
+personal sign-in clears its rules. Dalang ignores `LZVR_WORKSPACE_BOT_TOKEN` and
+`LZVR_WORKSPACE_BOT_RULES`. Save a fresh bot token and recreate any previous rules in the panel.
+
+For automatic execution, pass the human message ID as `source_message_id` (the root ID if it
+started the thread) and copy its Markdown body into `prompt`, including mentions. Only leading
+and trailing whitespace may differ. For a reply, include its numeric `source_seq` to locate it
+outside the first 50 replies. Dalang requires a message created within the previous 15 minutes
+by the mapped staff account. It checks the message, author, thread and stream again before
+posting. Deleted messages, changed bodies, bot authors and missing evidence block automation.
+This verifies a matching message, not the origin of the MCP call. Protect inbound credentials.
+
+Each source message can start one automated job across projects and grants. Identical retries
+on the same connection and project return the previous job. A rolling 60-second window allows
+three starts and three outgoing attempts per thread. Excess starts are rejected and excess
+deliveries wait another minute. Hashed rate-limit records survive restart and expire after an hour.
+Workspace's **Do it** confirmation and existing SQL and SSH policies still apply. After deploying
+check that Workspace still enables the updated `start_job` tool as Change.
+
+Dalang verifies the bot identity, scopes and thread before execution and again before delivery.
+A failed initial check prevents execution. Unmatched requests keep the manual approval flow.
+Dalang rejects new automated jobs while the user or project has a queued or running Workspace
+task. Retry after that task ends. Repeating an accepted request still returns its existing job.
+The bot saves the filtered reply in the encrypted job before sending it. Retries reuse the same
+text even if the chat is deleted. A failed delivery is deferred separately from other replies.
+The bot sends the first execution's filtered answer or a generic failure notice. It never sends
+follow-up chat turns. Each job gets at most three delivery attempts, including failed lookups.
+Retries wait one minute and then five minutes, using the job UUID as the idempotency key.
+Dalang records each attempt before connecting to Workspace. Interrupted lookups count across
+restarts. Waiting for the thread rate limit does not consume an attempt. Monitor `Workspace reply attempt failed` in the
+gateway log and use `get_job` if delivery fails. Revoking the connection removes pending replies.
+Removing a rule immediately disables automation for that project and stream. Recreating the
+rule assigns a new ID, so pending replies from the previous rule stay cancelled.
 
 #### Deploying Workspace OAuth
 
