@@ -19,25 +19,39 @@ import { ApprovalsView } from './js/approvals.js';
 import { SshHostsView } from './js/ssh-hosts.js';
 import { Home } from './js/home.js';
 import { CommandPalette } from './js/palette.js';
-import { SettingsModal } from './js/settings.js';
+import { SettingsNav, SettingsView } from './js/settings.js';
+
+// Below this breakpoint the project sidebar is a drawer. Settings keeps its index inline.
+const drawer = matchMedia('(max-width: 900px)');
 
 function Shell() {
+  const [narrow, setNarrow] = useState(drawer.matches);
+  useEffect(() => {
+    const update = () => setNarrow(drawer.matches);
+    drawer.addEventListener('change', update);
+    return () => drawer.removeEventListener('change', update);
+  }, []);
   const r = route.value;
-  const inChat = r.view === 'chat';
-  const inspector = inChat && ui.inspectorOpen.value;
+  // Keep the chat and inspector mounted so a round trip preserves drafts, attachments and scroll position.
+  const settings = r.view === 'settings';
+  const docked = settings && !narrow && !ui.sidebarHidden.value;
+  const prior = settings ? r.previous : r;
+  const chat = prior.view === 'chat' ? prior : null;
+  const inspector = !settings && chat && ui.inspectorOpen.value;
   const close = () => { ui.sidebarOpen.value = false; ui.inspectorOpen.value = false; };
   return html`<div class=${cx('app', ui.sidebarHidden.value && 'no-side', !inspector && 'no-insp', inspector && ui.inspectorMax.value && 'insp-max', ui.sidebarOpen.value && 'side-open')}
     style=${{ '--insp-w': `${ui.inspectorWidth.value}px` }}>
-    <${Sidebar} />
-    ${inChat ? html`<${ChatView} key=${r.id} id=${r.id} focusEvent=${r.focusEvent} />`
+    <${Sidebar} settingsNav=${docked && html`<${SettingsNav} route=${r} />`} />
+    ${chat && html`<${ChatView} key=${chat.id} id=${chat.id} focusEvent=${chat.focusEvent} hidden=${settings} />`}
+    ${settings ? html`<${SettingsView} route=${r} docked=${docked} />`
+      : chat ? null
       : r.view === 'schedules' ? html`<${SchedulesView} />`
         : r.view === 'approvals' ? html`<${ApprovalsView} />`
         : r.view === 'ssh' ? html`<${SshHostsView} />`
           : html`<${Home} />`}
-    ${inChat && html`<${Inspector} id=${r.id} />`}
+    ${chat && html`<${Inspector} id=${chat.id} />`}
     <div class="scrim" onClick=${close}></div>
     <${CommandPalette} />
-    <${SettingsModal} />
     <${AddProjectModal} />
     <${ProjectAccessModal} />
   </div>`;

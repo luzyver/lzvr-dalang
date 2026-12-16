@@ -1,4 +1,4 @@
-/* ---------- 6. Dialogs: palette, settings, add project ---------- */
+/* ---------- 6. Dialogs: palette, add project ---------- */
 dialog.modal { border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); padding: 0; max-width: calc(100vw - 24px); max-height: calc(100dvh - 32px); overflow: hidden; }
 dialog.modal::backdrop { background: rgb(0 0 0 / .35); backdrop-filter: blur(2px); }
 dialog.modal[open] { animation: pop .18s var(--ease); }
@@ -75,27 +75,6 @@ dialog.history-modal { width: min(1200px, calc(100vw - 24px)); height: min(860px
 .palette-item.active { background: var(--surface-3); }
 .palette-item.active > .i { color: var(--accent-text); }
 .palette-empty { padding: 24px; text-align: center; color: var(--text-faint); font-size: var(--fs-sm); }
-.settings { width: 900px; height: min(640px, calc(100dvh - 32px)); }
-.settings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: 100%; }
-.settings-nav { background: var(--bg-side); border-right: 1px solid var(--line); padding: 8px; display: grid; align-content: start; gap: 1px; overflow: auto; }
-.settings-link { display: flex; align-items: center; gap: 9px; min-height: 32px; padding: 0 10px; border: 0; border-radius: var(--r-md); background: none; text-align: left; font-size: var(--fs-sm); color: var(--text-dim); }
-.settings-link:hover { background: var(--hover); color: var(--text); }
-.settings-link.active { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
-.settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.settings-main > .dialog-head { padding: 14px 16px 12px 24px; border-bottom: 1px solid var(--line); }
-.settings-picker { display: none; }
-.settings-body { flex: 1; overflow: auto; padding: 18px 24px 24px; display: grid; gap: 14px; align-content: start; }
-.settings-body > p { margin: 0; }
-.swatches { display: grid; gap: 8px; }
-.swatches button { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); text-align: left; }
-.swatches button:hover { border-color: var(--line-hover); }
-.swatches button > span:nth-child(2) { display: grid; font-size: var(--fs-sm); flex: 1; }
-.swatches button.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.sw { width: 34px; height: 34px; border-radius: 10px; flex: none; }
-.sw-iris { background: linear-gradient(135deg, #5b5bd6 50%, #d9d9e0 50%); }
-.sw-jade { background: linear-gradient(135deg, #29a383 50%, #d7dad9 50%); }
-.sw-amber { background: linear-gradient(135deg, #ffc53d 50%, #dad9d6 50%); }
-.sw-check { color: var(--accent-text); }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .setting-row:last-child { border-bottom: 0; }
 

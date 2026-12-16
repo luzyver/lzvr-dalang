@@ -49,14 +49,14 @@ export async function startSession() {
   refreshApprovals();
   // First run: nothing works until an account exists, so whoever signs in lands straight in the sign-in step.
   Promise.all([api('/api/accounts'), api('/api/accounts?backend=claude')])
-    .then(([a, c]) => { if (!a.length && !c.length) openSettings('codex'); }).catch(() => {});
+    .then(([a, c]) => { if (!a.length && !c.length && route.peek().view !== 'settings' && me.peek() === user) openSettings('codex'); }).catch(() => {});
   clearInterval(timer);
   // Agents start sub-agents and chats change status on their own: keep the sidebar current while the panel is in view.
   timer = setInterval(() => {
     refreshApprovals({ poll: true });
     if (document.visibilityState === 'visible') loadProjects().catch(() => {});
   }, 15000);
-  if (fromHash && !code && !sql) openChat(fromHash[1]);
+  if (fromHash && !code && !sql && route.peek().view !== 'settings') openChat(fromHash[1]);
 }
 
 /**

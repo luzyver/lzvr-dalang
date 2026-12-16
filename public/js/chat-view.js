@@ -117,7 +117,7 @@ function ChatHead({ project, conv }) {
   </header>`;
 }
 
-export function ChatView({ id, focusEvent }) {
+export function ChatView({ id, focusEvent, hidden }) {
   const found = findConv(id);
   const [files, setFiles] = useState([]);
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -181,7 +181,7 @@ export function ChatView({ id, focusEvent }) {
       chat.version.value++;
       if (events.some((e) => TURN_END.has(e.type))) {
         refreshQueue(id).catch(() => {});
-        refreshConv(id, true).catch(() => {});
+        refreshConv(id, route.peek().view === 'chat').catch(() => {});
       }
       if (events.some((e) => e.type === 'turn.status')) {
         refreshGit(id).catch(() => {});
@@ -231,7 +231,7 @@ export function ChatView({ id, focusEvent }) {
   const version = chat.version.value;
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    if (!el || hidden) return;
     const kept = keep.current;
     keep.current = null;
     if (focusEvent && !hitShown) {
@@ -246,7 +246,7 @@ export function ChatView({ id, focusEvent }) {
     }
     if (kept) { el.scrollTop = kept.top + el.scrollHeight - kept.height; return; }
     if (stick.current && Date.now() > pinned.current) el.scrollTop = el.scrollHeight;
-  }, [version]);
+  }, [version, hidden]);
 
   const onScroll = (e) => {
     const el = e.currentTarget;
@@ -262,10 +262,9 @@ export function ChatView({ id, focusEvent }) {
   const writes = dbApprovals.value.filter((a) => a.conv === id);
   const commands = sshApprovals.value.filter((a) => a.conv === id);
   const clickups = clickupApprovals.value.filter((a) => a.conv === id);
-  const focus = route.value.focusEvent;
   const older = chat.older.value;
 
-  return html`<main class="main chat-drop-zone" onDragOver=${onDragOver} onDrop=${onDrop}
+  return html`<main class="main chat-drop-zone" hidden=${hidden} onDragOver=${onDragOver} onDrop=${onDrop}
     onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDraggingFiles(false); }}>
     ${draggingFiles && html`<div class="file-drop-hint"><span>Drop files to attach</span></div>`}
     <${ChatHead} project=${found?.project} conv=${found?.conv} />
@@ -278,7 +277,7 @@ export function ChatView({ id, focusEvent }) {
           <strong>Start the conversation</strong>
           <span class="dim">${found?.project?.name}: the agent works in ${conv?.worktree ? `its own worktree on ${conv.branch}` : 'the project folder'}.</span>
         </div>`}
-        ${model.blocks.map((b) => html`<${Block} key=${b.key} b=${b} v=${b.v} hit=${focus != null && b.eventId === focus} active=${running && b === lastSteps && !b.done} root=${conv?.worktree || found?.project?.path} conversationId=${conv?.id} />`)}
+        ${model.blocks.map((b) => html`<${Block} key=${b.key} b=${b} v=${b.v} hit=${focusEvent != null && b.eventId === focusEvent} active=${running && b === lastSteps && !b.done} root=${conv?.worktree || found?.project?.path} conversationId=${conv?.id} />`)}
         ${waiting.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} />`)}
         ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} />`)}
         ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} />`)}

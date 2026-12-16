@@ -12,7 +12,7 @@ export const convs = signal(new Map());
 export const now = signal(Date.now());
 /**
  * What the main area shows: { view: 'home' } | { view: 'chat', id, focusEvent } | { view: 'schedules' } | { view: 'approvals' } | { view: 'ssh' },
- * or, in a tab of its own, { view: 'code', id }: the code editor on a chat's folder, or { view: 'sql' }: the SQL editor.
+ * { view: 'settings', section, tab?, previous }, or, in a tab of its own, { view: 'code', id } or { view: 'sql' }.
  */
 export const route = signal({ view: 'home' });
 export const approvals = signal([]);
@@ -41,8 +41,6 @@ export const ui = {
   inspectorMax: signal(false),
   inspectorTab: signal('changes'),
   palette: signal(false),
-  /** the open settings section, or null */
-  settings: signal(null),
   addProject: signal(false),
   collapsed: signal(new Set(pref('dalang-collapsed', []))),
   /**
@@ -146,6 +144,10 @@ export async function loadProjects() {
   const r = route.value;
   if (r.view === 'chat' && !findConv(r.id)) goHome();
   else if (r.view === 'chat') markSeen([findConv(r.id).conv]);
+  else if (r.view === 'settings' && r.previous.view === 'chat' && !findConv(r.previous.id)) {
+    route.value = { ...r, previous: { view: 'home' } };
+    setHash('');
+  }
 }
 
 /**
@@ -271,10 +273,22 @@ export async function refreshApprovals({ poll = false } = {}) {
   await workspace;
 }
 
-export function openSettings(section = 'appearance') {
+export function openSettings(section = 'appearance', tab) {
+  const current = route.peek();
+  if (current.view === 'code' || current.view === 'sql') return;
+  const previous = current.view === 'settings' ? current.previous : current;
+  if (section === 'mcp' && !tab) tab = current.view === 'settings' && current.section === 'mcp' ? current.tab : 'clickup';
   batch(() => {
-    ui.settings.value = section;
+    route.value = { view: 'settings', section, previous, ...(tab && { tab }) };
     ui.palette.value = false;
     ui.sidebarOpen.value = false;
   });
+}
+
+export function closeSettings() {
+  const r = route.peek();
+  if (r.view !== 'settings') return;
+  const { previous } = r;
+  if (previous.view === 'chat') openChat(previous.id, previous.focusEvent);
+  else route.value = previous;
 }

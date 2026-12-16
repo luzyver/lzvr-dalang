@@ -43,12 +43,6 @@
   .app.no-insp .inspector { translate: 0 100%; }
   .app.insp-max, .app.insp-max.no-side { grid-template-columns: minmax(0, 1fr); }
   .insp-resize, .insp-max-btn { display: none; }
-  .settings { width: 100vw; height: 100dvh; max-width: 100vw; max-height: 100dvh; border-radius: 0; }
-  .settings-layout { grid-template-columns: 1fr; }
-  .settings-nav, .settings-main > .dialog-head h2 { display: none; }
-  .settings-picker { display: block; flex: 1; }
-  .settings-main > .dialog-head { padding: max(12px, env(safe-area-inset-top)) 12px 12px; }
-  .settings-body { padding: 16px; }
   .palette { margin-top: max(12px, env(safe-area-inset-top)); }
   .meter-row { grid-template-columns: 70px minmax(40px, 1fr) 36px; }
   .meter-row > :last-child { display: none; }
@@ -82,7 +76,7 @@
 @media (pointer: coarse) {
   .icon-btn { width: 44px; height: 44px; }
   .icon-btn.sm { width: 36px; height: 36px; }
-  .nav-item, .chat, .settings-link, .menu-item { min-height: 40px; }
+  .nav-item, .chat, .menu-item { min-height: 40px; }
   .select-chip { height: 36px; }
   .send { width: 40px; height: 40px; }
   .btn { height: 40px; }

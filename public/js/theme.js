@@ -3,9 +3,9 @@ import { effect, signal } from '../vendor/signals.js';
 
 export const THEMES = [['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['system', 'System', 'monitor']];
 export const PALETTES = [
-  ['iris', 'Iris × Slate', 'Cool and calm; the accent never reads as a status colour'],
-  ['jade', 'Jade × Sage', 'Close to the original teal'],
-  ['amber', 'Blencong × Sand', 'The warm oil lamp a dalang plays under'],
+  ['iris', 'Iris × Slate', 'Violet accents with cool grays.'],
+  ['jade', 'Jade × Sage', 'Teal accents with soft green grays.'],
+  ['amber', 'Blencong × Sand', 'Golden accents with warm neutrals.'],
 ];
 
 const saved = (k, v) => { try { return localStorage.getItem(k) || v; } catch { return v; } };

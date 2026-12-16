@@ -92,7 +92,7 @@ project runs without approval, and when the sub-agent is done (with everything i
 comes back to the parent as a new prompt, so the parent goes on without polling. A sub-agent that handed work to
 sub-agents of its own holds its report until they have all answered, and the turn that reads their last answer reports
 up instead, so a parent gets no "finished" while work below it still runs. Prompts someone else sends a sub-agent are
-not reported. **Settings → Model & effort → Sub-agents** sets how many sub-agents one chat may have (default 5, 0 turns
+not reported. **Settings → Sub-agents** sets how many sub-agents one chat may have (default 5, 0 turns
 them off), how many levels deep (default 2), and whether agents may send their own sub-agents work without approval
 (default on).
 
@@ -308,7 +308,7 @@ never returns the saved token. Changes apply immediately. Removing the token can
 bot replies. Personal Workspace connections are independent.
 
 Use a dedicated bot limited to trusted streams. Each user manages **My automation rules**
-in **Settings → MCP → Valid Workspace → Run Dalang from Workspace**. Connect your personal
+in **Settings → MCP → Valid Workspace**, below **Run Dalang from Workspace**. Connect your personal
 Workspace account via OAuth (read-only is sufficient). Use **Select all projects** and save
 access to link the current list at once (up to 200). Under **My automation rules**, choose a
 project or **All linked projects**, enter a stream UUID or check **All streams**, then select
