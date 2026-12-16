@@ -3,13 +3,6 @@
 import { api } from './api.js';
 import { openSettings, toast } from './store.js';
 
-let returnTab = 'clickup';
-export function initialMcpTab() {
-  const tab = returnTab;
-  returnTab = 'clickup';
-  return tab;
-}
-
 /** Opens ClickUp's sign-in in this tab; it comes back to the panel. */
 export async function connectClickUp() {
   const { url } = await api('/api/settings/clickup/oauth/start', { method: 'POST' });
@@ -33,6 +26,5 @@ export async function finishMcpSignIn() {
   } catch (e) {
     toast(`${name} was not connected: ${e.message}`, 'err');
   }
-  returnTab = valid ? 'valid.workspace' : 'clickup';
-  openSettings('mcp');
+  openSettings('mcp', valid ? 'valid.workspace' : 'clickup');
 }

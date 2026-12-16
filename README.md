@@ -179,7 +179,7 @@ cp .env.example .env    # set LZVR_TOKEN (openssl rand -hex 32), WORKSPACE_ROOT,
 npm run dev             # http://127.0.0.1:9876
 ```
 
-Open the panel, add a Codex or Claude Code account in Settings, add a project folder and start a chat. On Windows,
+Open **Settings → Agent accounts** in the panel and add a Codex or Claude Code account. Then add a project folder and start a chat. On Windows,
 `run.cmd` does all of this in one go (see [Development workflow](CONTRIBUTING.md#development-workflow)). For a real server, follow
 [Install on the VM](docs/setup.md#install-on-the-vm-no-docker): systemd, nginx with HTTPS, and email sign-in. Or run it
 in a container: [Install with Docker](docs/setup.md#install-with-docker).

@@ -248,7 +248,7 @@ function NewChat() {
   <//>`;
 }
 
-export function Sidebar() {
+export function Sidebar({ settingsNav }) {
   const user = me.value;
   const view = route.value.view;
   const waiting = approvals.value.length + dbApprovals.value.length + sshApprovals.value.length + personalApprovals.value.length;
@@ -259,7 +259,7 @@ export function Sidebar() {
     const t = setInterval(refreshUsage, 60000);
     return () => clearInterval(t);
   }, []);
-  return html`<aside class="sidebar" aria-label="Projects and chats">
+  return html`<aside class="sidebar" aria-label=${settingsNav ? 'Settings' : 'Projects and chats'}>
     <div class="side-top">
       <a class="brand" href="#" onClick=${(e) => { e.preventDefault(); goHome(); }}>
         <${Logo} />
@@ -267,19 +267,20 @@ export function Sidebar() {
       </a>
       <button class="icon-btn" aria-label="Hide sidebar" title="Hide sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
     </div>
-    <div class="side-actions">
+    ${settingsNav}
+    <div class="side-actions" hidden=${!!settingsNav}>
       <${NewChat} />
       <button class="search-trigger" aria-label="Search or run a command" title="Search or run a command" onClick=${() => { ui.palette.value = true; }}>
         <${Icon} name="search" /><span>Search</span><kbd>${navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl K'}</kbd>
       </button>
     </div>
-    <nav class="side-nav">
+    <nav class="side-nav" hidden=${!!settingsNav}>
       ${html`<a class=${cx('nav-item', view === 'approvals' && 'active')} href="#" onClick=${go('approvals')}>
         <${Icon} name="shield-check" />Approvals${waiting > 0 && html`<span class="count attention">${waiting}</span>`}</a>`}
       <a class=${cx('nav-item', view === 'schedules' && 'active')} href="#" onClick=${go('schedules')}>
         <${Icon} name="clock" />Scheduled${scheduleCount.value > 0 && html`<span class="count">${scheduleCount.value}</span>`}</a>
     </nav>
-    <div class="side-section">
+    <div class="side-section" hidden=${!!settingsNav}>
       <div class="section-head">
         <${Seg} small label="Show chats" value=${by} onChange=${setGroupBy} options=${[['project', 'Projects'], ['status', 'Status'], ['archive', 'Archive']]} />
         ${html`<button class="icon-btn sm" aria-label="Add project" title="Add project" onClick=${() => { ui.addProject.value = true; }}><${Icon} name="folder-plus" /></button>`}</div>
@@ -288,7 +289,7 @@ export function Sidebar() {
         ${!projects.value.length && html`<div class="side-empty">No projects yet. Add a folder with the button above.</div>`}`}
     </div>
     <div class="side-bottom">
-      <nav class="side-tools" aria-label="Tools">
+      <nav class="side-tools" aria-label="Tools" hidden=${!!settingsNav}>
         <a class="nav-item" href="/sql" target="dalang-sql" title="Opens in its own tab" onClick=${(e) => { e.preventDefault(); openSqlEditor(); }}>
           <${Icon} name="database" />SQL Editor<${Icon} name="external-link" class="tiny trail" /></a>
         ${html`<a class=${cx('nav-item', view === 'ssh' && 'active')} href="#" onClick=${go('ssh')}>
@@ -301,7 +302,7 @@ export function Sidebar() {
       <div class="user-row">
         <span class="avatar" aria-hidden="true">${(user?.name || '?').slice(0, 1).toUpperCase()}</span>
         <div class="user-meta"><strong>${user?.name}</strong></div>
-        <button class="icon-btn" aria-label="Settings" title="Settings" onClick=${() => openSettings()}><${Icon} name="settings" /></button>
+        <button class="icon-btn" aria-current=${view === 'settings' ? 'page' : undefined} aria-label="Settings" title="Settings" onClick=${() => openSettings()}><${Icon} name="settings" /></button>
       </div>
     </div>
   </aside>`;

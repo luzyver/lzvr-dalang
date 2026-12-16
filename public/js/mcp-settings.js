@@ -2,10 +2,10 @@ import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
-import { guarded, isOwner, projects, refreshWorkspaceApprovals, toast } from './store.js';
+import { guarded, isOwner, openSettings, projects, refreshWorkspaceApprovals, route, toast } from './store.js';
 import { copyText } from './code.js';
 import { DatabaseReadChoice, ProjectChoices } from './workspace-connect.js';
-import { connectClickUp, initialMcpTab } from './clickup-connect.js';
+import { connectClickUp } from './clickup-connect.js';
 
 /**
  * Your own ClickUp connection, workspace and time zone, for the ClickUp tools on /mcp (chat, tasks, time, Docs): every user connects their
@@ -240,7 +240,7 @@ function ValidWorkspaceCard({ onPersonal }) {
     setStatus(await api(path, { method: 'PUT', body: { send } }));
   });
   return html`<section class="form-card">
-    <strong>Valid Workspace</strong>
+    <h2>Valid Workspace</h2>
     <span class="dim small">Connect your own account at workspace.val.id. Only turns you send use this connection.</span>
     ${status && html`
       <div class="row wrap">
@@ -290,7 +290,7 @@ function WorkspaceBotCard() {
     finally { setBusy(false); }
   });
   return html`<section class="form-card" aria-label="Dalang bot">
-    <strong>Dalang bot</strong>
+    <h2>Dalang bot</h2>
     <span class="dim small">Only the owner can manage this token. Automated jobs run as the requester and the bot replies in the original thread.</span>
     ${error && html`<span role="alert">${error}</span>`}
     ${status && html`
@@ -380,34 +380,45 @@ function WorkspaceRules({ active, disabled, personal }) {
     finally { setBusy(false); }
   });
   return html`<section class="form-card" aria-label="My automation rules">
-    <strong>My automation rules</strong>
+    <h2>My automation rules</h2>
     <span class="dim small">Rules run verified project tasks without Dalang approval. Query sharing is off by default. A stream-specific rule takes priority, then a project-specific rule.</span>
     ${error && html`<div class="form-error" role="alert">${error}</div>`}
-    ${rules?.map(rule => html`<div key=${rule.id} class="setting-row">
-      <div style="min-width:0;overflow-wrap:anywhere"><strong>${projectName(rule.project)}</strong>
-        <div class="mono small">${streamName(rule.stream)}</div>
+    ${rules?.map(rule => {
+      const linked = choices.find(p => p.id === rule.project);
+      return html`<div key=${rule.id} class="setting-row workspace-rule">
+        <div>
+          <strong>${linked?.name || projectName(rule.project)}</strong>
+          ${linked && html`<div class="dim small">${linked.path} · ${linked.id}</div>`}
+          <div class=${cx('small', rule.stream !== '*' && 'mono')}>${streamName(rule.stream)}</div>
+        </div>
         <div class="row wrap">
-          <span class="small">${rule.share_queries ? 'Query sharing on' : 'Query sharing off'}</span>
+          <span class=${cx('small', rule.share_queries ? 'ok-text' : 'dim')}>${rule.share_queries ? 'Query sharing on' : 'Query sharing off'}</span>
           <${AsyncButton} class="btn sm" disabled=${busy || disabled} onClick=${sharing(rule)}>
             ${rule.share_queries ? 'Stop sharing' : 'Share query results'}<//>
+          <${AsyncButton} class="btn ghost danger sm" disabled=${busy || disabled} onClick=${change(rule.id)}>Remove<//>
         </div>
-      </div>
-      <${AsyncButton} class="btn ghost danger sm" disabled=${busy || disabled} onClick=${change(rule.id)}>Remove<//>
-    </div>`)}
+      </div>`;
+    })}
     ${!personal ? html`<span class="small">Connect your personal Workspace account via OAuth to add a rule. Read-only access is enough.</span>`
       : rules && html`
-        <label class="check"><input type="checkbox" disabled=${busy || disabled} checked=${allProjects}
-          onChange=${e => setAllProjects(e.currentTarget.checked)} />All linked projects</label>
-        ${allProjects ? html`<span class="dim small">Includes future linked projects. Specify one project per request when several match.</span>`
-          : html`<${Field} label="Linked project" hint=${selected && html`<span style="overflow-wrap:anywhere">${selected.path} · ${selected.id}</span>`}>
-          <select disabled=${busy || disabled} value=${project} onChange=${e => setProject(e.currentTarget.value)}>
-            ${choices.map(p => html`<option key=${p.id} value=${p.id}>${projectLabel(p)}</option>`)}
-          </select><//>`}
-        <label class="check"><input type="checkbox" disabled=${busy || disabled} checked=${allStreams}
-          onChange=${e => setAllStreams(e.currentTarget.checked)} />All streams</label>
-        ${allStreams ? html`<span class="dim small">Applies to your own requests in every channel and direct message the bot can access. Replies stay in the original thread.</span>`
-          : html`<${Field} label="Workspace stream ID" hint="Paste the channel or direct message UUID. Dalang checks your access before saving.">
-          <input disabled=${busy || disabled} value=${stream} spellcheck="false" onInput=${e => setStream(e.currentTarget.value)} /><//>`}
+        <div class="workspace-rule-scope">
+          <div>
+            <label class="check"><input type="checkbox" disabled=${busy || disabled} checked=${allProjects}
+              onChange=${e => setAllProjects(e.currentTarget.checked)} />All linked projects</label>
+            ${allProjects ? html`<span class="dim small">Includes future linked projects. Specify one project per request when several match.</span>`
+              : html`<${Field} label="Linked project" hint=${selected && [selected.path, selected.id].filter(Boolean).join(' · ')}>
+                <select disabled=${busy || disabled} value=${project} onChange=${e => setProject(e.currentTarget.value)}>
+                  ${choices.map(p => html`<option key=${p.id} value=${p.id}>${projectLabel(p)}</option>`)}
+                </select><//>`}
+          </div>
+          <div>
+            <label class="check"><input type="checkbox" disabled=${busy || disabled} checked=${allStreams}
+              onChange=${e => setAllStreams(e.currentTarget.checked)} />All streams</label>
+            ${allStreams ? html`<span class="dim small">Applies to your own requests in every channel and direct message the bot can access. Replies stay in the original thread.</span>`
+              : html`<${Field} label="Workspace stream ID" hint="Paste the channel or direct message UUID. Dalang checks your access before saving.">
+                <input disabled=${busy || disabled} value=${stream} spellcheck="false" onInput=${e => setStream(e.currentTarget.value)} /><//>`}
+          </div>
+        </div>
         <div class="row wrap">
           <${AsyncButton} class="btn sm" disabled=${busy || disabled || (!allStreams && (!stream.trim() || stream.trim() === '*')) || (!allProjects && !project)} busyText="Verifying…" onClick=${change()}>Add rule<//>
         </div>`}
@@ -457,7 +468,7 @@ function WorkspaceInboundCard({ personal }) {
     } finally { setBusy(false); }
   });
   return html`<section class="form-card">
-    <strong>Run Dalang from Workspace</strong>
+    <h2>Run Dalang from Workspace</h2>
     ${!window.isSecureContext ? html`<span class="small" role="status">${hint}</span>`
       : error ? html`<div class="form-error" role="alert">${error}</div>`
       : !active ? html`<${Spinner} />` : html`
@@ -484,16 +495,20 @@ function WorkspaceInboundCard({ personal }) {
         ${active.kind !== 'oauth' && html`<${AsyncButton} class="btn sm" disabled=${busy || !selected.length} onClick=${change('POST')}>${active.kind ? 'Replace token' : 'Create MCP token'}<//>`}
         ${active.kind && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${change('DELETE')}>Revoke connection<//>`}
       </div>`}
-    ${active?.kind && html`<${WorkspaceRules} key=${active.revision + String(personal)} active=${active} disabled=${busy || dirty} personal=${personal} />`}
-  </section>`;
+  </section>
+  ${active?.kind && html`<${WorkspaceRules} key=${active.revision + String(personal)} active=${active} disabled=${busy || dirty} personal=${personal} />`}`;
 }
 
 /** Personal connections for everyone. Only the owner manages additional servers. */
-export function McpSection() {
+export function McpSection({ tab }) {
   const owner = isOwner.value;
   const [personal, setPersonal] = useState(false);
   const [list, setList] = useState(owner ? null : []);
-  const [tab, setTab] = useState(initialMcpTab);
+  const setTab = (next) => {
+    // An add or removal can finish after the user has left this tab.
+    const current = route.peek();
+    if (current.view === 'settings' && current.section === 'mcp' && current.tab === tab) openSettings('mcp', next);
+  };
   const load = () => api('/api/settings/mcp-servers').then(setList).catch((e) => toast(e.message, 'err'));
   useEffect(() => { if (owner) load(); }, [owner]);
   if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;

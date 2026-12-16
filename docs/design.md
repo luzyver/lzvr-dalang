@@ -92,7 +92,7 @@ different measurements; see [Active chat context](#active-chat-context).
 
 ## Review and design checks
 
-**Settings → Model & effort** includes two separate controls:
+**Settings → Review & checks** includes two separate controls:
 
 - **Automatic reviewer** (off by default): after a completed top-level chat turn changes files in a writable git
   project, a read-only reviewer compares the changes with the person's request using the before/after checkpoints.
@@ -219,7 +219,7 @@ it (the owner does not see other people's), and it goes when the user is deleted
 ## Agents and git
 
 By default a chat's agent does not commit or push: you do that from the chat's **Changes** tab (commit, push, Merge
-Request), which Dalang runs with its own git, outside any turn. **Settings → Model & effort → Commits and pushes**
+Request), which Dalang runs with its own git, outside any turn. **Settings → Commits & pushes**
 has a switch for each.
 
 - **Told**: every turn is told not to commit or push, even when asked, and to leave its changes ready for you.
