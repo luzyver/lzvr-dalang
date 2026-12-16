@@ -242,7 +242,7 @@ export function buildApp(
   databaseRoutes(app, { store, stateDir: cfg.stateDir, dispatcher, noteFailure });
   sshRoutes(app, { store, dispatcher });
   const workspace = validWorkspaceRoutes(app, store, cfg.origin);
-  const inbound = workspaceInboundRoutes(app, { cfg, store, dispatcher, push, noteFailure, budgetMs: cfg.workspaceQueryBudgetMs });
+  const inbound = workspaceInboundRoutes(app, { workspace, cfg, store, dispatcher, push, noteFailure, budgetMs: cfg.workspaceQueryBudgetMs });
   const workspaceApprovals = workspaceApprovalRoutes(app, { workspace, inbound, store, dispatcher, push, cfg });
   dispatcher.mcpServersFor = async (authorKey, convId, lifetime, personalOnly) => {
     const personal = await workspace.connection(authorKey, personalOnly);

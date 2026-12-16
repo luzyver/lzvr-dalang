@@ -59,11 +59,17 @@ export function validWorkspaceRoutes(app: FastifyInstance, store: Store, origin?
     if (saved.grant) users.owner = { clientId: saved.clientId, grant: saved.grant, write: false };
     return { send: false, clients: {}, users };
   };
-  const save = (value: Saved) => store.setKv(key, JSON.stringify(value));
+  const save = (value: Saved) => store.atomically(() => {
+    // A rule belongs to the personal sign-in that proved the Workspace author's identity.
+    for (const [id, old] of Object.entries(load().users)) {
+      if (old?.session && old.session !== value.users[id]?.session) store.clearWorkspaceBotRules(id);
+    }
+    store.setKv(key, JSON.stringify(value));
+  });
   // Connections created before approval support have no stable session ID yet.
   const initial = load();
   let changed = false;
-  for (const account of Object.values(initial.users)) if (account?.write && !account.session) {
+  for (const account of Object.values(initial.users)) if (account && !account.session) {
     account.session = randomUUID();
     changed = true;
   }

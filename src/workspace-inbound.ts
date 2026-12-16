@@ -12,8 +12,11 @@ import type { Dispatcher } from './dispatcher.js';
 import type { Push } from './push.js';
 import type { Project, Store, WorkspaceJob } from './store.js';
 import { canReadSources, cleanAnswer, openQueryDatabase } from './workspace-query.js';
+import { botFor, matchesThread, startReplies, verifyAutomationAuthor, workspaceBotSettings } from './workspace-bot.js';
+import { withWorkspaceClient } from './workspace-client.js';
 import { canOpen } from './util.js';
 import { INBOUND_PATH, inboundSettings as settings, projectIds, workspaceOAuthRoutes } from './workspace-oauth.js';
+import type { validWorkspaceRoutes } from './valid-workspace.js';
 import type { Config } from './config.js';
 
 interface LegacyGrant { hash: string; project: string; jobs: (Omit<WorkspaceJob, 'project'> & { queue?: number })[] }
@@ -47,7 +50,9 @@ const inputs = {
     project: projectSelector.describe('Optional project context by unique name or UUID. SQL access follows the caller’s permissions.') }),
   start_job: z.strictObject({ prompt: inputText,
     project: projectSelector.describe('Unique project name or project UUID. Required for connections with multiple projects.'),
-    stream_id: z.string().uuid(), thread_root_id: z.string().uuid() }),
+    stream_id: z.string().uuid(), thread_root_id: z.string().uuid(),
+    source_message_id: z.uuid().optional().describe('ID of the requesting human message. For automation copy its exact body into prompt.'),
+    source_seq: z.number().int().positive().optional().describe('Sequence of the requesting reply in a long thread.') }),
   get_job: z.strictObject({ job_id: jobId }),
 };
 type ToolName = keyof typeof inputs;
@@ -64,7 +69,7 @@ function describeTool(name: ToolName, description: string): Tool {
 }
 const tools = [
   describeTool('query', 'Read-only questions about supplied evidence and accessible SQL databases. No project required. Slow queries return a pending job.'),
-  describeTool('start_job', 'Project task with a fixed Workspace thread and personal approval in Dalang.'),
+  describeTool('start_job', 'Project task with a fixed Workspace thread and approval unless automated by the administrator.'),
   describeTool('get_job', 'Status, progress and available result of a job on this connection.'),
 ];
 type Response = ReturnType<typeof error | typeof result>;
@@ -101,9 +106,10 @@ async function timed(tool: ToolName, run: () => Response | Promise<Response>) {
 
 /** A Workspace client can request a fresh chat. It never receives a panel token or access to existing chats. */
 export function workspaceInboundRoutes(app: FastifyInstance, deps: {
-  cfg: Config; store: Store; dispatcher: Dispatcher; push: Push; noteFailure: (ip: string) => void; budgetMs?: number;
+  workspace: ReturnType<typeof validWorkspaceRoutes>; cfg: Config; store: Store; dispatcher: Dispatcher; push: Push; noteFailure: (ip: string) => void; budgetMs?: number;
 }) {
   const { store, dispatcher, push } = deps;
+  workspaceBotSettings(app, store);
   const oauth = workspaceOAuthRoutes(app, store, deps.cfg);
   function projectFor(user: string, projectId: string) {
     const caller = user === 'owner' ? { id: null } : store.getUser(user);
@@ -145,6 +151,39 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
       database_read: !!grant?.db_consent, revision };
   }
   app.get(settings, req => status(req.user!.id ?? 'owner'));
+  const rules = settings + '/rules';
+  const ruleInput = z.strictObject({ project: z.uuid(), stream: z.uuid(), revision: z.string() });
+  app.get(rules, req => {
+    const grant = store.workspaceGrant(req.user!.id ?? 'owner');
+    return grant ? store.workspaceBotRules(grant.hash) : [];
+  });
+  app.post(rules, async (req, reply) => {
+    const user = req.user!.id ?? 'owner';
+    const parsed = ruleInput.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Choose a project and enter a valid stream ID.' });
+    const { project, stream, revision } = parsed.data;
+    const conflict = () => reply.code(409).send({ error: 'Workspace connection changed. Reopen settings.' });
+    const grant = store.workspaceGrant(user);
+    if (!grant || grant.revision !== revision) return conflict();
+    if (!linkedProject(user, grant.hash, project)) return reply.code(404).send({ error: 'Project not linked.' });
+    const personal = await deps.workspace.connection(user, true);
+    const session = personal?.session;
+    if (!session || !personal.server?.token) return reply.code(400).send({ error: 'Sign in to Valid Workspace with your personal OAuth account first.' });
+    const current = () => deps.workspace.active(user, session) && store.workspaceGrant(user)?.revision === revision &&
+      !!linkedProject(user, grant.hash, project);
+    const author = await withWorkspaceClient(personal.server.token, current, client => verifyAutomationAuthor(client, stream)).catch(() => null);
+    if (!current()) return conflict();
+    if (!author) return reply.code(400).send({ error: 'Check your personal Workspace OAuth sign-in and access to this stream.' });
+    if (!store.addWorkspaceBotRule(grant.hash, project, stream, author)) {
+      return reply.code(409).send({ error: 'This project and stream already have a rule.' });
+    }
+    return reply.code(201).send(store.workspaceBotRules(grant.hash));
+  });
+  app.delete<{ Params: { id: string } }>(rules + '/:id', (req, reply) => {
+    const grant = store.workspaceGrant(req.user!.id ?? 'owner');
+    if (!grant || !store.removeWorkspaceBotRule(grant.hash, req.params.id)) return reply.code(404).send({ error: 'Rule not found.' });
+    return reply.code(204).send();
+  });
   const selection = z.strictObject({ project_ids: projectIds, database_read: z.boolean().optional() });
   const create = z.union([selection.extend({ revision: z.string().nullable().optional() }),
     z.strictObject({ project_id: z.string().uuid() }).transform(p => ({ project_ids: [p.project_id], revision: undefined, database_read: false }))]);
@@ -195,6 +234,7 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
     }
     return !!linkedProject(user, hash, job.project);
   }
+  startReplies(store, shutdown.signal, canAccessJob, boundedAnswer);
   function pending(user: string) {
     const grant = store.workspaceGrant(user);
     if (!grant) return [];
@@ -318,7 +358,7 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
     // Rotation, expiry and revocation also apply to an in-flight call.
     const current = () => oauth.resolve(token)?.grant?.hash === hash;
     const revoked = () => error('Workspace connection revoked.');
-    const submit = async (text: string, name?: string, target?: WorkspaceJob['target']) => {
+    const submit = async (text: string, name?: string, target?: WorkspaceJob['target'], verifiedProject?: string): Promise<Response> => {
       if (!current()) return revoked();
       const projects = store.workspaceProjects(hash).map(id => projectFor(user, id)).filter((p): p is Project => !!p);
       const project = selectProject(projects, name);
@@ -328,13 +368,35 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
       if (!project && name) return error('The selected project is unavailable or ambiguous. Project context is optional for queries.');
       const scope = project?.id ?? CONNECTION_READ;
       if (cleanAnswer(text) !== text) return error('Credentials are not allowed in requests.');
-      // Workspace rejects invented IDs. Bind changes to the exact prompt and original thread on this grant.
-      const digest = sessionHash(JSON.stringify([target ? 'start_job' : 'query', text, target?.stream_id, target?.thread_root_id]));
-      const request = target ? 'change:' + digest : randomUUID();
+      const source = target?.source_message_id;
+      // Match the whitespace policy used by matchesThread. Preserve exact non-source prompts.
+      const normalized = source ? text.trim() : text;
+      const fingerprint = (prompt: string) => sessionHash(JSON.stringify([
+        target ? 'start_job' : 'query', prompt, target?.stream_id, target?.thread_root_id,
+      ]));
+      const digest = fingerprint(normalized);
+      const request = target ? 'change:' + (source ? sessionHash(digest + source) : digest) : randomUUID();
       if (target) {
-        const previous = store.workspaceJob(hash, scope, request);
+        // Older manual approvals used only the thread and prompt, even when a source ID was supplied.
+        // Honor their decisions and expired reservations regardless of the current bot rules.
+        const raw = normalized !== text ? fingerprint(text) : undefined;
+        const previous = store.workspaceJob(hash, scope, request)
+          ?? (raw && source ? store.workspaceJob(hash, scope, 'change:' + sessionHash(raw + source)) : undefined)
+          ?? (source ? store.workspaceJob(hash, scope, 'change:' + digest) : undefined)
+          ?? (raw ? store.workspaceJob(hash, scope, 'change:' + raw) : undefined);
         if (previous === 'expired') return error('Request expired.');
         if (previous) return report(previous, user);
+        if (source) {
+          const prior = store.workspaceJobBySource(hash, scope, target);
+          if (prior === 'expired') return error('Request expired.');
+          if (prior) {
+            // A legacy rejection keeps no plaintext. Never start new work or disclose an
+            // unrelated result when a previously used message cannot be matched exactly.
+            if ((!prior.prompt && !prior.conv) || prior.prompt?.trim() === normalized ||
+                prior.sourceHash === sessionHash(normalized)) return report(prior, user);
+            return error('Source already used. Check the previous job or send a new message.');
+          }
+        }
       } else {
         // Share an in-flight read. Later mentions may need fresh evidence.
         let running = 0;
@@ -352,6 +414,40 @@ export function workspaceInboundRoutes(app: FastifyInstance, deps: {
       if (counts.total >= 1000) return error('Request limit reached. Rotate the connection token.');
       const job: WorkspaceJob = { id: randomUUID(), project: scope, request, digest };
       if (target && project) {
+        const bot = botFor(store, hash, scope, target);
+        if (bot) {
+          if (!source) return error('Automation requires the original human source_message_id.');
+          const sourceHash = sessionHash(normalized);
+          if (!verifiedProject && store.workspaceExecutionBusy(user, scope)) return error('A Workspace task is active for this user or project. Retry when it finishes.');
+          if (!verifiedProject) {
+            const stillLinked = () => current() && bot.current();
+            const valid = await withWorkspaceClient(bot.token, stillLinked, client => matchesThread(client, target, bot.author, sourceHash, true)).catch(() => false);
+            if (!valid || !stillLinked()) return error('Cannot verify Workspace thread.');
+            // Recheck authorization, project selection and deduplication after network I/O.
+            return submit(text, name, target, scope);
+          }
+          const author = user === 'owner' ? 'owner' : store.getUser(user)?.name;
+          if (scope !== verifiedProject || !author) return revoked();
+          job.target = target;
+          job.sourceHash = sourceHash;
+          job.botRule = bot.id;
+          let limited = false;
+          store.atomically(() => {
+            if (store.workspaceExecutionBusy(user, scope)) return;
+            if (!store.reserveWorkspaceMessage(target.thread_root_id, source, Date.now())) {
+              limited = true;
+              return;
+            }
+            job.conv = store.createConversation(scope, dispatcher.chatBackend(scope)).id;
+            job.execution = store.enqueueWorkspace(job.conv, text, author);
+            store.saveWorkspaceJob(hash, job);
+            store.scheduleWorkspaceReply(job.id, Date.now());
+          });
+          if (limited) return error('Source already used or thread limit reached (3 jobs per minute).');
+          if (!job.conv) return error('A Workspace task is active for this user or project. Retry when it finishes.');
+          dispatcher.kick(job.conv);
+          return report(job, user);
+        }
         if (counts.pending >= 10) return error('Too many requests awaiting approval.');
         job.prompt = text;
         job.target = target;

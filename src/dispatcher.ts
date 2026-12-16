@@ -299,7 +299,7 @@ export class Dispatcher {
     if (!ac) return false;
     ac.abort();
     // Held (see kick); stopped on purpose: a crash now must not run it again.
-    try { this.store.setHeld(convId, true); this.store.endRunning(convId); } catch { /* the chat is being deleted */ }
+    try { this.store.setHeld(convId, true); this.store.preventResume(convId); } catch { /* the chat is being deleted */ }
     return true;
   }
 
@@ -734,7 +734,7 @@ export class Dispatcher {
     }
     // From here the turn has ended: a shutdown now lets it finish up instead of queuing it to run again.
     this.finishing.add(convId);
-    this.store.endRunning(convId);
+    this.store.preventResume(convId);
     const cancelled = ac.signal.aborted;
     const interrupted = cancelled && ac.signal.reason === SHUTDOWN;
     const status = interrupted ? 'interrupted' : cancelled ? 'cancelled' : failed ? 'failed' : 'completed';

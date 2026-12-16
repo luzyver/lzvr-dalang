@@ -689,6 +689,31 @@ describe('Dispatcher', () => {
     expect(store.listQueue(conv.id)).toHaveLength(1); // not queued twice
   });
 
+  it('reserves the Workspace user and project through the final Git checkpoint', async () => {
+    const { store, dispatcher, conv, dir, project } = setupDispatcher();
+    execFileSync('git', ['init', '-q', dir]);
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let finishing = false;
+    (dispatcher as unknown as { checkpoint: (cwd: string, id: string, name: string) => Promise<void> }).checkpoint = async (_c, _i, name) => {
+      if (name.endsWith('-after')) { finishing = true; await gate; }
+    };
+    store.enqueueWorkspace(conv.id, 'task', 'owner');
+    dispatcher.kick(conv.id);
+    try {
+      await until(() => finishing);
+      expect(store.listTurns(conv.id)[0]?.status).toBe('running');
+      expect(store.workspaceExecutionBusy('other', project.id)).toBe(true);
+      expect(store.workspaceExecutionBusy('owner', 'other')).toBe(true);
+      expect(store.workspaceExecutionBusy('other', 'other')).toBe(false);
+    } finally {
+      release();
+      await until(() => !dispatcher.isRunning(conv.id));
+    }
+    expect(store.listTurns(conv.id)[0]?.status).toBe('completed');
+    expect(store.workspaceExecutionBusy('owner', project.id)).toBe(false);
+  });
+
   it('shutdown does not queue again a turn that finished and only waits for its checkpoint', async () => {
     const { store, dispatcher, conv, dir } = setupDispatcher();
     execFileSync('git', ['init', '-q', dir]);

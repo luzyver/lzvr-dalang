@@ -67,7 +67,7 @@ export function WorkspaceConsent({ id }) {
       ${error && html`<div class="form-error" role="alert">${error}</div>`}
       ${data ? html`
         <div><strong>${data.account}</strong><p class="dim">${data.callback}</p></div>
-        <p>Workspace can ask questions and read results as you. You approve each project task in Dalang before it runs.</p>
+        <p>Workspace can ask questions and read results as you. Project tasks require your approval unless you enable automatic execution and bot replies for a project and stream in MCP settings.</p>
         ${data.replacing && html`<p>This replaces your current connection and removes its pending requests. Approved chats continue.</p>`}
         <${ProjectChoices} projects=${data.projects} selected=${selected} onChange=${setSelected} disabled=${busy} />
         <${DatabaseReadChoice} checked=${databaseRead} onChange=${setDatabaseRead} disabled=${busy} />

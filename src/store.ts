@@ -100,6 +100,10 @@ CREATE INDEX IF NOT EXISTS workspace_retired_grant ON workspace_oauth_retired(gr
 CREATE TABLE IF NOT EXISTS workspace_projects (
   grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE,
   project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, PRIMARY KEY(grant_hash,project));
+CREATE TABLE IF NOT EXISTS workspace_bot_rules (
+  id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL, project TEXT NOT NULL, stream TEXT NOT NULL, author TEXT NOT NULL,
+  UNIQUE(grant_hash,project,stream),
+  FOREIGN KEY(grant_hash,project) REFERENCES workspace_projects(grant_hash,project) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS workspace_jobs (
   id TEXT PRIMARY KEY, grant_hash TEXT NOT NULL REFERENCES workspace_grants(hash) ON DELETE CASCADE, project TEXT NOT NULL,
   request_hash TEXT NOT NULL, pending INTEGER NOT NULL, payload TEXT NOT NULL, expires_at INTEGER NOT NULL,
@@ -116,8 +120,17 @@ export interface WorkspaceDbSource { id: string; database?: string; target: stri
 export interface WorkspaceJob {
   project: string; id: string; request: string; digest: string;
   prompt?: string; conv?: string; execution?: number;
-  target?: { stream_id: string; thread_root_id: string };
+  replyBody?: string;
+  sourceHash?: string;
+  botRule?: string;
+  target?: { stream_id: string; thread_root_id: string; source_message_id?: string; source_seq?: number };
   query?: { status: 'running' | 'done' | 'failed'; answer?: string; databases?: WorkspaceDbSource[]; dbConsent?: string };
+}
+// A decided manual request no longer has its original prompt. Keep a scoped source lookup
+// so an old raw-text fingerprint cannot be bypassed by padding the prompt.
+function workspaceSourceKey(target: WorkspaceJob['target']) {
+  return target?.source_message_id
+    ? sessionHash(JSON.stringify([target.stream_id, target.thread_root_id, target.source_message_id])) : '';
 }
 const WORKSPACE_JOB_TTL = 7 * 86400_000;
 
@@ -293,6 +306,14 @@ export class Store {
       }
     });
     // Databases made by earlier versions lack these columns; CREATE TABLE IF NOT EXISTS does not add them.
+    this.ensureColumn('workspace_jobs', 'source_key', 'TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS workspace_source ON workspace_jobs(grant_hash,project,source_key)');
+    this.ensureColumn('workspace_jobs', 'reply_at', 'INTEGER');
+    this.ensureColumn('workspace_jobs', 'reply_attempts', 'INTEGER NOT NULL DEFAULT 0');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS workspace_bot_events (
+      source TEXT UNIQUE, thread TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS workspace_bot_window ON workspace_bot_events(thread,created);`);
+    this.db.exec('CREATE INDEX IF NOT EXISTS workspace_replies ON workspace_jobs(reply_at) WHERE reply_at IS NOT NULL');
     this.ensureColumn('sessions', 'user_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
     this.ensureColumn('push_subs', 'user_key', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('push_subs', 'auth_hash', "TEXT NOT NULL DEFAULT ''");
@@ -391,6 +412,7 @@ export class Store {
     });
     this.ensureColumn('queue', 'from_turn', 'INTEGER');
     this.ensureColumn('queue', 'kind', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('running_items', 'no_resume', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('running_items', 'kind', "TEXT NOT NULL DEFAULT ''");
     for (const table of ['queue', 'running_items', 'turns']) this.ensureColumn(table, 'execution_id', 'INTEGER');
     this.db.exec(`CREATE INDEX IF NOT EXISTS turns_execution ON turns(execution_id) WHERE execution_id IS NOT NULL;
@@ -571,6 +593,37 @@ export class Store {
     if (key === 'db_connections') this.workspaceAccessChanged();
   }
 
+  workspaceBotRules(hash: string) {
+    return this.all<{ id: string; project: string; stream: string; author: string }>(
+      'SELECT id,project,stream,author FROM workspace_bot_rules WHERE grant_hash=? ORDER BY rowid', hash);
+  }
+  workspaceBotRule(hash: string, project: string, stream: string) {
+    return this.get<{ id: string; author: string }>(
+      'SELECT id,author FROM workspace_bot_rules WHERE grant_hash=? AND project=? AND stream=?', hash, project, stream);
+  }
+  addWorkspaceBotRule(hash: string, project: string, stream: string, author: string) {
+    return !!this.run('INSERT OR IGNORE INTO workspace_bot_rules VALUES (?,?,?,?,?)', randomUUID(), hash, project, stream, author).changes;
+  }
+  removeWorkspaceBotRule(hash: string, id: string) {
+    return !!this.run('DELETE FROM workspace_bot_rules WHERE grant_hash=? AND id=?', hash, id).changes;
+  }
+  clearWorkspaceBotRules(user: string) {
+    this.run('DELETE FROM workspace_bot_rules WHERE grant_hash IN (SELECT hash FROM workspace_grants WHERE user_key=?)', user);
+  }
+  workspaceBotGeneration() { return this.getKv('workspace_bot_generation'); }
+  setWorkspaceBotToken(token: string | null) {
+    if (!this.sealer || !this.sealed.has('workspace_bot')) throw Error('Bot storage requires encryption');
+    this.atomically(() => {
+      // A reinstalled credential must never revive an operation authorized before removal.
+      this.setKv('workspace_bot_generation', randomUUID());
+      if (token) this.setKv('workspace_bot', token);
+      else {
+        this.deleteKv('workspace_bot');
+        this.run('UPDATE workspace_jobs SET reply_at=NULL WHERE reply_at IS NOT NULL');
+      }
+    });
+  }
+
   // Workspace tokens and client request IDs are looked up by hash. Only the matching payload is decrypted.
   workspaceGrant(user: string) {
     return this.get<WorkspaceGrant>('SELECT * FROM workspace_grants WHERE user_key=?', user);
@@ -629,6 +682,23 @@ export class Store {
     if (row && (!row.payload || row.expires_at <= Date.now())) return 'expired' as const;
     return row && this.openWorkspaceJob(row);
   }
+  workspaceJobBySource(hash: string, project: string, target: WorkspaceJob['target']) {
+    const key = workspaceSourceKey(target);
+    if (!key) return;
+    // Backfill only this grant's pre-upgrade rows, once, without rewriting request hashes.
+    const legacy = this.all<{ id: string; payload: string; project: string }>(`SELECT id,payload,project FROM workspace_jobs
+      WHERE grant_hash=? AND project=? AND source_key IS NULL AND payload<>''`, hash, project);
+    if (legacy.length) this.atomically(() => {
+      for (const row of legacy) {
+        const source = workspaceSourceKey(this.openWorkspaceJob(row).target);
+        this.run('UPDATE workspace_jobs SET source_key=? WHERE id=?', source, row.id);
+      }
+    });
+    const row = this.get<{ payload: string; project: string; expires_at: number }>(`SELECT payload,project,expires_at FROM workspace_jobs
+      WHERE grant_hash=? AND project=? AND source_key=? ORDER BY rowid LIMIT 1`, hash, project, key);
+    if (row && (!row.payload || row.expires_at <= Date.now())) return 'expired' as const;
+    return row && this.openWorkspaceJob(row);
+  }
   workspaceJobById(hash: string, id: string) {
     const row = this.get<{ payload: string; project: string }>("SELECT payload,project FROM workspace_jobs WHERE grant_hash=? AND id=? AND expires_at>? AND payload<>''", hash, id, Date.now());
     return row && this.openWorkspaceJob(row);
@@ -637,7 +707,53 @@ export class Store {
     return this.all<{ payload: string; project: string }>('SELECT payload,project FROM workspace_jobs WHERE grant_hash=? AND pending=1 AND expires_at>? ORDER BY rowid', hash, Date.now())
       .map(row => this.openWorkspaceJob(row));
   }
+  // Follow the execution across dispatch, restart and grant rotation. A reply retry holds no slot.
+  workspaceExecutionBusy(user: string, project: string) {
+    return !!this.get(`SELECT 1 FROM (
+      SELECT conversation_id,author_key FROM queue WHERE execution_id IS NOT NULL
+      UNION ALL
+      SELECT conversation_id,author_key FROM running_items WHERE execution_id IS NOT NULL
+    ) work JOIN conversations c ON c.id=work.conversation_id
+    WHERE work.author_key=? OR c.project_id=? LIMIT 1`, user, project);
+  }
+  // Separate rolling windows for job starts and outgoing attempts, shared across grants.
+  private reserveBotEvent(thread: string, source: string | null, now: number) {
+    const key = sessionHash((source ? 'start:' : 'send:') + thread);
+    return !!this.run(`INSERT OR IGNORE INTO workspace_bot_events(source,thread,created)
+      SELECT ?,?,? WHERE (SELECT count(*) FROM workspace_bot_events WHERE thread=? AND created>?) < 3`,
+      source && sessionHash(source), key, now, key, now - 60_000).changes;
+  }
+  reserveWorkspaceMessage(thread: string, source: string, now: number) {
+    return this.reserveBotEvent(thread, source, now);
+  }
+  workspaceSendLimited(thread: string, now: number) {
+    return !!this.get('SELECT 1 FROM workspace_bot_events WHERE thread=? AND created>? LIMIT 1 OFFSET 2',
+      sessionHash('send:' + thread), now - 60_000);
+  }
+  reserveWorkspaceSend(thread: string, now: number) {
+    return this.reserveBotEvent(thread, null, now);
+  }
+  // Persist the next deadline before network I/O. A crash counts as an ambiguous attempt.
+  beginWorkspaceAttempt(id: string, expected: number) {
+    return !!this.run(`UPDATE workspace_jobs SET reply_attempts=reply_attempts+1,
+      reply_at=CASE WHEN reply_attempts=0 THEN ? WHEN reply_attempts=1 THEN ? ELSE NULL END
+      WHERE id=? AND reply_attempts=? AND reply_attempts<3 AND reply_at IS NOT NULL`, Date.now() + 60_000, Date.now() + 300_000, id, expected).changes;
+  }
+  // A thread can fill during lookup. No send was attempted, including on the last reserved try.
+  deferWorkspaceAttempt(id: string, previous: number) {
+    this.run('UPDATE workspace_jobs SET reply_attempts=?, reply_at=? WHERE id=? AND reply_attempts=?',
+      previous, Date.now() + 60_000, id, previous + 1);
+  }
+  dueWorkspaceReplies() {
+    const now = Date.now();
+    return this.all<{ id: string; grant_hash: string; reply_attempts: number }>(`SELECT id,grant_hash,reply_attempts FROM workspace_jobs
+      WHERE reply_at<=? AND expires_at>? AND payload<>'' ORDER BY reply_at LIMIT 20`, now, now);
+  }
+  scheduleWorkspaceReply(id: string, at: number | null) {
+    this.run('UPDATE workspace_jobs SET reply_at=? WHERE id=?', at, id);
+  }
   expireWorkspaceJobs() {
+    this.run('DELETE FROM workspace_bot_events WHERE created<?', Date.now() - 3600_000);
     // Retain the unique request hash until revocation so a late retry cannot apply the same fix again.
     this.run("UPDATE workspace_jobs SET payload='', pending=0 WHERE expires_at<=? AND payload<>''", Date.now());
   }
@@ -647,10 +763,10 @@ export class Store {
   }
   saveWorkspaceJob(hash: string, job: WorkspaceJob) {
     if (!this.sealer) throw new Error('Workspace storage requires encryption');
-    this.run(`INSERT INTO workspace_jobs(id,grant_hash,project,request_hash,pending,payload,expires_at) VALUES (?,?,?,?,?,?,?)
+    this.run(`INSERT INTO workspace_jobs(id,grant_hash,project,request_hash,pending,payload,expires_at,source_key) VALUES (?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET pending=excluded.pending,payload=excluded.payload
       WHERE workspace_jobs.grant_hash=excluded.grant_hash AND workspace_jobs.project=excluded.project AND workspace_jobs.payload<>''`,
-      job.id, hash, job.project, sessionHash(job.request), job.prompt ? 1 : 0, this.sealer.seal(JSON.stringify(job)), Date.now() + WORKSPACE_JOB_TTL);
+      job.id, hash, job.project, sessionHash(job.request), job.prompt ? 1 : 0, this.sealer.seal(JSON.stringify(job)), Date.now() + WORKSPACE_JOB_TTL, workspaceSourceKey(job.target));
   }
 
   /** Legacy shutdowns assigned a fresh queue ID on each resume. Follow only the original task's uninterrupted history. */
@@ -872,7 +988,9 @@ export class Store {
     });
     return toItem(row);
   }
-  /** The chat's running turn is over (ended, cancelled or queued again): a crash from now on does not run it again. */
+  /** Keep the execution slot during cancellation and the final checkpoint, without replaying work after a crash. */
+  preventResume(convId: string): void { this.run('UPDATE running_items SET no_resume=1 WHERE conversation_id=?', convId); }
+  /** Release the slot once the turn ends or its replacement is queued. */
   endRunning(convId: string): void { this.run('DELETE FROM running_items WHERE conversation_id=?', convId); }
   /**
    * A chat a person stopped: reports queued for it wait until something else is queued (see Dispatcher.kick). Kept here
@@ -1151,7 +1269,7 @@ export class Store {
   resetRunning(): string[] {
     this.atomically(() => {
       this.run(`INSERT INTO queue (conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,resume,kind,schedule_creator,author_key,execution_id)
-        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,1,kind,schedule_creator,author_key,execution_id FROM running_items WHERE resume=0 ORDER BY rowid`);
+        SELECT conversation_id,prompt,attachments,author,on_behalf,from_conv,from_turn,1,kind,schedule_creator,author_key,execution_id FROM running_items WHERE resume=0 AND no_resume=0 ORDER BY rowid`);
       this.run('DELETE FROM running_items');
     });
     // Close each stale turn in the event stream too, or a replaying client would show it as still live.
