@@ -69,6 +69,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Claude Code chats could stop mid-command and show as completed without an answer. Dalang now cancels cleanup
+  when work resumes and reports a missing final reply as a failure.
 - ClickUp messages tag people: a plain `@Full Name` of someone in the workspace is sent as a ClickUp mention
   (`[@Name](#user_mention#id)`, as ClickUp writes its own) instead of black text that notifies nobody. A name two
   people share, and one already written as a mention, are left as they are

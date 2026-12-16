@@ -37,6 +37,8 @@ export interface ProcessOpts {
   exitGraceMs?: number;
   /** The raw event types that say the turn is over (default Codex's turn.completed / turn.failed). */
   endTypes?: string[];
+  /** A backend may resume work after an apparent end. Cancel cleanup before delivering that work. */
+  resumesTurn?: (ev: CodexEvent) => boolean;
   /**
    * ms to keep reading after the process exited while something else (an orphaned grandchild) still holds its output
    * open (default 3000). Counted only while waiting for a line, so a slow reader never loses what the CLI printed.
@@ -123,6 +125,10 @@ export async function* runProcess(o: ProcessOpts): AsyncGenerator<CodexEvent> {
         Object.defineProperty(ev, RAW, { value: line });
       } catch {
         ev = { type: 'raw', line };
+      }
+      if (lingerTimer && o.resumesTurn?.(ev)) {
+        clearTimeout(lingerTimer);
+        lingerTimer = undefined;
       }
       yield ev;
       reading = true;

@@ -86,6 +86,12 @@ not required for a basic chat. The database editor's connections are separate fr
    notifies subscribers. Successful top-level turns can trigger memory extraction and optional automatic review;
    sub-agents return their final report to their parent as queued work.
 
+Claude Code can send a successful `result` before it finishes working. Dalang streams messages and tools as they
+arrive, but holds that result until the process ends. New work discards the result and cancels the 30-second exit
+timer. A later result starts a fresh timer. If the CLI stays quiet after a result, the timer still cleans it up.
+Explicit errors pass through immediately. A clean exit without a final result or reply fails the turn so that
+partially executed commands are not reported as successful or automatically repeated.
+
 Native context compaction belongs to the CLI. The gateway requests a context window and retains the full event
 history so the agent can retrieve omitted detail. Active-context samples and cumulative token totals represent
 different measurements; see [Active chat context](#active-chat-context).

@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { runClaudeTurn } from '../src/claude.js';
@@ -176,6 +176,22 @@ describe('runTurn', () => {
 });
 
 describe('runClaudeTurn', () => {
+  it('keeps an explicit error even when a synthetic message follows it', async () => {
+    const ev: CodexEvent[] = [];
+    for await (const e of runClaudeTurn({ ...base, command: FAKE_CLAUDE, prompt: 'x', env: { FAKE_MODE: 'error' } })) ev.push(e);
+    expect(ev.map(e => e.type)).toEqual(['thread.started', 'turn.failed', 'process.exit']);
+    expect(ev[1]).toMatchObject({ error: { message: 'Service unavailable' } });
+  });
+
+  it('keeps a long command alive after a premature result and completes just once with the real usage', async () => {
+    const ev: CodexEvent[] = [];
+    for await (const e of runClaudeTurn({ ...base, command: FAKE_CLAUDE, prompt: 'x',
+      env: { FAKE_MODE: 'early' }, exitGraceMs: 100 })) ev.push(e);
+    expect(ev.map(e => e.type)).toEqual(['thread.started', 'account.limits', 'item.started', 'item.completed', 'item.completed', 'turn.completed']);
+    expect(ev.at(-2)).toMatchObject({ item: { type: 'agent_message', text: 'echo:x|' + basename(dir) } });
+    expect(ev.at(-1)).toMatchObject({ usage: { input_tokens: 1, output_tokens: 2 } });
+  });
+
   it("kills Claude Code when it stays alive after its result, without reporting it as a failure", async () => {
     const start = Date.now();
     const ev: CodexEvent[] = [];

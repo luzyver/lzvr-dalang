@@ -85,6 +85,7 @@ export class ClaudeEvents {
   private edits = new Map<string, string>(); // file tool_use id -> path, until its result (with the patch) arrives
   private started = false;
   private ended = false;
+  private answered = false;
   private context: { tokens: number; model: string } | null = null;
   /** Set once Claude Code says a request was refused by the account's usage limit: the turn's failure is then one. */
   private limit: { resetsAt?: number } | null = null;
@@ -132,6 +133,17 @@ export class ClaudeEvents {
     return this.limit && !this.ended ? { ...ev, limit: this.limit } : ev;
   }
 
+  /** A progress message before a tool call is not a final answer. Some replies arrive only in the result. */
+  finish(result?: CodexEvent): CodexEvent[] {
+    if (this.ended) return []; // an explicit failure was already delivered
+    if (!result) return [this.exit({ type: 'turn.failed', error: { message: 'Claude Code stopped before confirming its final reply.' } })];
+    if (this.answered) return this.map(result);
+    if (typeof result.result === 'string' && result.result.trim()) {
+      return [{ type: 'item.completed', item: { type: 'agent_message', text: result.result } }, ...this.map(result)];
+    }
+    return [this.exit({ type: 'turn.failed', error: { message: 'Claude Code ended without a reply. Check any completed steps before continuing.' } })];
+  }
+
   /**
    * The API error Claude Code wraps in an assistant message (and repeats on the result) names its cause: at a usage limit
    * `api_error` is `usage_limit_reached` (older versions: `error: 'rate_limit'`), with when it resets.
@@ -168,9 +180,12 @@ export class ClaudeEvents {
       this.context = { tokens: usage.input_tokens + count(usage.cache_read_input_tokens) + count(usage.cache_creation_input_tokens) + count(usage.output_tokens), model: message?.model || '' };
     }
     for (const b of this.blocks(ev)) {
-      if (b.type === 'text' && b.text) out.push({ type: 'item.completed', item: { type: 'agent_message', text: b.text } });
-      else if (b.type === 'thinking' && b.thinking) out.push({ type: 'item.completed', item: { type: 'reasoning', text: b.thinking } });
+      if (b.type === 'text' && b.text?.trim()) {
+        this.answered = true;
+        out.push({ type: 'item.completed', item: { type: 'agent_message', text: b.text } });
+      } else if (b.type === 'thinking' && b.thinking) out.push({ type: 'item.completed', item: { type: 'reasoning', text: b.thinking } });
       else if (b.type === 'tool_use') {
+        this.answered = false;
         const name = b.name ?? 'tool';
         if (name === 'Bash' && b.id) {
           const command = String(b.input?.command ?? '');
@@ -207,15 +222,29 @@ export class ClaudeEvents {
   }
 }
 
+// Rate-limit notices and hook cleanup can trail a real result. Only new work invalidates it.
+const resumesTurn = (ev: CodexEvent) => ev.type === 'assistant' || ev.type === 'user' || ev.type === 'stream_event'
+  || ev.type === 'tool_progress' || (ev.type === 'system' && (ev.status === 'compacting' || ev.subtype === 'compact_boundary'));
+
 export async function* runClaudeTurn(o: ClaudeTurnOpts): AsyncGenerator<CodexEvent> {
   const events = new ClaudeEvents();
+  // Claude can emit a successful result before the first command. Stream work immediately, but only
+  // publish the last unsuperseded result once the process exits or its exit grace runs out.
+  let result: CodexEvent | undefined;
   for await (const ev of runProcess({
     command: o.command ?? ['claude'], args: buildClaudeArgs(o), env: { ...o.env, CLAUDE_CONFIG_DIR: o.home },
     cwd: o.cwd, prompt: o.prompt, signal: o.signal, killGraceMs: o.killGraceMs, exitGraceMs: o.exitGraceMs,
-    endTypes: ['result'], // its own name for the end of a turn, before it is mapped
+    endTypes: ['result'], resumesTurn: (ev) => !!result && resumesTurn(ev),
   })) {
-    if (ev.type === 'process.exit') yield events.exit(ev);
-    else if (ev.type === 'raw') yield ev;
+    if (ev.type === 'process.exit') { yield events.exit(ev); return; }
+    if (ev.type === 'result') {
+      result = ev.is_error ? undefined : ev;
+      if (ev.is_error) yield* events.map(ev);
+      continue;
+    }
+    if (resumesTurn(ev)) result = undefined;
+    if (ev.type === 'raw') yield ev;
     else yield* events.map(ev);
   }
+  if (!o.signal?.aborted) yield* events.finish(result);
 }
