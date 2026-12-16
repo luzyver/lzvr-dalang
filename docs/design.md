@@ -88,7 +88,8 @@ not required for a basic chat. The database editor's connections are separate fr
 
 Claude Code can send a successful `result` before it finishes working. Dalang streams messages and tools as they
 arrive, but holds that result until the process ends. New work discards the result and cancels the 30-second exit
-timer. A later result starts a fresh timer. If the CLI stays quiet after a result, the timer still cleans it up.
+timer. Earlier messages stay visible, but the resumed work needs its own reply, either streamed or in the next
+result. A later result starts a fresh timer. If the CLI stays quiet after a result, the timer still cleans it up.
 Explicit errors pass through immediately. A clean exit without a final result or reply fails the turn so that
 partially executed commands are not reported as successful or automatically repeated.
 

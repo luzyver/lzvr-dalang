@@ -14,6 +14,10 @@ process.stdin.setEncoding('utf8');
 for await (const c of process.stdin) prompt += c;
 
 out({ type: 'system', subtype: 'init', session_id: sid });
+if (process.env.FAKE_CLAUDE_EVENTS) {
+  for (const event of JSON.parse(process.env.FAKE_CLAUDE_EVENTS)) out(event);
+  process.exit(0);
+}
 const mode = process.env.FAKE_MODE;
 if (mode === 'error') {
   out({ type: 'result', is_error: true, result: 'Service unavailable' });
