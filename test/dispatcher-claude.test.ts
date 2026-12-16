@@ -20,6 +20,40 @@ function setup(env: Record<string, string> = {}, homeNames = ['a']) {
 }
 
 describe('Dispatcher with the claude backend', () => {
+  it.each(['empty', 'no-result'])('reports a clean exit without an answer as a failure (%s)', async (mode) => {
+    const { store, dispatcher, conv } = setup({ FAKE_MODE: mode });
+    store.enqueue(conv.id, 'hello', []);
+    dispatcher.kick(conv.id);
+    await until(() => turnsDone(store, conv.id, 1));
+    expect(store.listTurns(conv.id)[0]?.status).toBe('failed');
+    const events = store.eventsAfter(conv.id, 0);
+    expect(events.some(e => e.type === 'turn.completed')).toBe(false);
+    expect(events.find(e => e.type === 'turn.failed')?.payload).toMatch(/answer|reply/i);
+    expect(store.getConversation(conv.id)?.status).toBe('failed');
+  });
+
+  it('shows a reply supplied only in the result even when usage is zero', async () => {
+    const { store, dispatcher, conv } = setup({ FAKE_MODE: 'result-only' });
+    store.enqueue(conv.id, 'hello', []);
+    dispatcher.kick(conv.id);
+    await until(() => turnsDone(store, conv.id, 1));
+    const events = store.eventsAfter(conv.id, 0);
+    expect(events.filter(e => e.type === 'item.completed').map(e => JSON.parse(e.payload).item))
+      .toEqual([{ type: 'agent_message', text: 'Answer from result' }]);
+    expect(store.listTurns(conv.id)[0]?.status).toBe('completed');
+  });
+
+  it('still switches accounts when a usage limit follows an early success', async () => {
+    const { store, dispatcher, conv } = setup({ FAKE_MODE: 'early-limit', FAKE_LIMIT_HOMES: 'a' }, ['a', 'b']);
+    store.enqueue(conv.id, 'hi', []);
+    dispatcher.kick(conv.id);
+    await until(() => turnsDone(store, conv.id, 1));
+    const events = store.eventsAfter(conv.id, 0);
+    expect(events.some(e => e.payload.includes('echo:hi|b'))).toBe(true);
+    expect(events.filter(e => e.type === 'turn.completed')).toHaveLength(1);
+    expect(store.listTurns(conv.id)[0]?.status).toBe('completed');
+  });
+
   it('passes the native window to Claude and keeps the session through compaction', async () => {
     const env = { FAKE_CONTEXT: JSON.stringify({ tokens: 90_000, window: 200_000 }) };
     const { store, dispatcher, conv } = setup(env);
