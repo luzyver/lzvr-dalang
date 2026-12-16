@@ -289,6 +289,29 @@ export class Dispatcher {
     await idle(timeoutMs);
   }
 
+  // Show an isolated Workspace read as a live turn without queuing it for a project agent or crash resume.
+  async workspaceRead(conv: string, question: string, author: string,
+    run: (signal: AbortSignal) => Promise<string | undefined>) {
+    const ac = new AbortController();
+    const turn = this.store.startTurn(conv, question);
+    this.active.set(conv, ac);
+    try {
+      this.store.setStatus(conv, 'running');
+      this.emit(conv, turn, { type: 'user.prompt', text: question, source: 'user', author });
+      const answer = await run(ac.signal);
+      if (!this.store.getConversation(conv)) return;
+      const ok = answer !== undefined && !ac.signal.aborted;
+      if (ok) this.emit(conv, turn, { type: 'item.completed', item: { type: 'agent_message', text: answer } });
+      else this.emit(conv, turn, { type: 'turn.failed', error: { message: 'Workspace query interrupted or unavailable.' } });
+      this.store.endTurn(turn, ok ? 'completed' : 'failed', null);
+      this.store.setStatus(conv, ok ? 'idle' : 'failed');
+      this.emit(conv, turn, { type: 'turn.status', status: ok ? 'idle' : 'failed' });
+    } finally {
+      this.active.delete(conv);
+      this.kick(conv);
+    }
+  }
+
   isRunning(convId: string): boolean { return this.active.has(convId); }
 
   /** The chat's folder of files its agent makes for the person (see templateWorkDir): served by the chat's download route. */

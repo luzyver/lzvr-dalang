@@ -8,6 +8,12 @@ export function ProjectChoices({ projects, selected, onChange, disabled }) {
   if (!projects.length) return html`<p class="dim small">No projects are available for this account.</p>`;
   return html`<fieldset class="workspace-projects" disabled=${disabled}>
     <legend>Allowed projects</legend>
+    ${projects.length > 1 && (projects.length <= 200 ? html`
+      <label class="check small">
+        <input type="checkbox" checked=${projects.every(p => selected.includes(p.id))}
+          onChange=${e => onChange(e.currentTarget.checked ? projects.map(p => p.id) : [])} />
+        Select all projects (${projects.length})
+      </label>` : html`<p class="small">Select up to 200 projects.</p>`)}
     <div>
       ${projects.map(p => html`<div class="workspace-project" key=${p.id}>
         <label class="check">
