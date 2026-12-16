@@ -133,6 +133,11 @@ export class ClaudeEvents {
     return this.limit && !this.ended ? { ...ev, limit: this.limit } : ev;
   }
 
+  /** Text from a superseded result stays in the chat but cannot answer the resumed work. */
+  resetAnswer(): void {
+    this.answered = false;
+  }
+
   /** A progress message before a tool call is not a final answer. Some replies arrive only in the result. */
   finish(result?: CodexEvent): CodexEvent[] {
     if (this.ended) return []; // an explicit failure was already delivered
@@ -242,7 +247,10 @@ export async function* runClaudeTurn(o: ClaudeTurnOpts): AsyncGenerator<CodexEve
       if (ev.is_error) yield* events.map(ev);
       continue;
     }
-    if (resumesTurn(ev)) result = undefined;
+    if (result && resumesTurn(ev)) {
+      result = undefined;
+      events.resetAnswer(); // the event below may itself contain the new reply
+    }
     if (ev.type === 'raw') yield ev;
     else yield* events.map(ev);
   }

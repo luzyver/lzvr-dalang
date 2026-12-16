@@ -176,6 +176,45 @@ describe('runTurn', () => {
 });
 
 describe('runClaudeTurn', () => {
+  async function resumeAfterReply(activity: CodexEvent, finalText: string) {
+    const stream = [
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'Checking' }] } },
+      { type: 'result', is_error: false, result: 'Checking' },
+      activity,
+      { type: 'result', is_error: false, result: finalText },
+    ];
+    const env = { FAKE_CLAUDE_EVENTS: JSON.stringify(stream) };
+    const events: CodexEvent[] = [];
+    for await (const e of runClaudeTurn({ ...base, command: FAKE_CLAUDE, prompt: 'x', env })) events.push(e);
+    return events;
+  }
+
+  describe.each([
+    { name: 'thinking', activity: { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Working' }] } } },
+    { name: 'compaction', activity: { type: 'system', subtype: 'compact_boundary' } },
+  ])('when $name resumes after a reply', ({ activity }) => {
+    it('rejects an empty final result despite the earlier text', async () => {
+      const events = await resumeAfterReply(activity, '');
+      expect(events.filter(e => e.type.startsWith('turn.')).map(e => e.type)).toEqual(['turn.failed']);
+    });
+
+    it('delivers a new reply supplied only in the final result', async () => {
+      const events = await resumeAfterReply(activity, 'Done');
+      expect(events.slice(-2)).toMatchObject([
+        { type: 'item.completed', item: { type: 'agent_message', text: 'Done' } },
+        { type: 'turn.completed' },
+      ]);
+    });
+  });
+
+  it('accepts a new streamed answer in the event that resumes work', async () => {
+    const events = await resumeAfterReply({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done' }] } }, '');
+    expect(events.slice(-2)).toMatchObject([
+      { type: 'item.completed', item: { type: 'agent_message', text: 'Done' } },
+      { type: 'turn.completed' },
+    ]);
+  });
+
   it('keeps an explicit error even when a synthetic message follows it', async () => {
     const ev: CodexEvent[] = [];
     for await (const e of runClaudeTurn({ ...base, command: FAKE_CLAUDE, prompt: 'x', env: { FAKE_MODE: 'error' } })) ev.push(e);
