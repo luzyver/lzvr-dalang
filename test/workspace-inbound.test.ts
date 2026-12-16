@@ -1,3 +1,7 @@
+import { DatabaseSync } from 'node:sqlite';
+import { Dispatcher } from '../src/dispatcher.js';
+import * as databases from '../src/databases.js';
+import { readDbApprovals, readDbLog } from '../src/database-routes.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -74,6 +78,9 @@ it('uses dedicated project credentials even with bypass enabled, and isolates th
   expect(store.getKv('workspace_inbound')).toBeNull();
   const tools = (await client.listTools()).tools;
   expect(tools.map(t => t.name).sort()).toEqual(['get_job', 'query', 'start_job']);
+  const query = tools.find(t => t.name === 'query')!;
+  expect(query.inputSchema.required).toEqual(['question']);
+  expect(query.inputSchema.properties?.project).toMatchObject({ description: expect.stringMatching(/optional/i) });
   for (const tool of tools) {
     expect(tool.annotations?.readOnlyHint).toBe(tool.name !== 'start_job');
     expect(tool.outputSchema?.properties).toHaveProperty('job_id');
@@ -468,7 +475,8 @@ it('routes by authorized project name and keeps duplicate jobs, approvals and re
   expect(grant.statusCode).toBe(201);
   const { call, token } = await t.resume(grant.json().token);
   const args = { ...target, prompt: 'review' };
-  for (const project of [undefined, 'AHU', 'Private']) {
+  expect(await call('start_job', args)).toEqual({ error: true });
+  for (const project of ['AHU', 'Private']) {
     expect(await call('start_job', { ...args, project })).toEqual({ error: true });
     expect(await call('query', { question: 'latency', project })).toEqual({ error: true });
   }
@@ -495,6 +503,37 @@ it('routes by authorized project name and keeps duplicate jobs, approvals and re
   expect(await call('get_job', { job_id: other.job_id })).toMatchObject({ status: 'done' });
   t.store.deleteProject(b.id);
   expect((await t.rpc(bearer(token))).statusCode).toBe(401);
+});
+
+it('answers without picking a project on a multi-project connection and keeps explicit reads separate', async () => {
+  const t = await boot({}, new Store(), 50);
+  const other = t.store.createProject('Koperasi', t.root);
+  const grant = await t.app.inject({ method: 'POST', url: settings, headers: t.headers,
+    payload: { project_ids: [t.project.id, other.id] } });
+  const { call } = await t.resume(grant.json().token);
+  const backend = vi.spyOn(t.dispatcher, 'chatBackend');
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('project result');
+  let finish!: (answer: string) => void;
+  ask.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const args = { question: 'cek jumlah notaris di staging' };
+  const pending = await call('query', args);
+  expect(pending.status).toBe('pending');
+  await until(() => !!finish);
+  expect(backend).not.toHaveBeenCalled();
+  expect(ask.mock.calls[0]![1]).not.toMatch(/Shared|Koperasi/);
+  expect(ask.mock.calls[0]![2].queryMcp).toBeUndefined();
+  expect(await call('query', args)).toEqual(pending);
+  const scoped = await call('query', { ...args, project: t.project.name });
+  expect(scoped.job_id).toEqual(expect.any(String));
+  expect(scoped.job_id).not.toBe(pending.job_id);
+  await until(() => ask.mock.calls.length === 2);
+  finish('unscoped result');
+  const poll = () => call('get_job', { job_id: pending.job_id });
+  t.store.setProjectAccess(t.project.id, 'owner', []);
+  expect(await poll()).toMatchObject({ status: 'done', result: 'unscoped result' });
+  expect(await call('get_job', { job_id: scoped.job_id })).toEqual({ error: true });
+  t.store.setProjectAccess(other.id, 'owner', []);
+  await expect(poll()).rejects.toThrow('Workspace authorization required.');
 });
 
 it('can edit a connection without rotating it or restoring removed project jobs', async () => {
@@ -585,4 +624,252 @@ it('routes identical project names by authorized UUID and identifies the exact p
   t.store.setProjectAccess(b.id, 'owner', []);
   expect(await read(b.id)).toEqual({ error: true });
   expect(await start(b.id)).toEqual({ error: true });
+});
+
+async function withDatabases(enable = true, budget = 8000) {
+  const t = await boot({}, new Store(), budget);
+  const file = join(t.base, 'sample.db');
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE notaris(id INTEGER, status TEXT); INSERT INTO notaris VALUES (1,'active'), (1,'active'), (2,'active'), (3,'inactive')");
+  db.close();
+  const shared = { id: 'staging', label: 'Staging', driver: 'sqlite', file, access: 'all', agent: 'approve', readOnly: false, password: 'hidden-password' };
+  const set = (agent: string) => t.store.setKv('db_connections', JSON.stringify([
+    { ...shared, id: 'private', access: 'owner' }, { ...shared, id: 'disabled', agent: 'off' },
+    { ...shared, id: 'cache', driver: 'redis' }, { ...shared, agent },
+  ]));
+  set('approve');
+  const setRead = async (database_read: boolean) => {
+    const { revision } = (await t.get(settings)).json();
+    const reply = await t.app.inject({ method: 'PUT', url: settings, headers: t.headers,
+      payload: { project_ids: [t.project.id], revision, database_read } });
+    expect(reply.statusCode).toBe(200);
+    expect(reply.json().database_read).toBe(database_read);
+  };
+  const client = await t.connect();
+  if (enable) await setRead(true);
+  return { ...t, ...client, set, file, setRead };
+}
+
+it.each(['codex', 'claude'] as const)('uses isolated %s to count staging rows and rechecks access on get_job', async backend => {
+  // Exercise the pending path even on a fast machine.
+  const t = await withDatabases(true, backend === 'claude' ? 15 : 8000);
+  const other = t.store.createProject('Notariat', t.root);
+  t.store.updateWorkspaceProjects(sessionHash(t.token), [t.project.id, other.id]);
+  const command = [process.execPath, join(import.meta.dirname, 'fake-query.mjs')];
+  const runner = new Dispatcher(t.store, { homes: [t.base], claudeHomes: [t.base], command, claudeCommand: command });
+  vi.spyOn(t.dispatcher, 'ask').mockImplementation((_, prompt, options) => runner.ask(backend, prompt, options));
+  const answer = await t.call('query', { question: 'Count active notaries in staging' });
+  const poll = () => t.call('get_job', { job_id: answer.job_id });
+  expect(answer.job_id).toEqual(expect.any(String));
+  const expected = { status: 'done', result: 'staging 2', job_id: answer.job_id };
+  if (answer.status === 'pending') {
+    await expect.poll(poll, { interval: 250, timeout: 15_000 }).toMatchObject(expected);
+  } else {
+    expect(answer).toMatchObject(expected);
+    expect(await poll()).toEqual(answer);
+  }
+  expect(t.store.listConversations(t.project.id)).toHaveLength(0);
+  const [log] = readDbLog(t.store, 'staging');
+  expect(log).toMatchObject({ who: 'sari', ok: true, rows: 1 });
+  expect(JSON.stringify(log)).not.toContain('active');
+  t.set('off');
+  expect(await poll()).toEqual({ error: true });
+});
+
+it('restricts the worker to SQL reads even with write access and invalidates its credentials on revocation', async () => {
+  const t = await withDatabases();
+  t.set('read-write');
+  const run = vi.spyOn(databases, 'runScript');
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  let finish!: (text: string) => void;
+  const pending = t.call('query', { question: 'Count notaries' });
+  await until(() => ask.mock.calls.length === 1);
+  try {
+    const access = ask.mock.calls[0]![2].queryMcp;
+    expect(access).toBeDefined();
+    const { url, token } = access!;
+    expect((await fetch(url, { method: 'POST', headers: bearer(t.token) })).status).toBe(401);
+    const client = new Client({ name: 'test', version: '1' });
+    cleanup.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: bearer(token) } }));
+    const tools = (await client.listTools()).tools;
+    expect(tools.map(x => x.name).sort()).toEqual(['db_list_connections', 'db_query', 'db_schema']);
+    expect(tools.every(x => x.annotations?.readOnlyHint)).toBe(true);
+    const call = (name: string, args = {}) => client.callTool({ name, arguments: args });
+    const list = JSON.stringify(await call('db_list_connections'));
+    expect(list).toContain('staging');
+    for (const value of ['private', 'disabled', 'cache', 'hidden-password', t.file, token]) expect(list.includes(value)).toBe(false);
+    for (const connection of ['private', 'disabled', 'cache']) {
+      expect((await call('db_schema', { connection })).isError).toBe(true);
+      expect((await call('db_query', { connection, sql: 'SELECT 1' })).isError).toBe(true);
+    }
+    const query = (sql: string) => call('db_query', { connection: 'staging', sql });
+    for (const sql of ['DELETE FROM notaris', 'WITH c AS (DELETE FROM notaris) SELECT * FROM c', 'SELECT 1; SELECT 2',
+      'SELECT 1 INTO OUTFILE x', 'SELECT 1 /*! INTO OUTFILE x */', 'SELECT id FROM notaris FOR UPDATE',
+      'SELECT load_extension(1)', 'SELECT pg_notify(1, 2)', 'SELECT "pg_notify"(1,2)', 'SELECT x.count(1)', 'SELECT 1 /* ok */']) {
+      expect((await query(sql)).isError, sql).toBe(true);
+    }
+    expect(run).not.toHaveBeenCalled();
+    expect((await query('SELECT count(*) FROM notaris')).isError).toBeFalsy();
+    expect(run.mock.calls[0]![2].readOnly).toBe(true);
+    expect(readDbApprovals(t.store)).toEqual([]);
+    t.set('off');
+    expect((await query('SELECT 1')).isError).toBe(true);
+    t.set('approve');
+    t.store.revokeWorkspaceGrant(t.user.id);
+    expect((await fetch(url, { method: 'POST', headers: bearer(token) })).status).toBe(401);
+  } finally {
+    finish('late answer');
+    await pending;
+  }
+});
+
+it('keeps manual grants evidence-only until the account explicitly enables database reads', async () => {
+  const t = await withDatabases(false);
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockResolvedValue('answer');
+  const read = async () => {
+    expect(await t.call('query', { question: 'Available connections?' })).toMatchObject({ status: 'done' });
+    return !!ask.mock.calls.at(-1)![2].queryMcp;
+  };
+  expect(await read()).toBe(false);
+  expect((await t.get(settings)).json().database_read).toBe(false);
+  await t.setRead(true);
+  expect(await read()).toBe(true);
+  await t.setRead(false);
+  expect(await read()).toBe(false);
+});
+
+it('upgrades pre-consent OAuth and manual grants without database privileges', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dalang-grant-upgrade-'));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'state.db');
+  const old = new Store(file);
+  const project = old.createProject('Shared', dir);
+  old.setWorkspaceGrant('owner', 'first', [project.id], 'oauth');
+  old.setWorkspaceGrant('second-user', 'second', [project.id]);
+  if (old.db.prepare("SELECT 1 FROM pragma_table_info('workspace_grants') WHERE name='db_consent'").get()) {
+    old.db.exec('ALTER TABLE workspace_grants DROP COLUMN db_consent');
+  }
+  old.db.close();
+  const store = new Store(file);
+  cleanup.push(async () => store.db.close());
+  for (const hash of ['first', 'second']) {
+    expect(store.workspaceGrantByHash(hash)?.db_consent).toBeNull();
+    expect(store.workspaceProjects(hash)).toEqual([project.id]);
+  }
+});
+
+it.each(['before completion', 'after completion', 'consent revoked and restored'])(
+  'withholds connection-list-only answers when access changes %s', async mode => {
+    const t = await withDatabases();
+    vi.spyOn(t.dispatcher, 'ask').mockImplementation(async (_, __, { queryMcp }) => {
+      const client = new Client({ name: 'fixture', version: '1' });
+      try {
+        await client.connect(new StreamableHTTPClientTransport(new URL(queryMcp!.url), { requestInit: { headers: bearer(queryMcp!.token) } }));
+        const list = await client.callTool({ name: 'db_list_connections', arguments: {} });
+        if (!JSON.stringify(list).includes('staging')) return 'No metadata';
+        if (mode === 'before completion') t.set('off');
+        return 'Found staging';
+      } finally { await client.close(); }
+    });
+    const answer = await t.call('query', { question: 'List database connections' });
+    const poll = () => t.call('get_job', { job_id: answer.job_id });
+    if (mode === 'before completion') {
+      expect(answer).toMatchObject({ status: 'failed' });
+      expect(await poll()).not.toHaveProperty('result');
+      return;
+    }
+    expect(answer).toMatchObject({ status: 'done', result: 'Found staging' });
+    expect(await poll()).toEqual(answer);
+    if (mode === 'after completion') t.set('off');
+    else {
+      await t.setRead(false);
+      expect(await poll()).toEqual({ error: true });
+      await t.setRead(true);
+    }
+    expect(await poll()).toEqual({ error: true });
+  });
+
+it('binds an explicit manual opt-in to that token and stops an in-flight worker on withdrawal', async () => {
+  const t = await boot();
+  t.store.setKv('db_connections', JSON.stringify([{ id: 'staging', driver: 'sqlite', file: 'unused', access: 'all', agent: 'read-only' }]));
+  const create = await t.app.inject({ method: 'POST', url: settings, headers: t.headers,
+    payload: { project_ids: [t.project.id], database_read: true } });
+  expect(create.json().database_read).toBe(true);
+  const client = await t.resume(create.json().token);
+  const ask = vi.spyOn(t.dispatcher, 'ask').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  let finish!: (value: string) => void;
+  const pending = client.call('query', { question: 'Available connections?' });
+  await until(() => ask.mock.calls.length > 0);
+  try {
+    const { url, token } = ask.mock.calls[0]![2].queryMcp!;
+    const change = (revision: string, database_read: boolean) => t.app.inject({ method: 'PUT', url: settings, headers: t.headers,
+      payload: { revision, project_ids: [t.project.id], database_read } });
+    const removed = await change(create.json().revision, false);
+    expect(removed.statusCode).toBe(200);
+    expect((await change(removed.json().revision, true)).statusCode).toBe(200);
+    expect((await fetch(url, { method: 'POST', headers: bearer(token) })).status).toBe(401);
+  } finally { finish('private'); }
+  expect(await pending).toMatchObject({ status: 'failed' });
+  const replaced = await t.issue();
+  expect(replaced.json().database_read).toBe(false);
+});
+
+it.each(['consent', 'connection', 'grant', 'schema'])('cancels a live read on %s withdrawal and retains its audit entry', async mode => {
+  const t = await withDatabases();
+  // Synthetic wire server: hold the first SELECT so revocation occurs inside the driver.
+  const mysql = (await import('mysql2')).default as any;
+  const seen: string[] = [];
+  const conns: any[] = [];
+  let release: (() => void) | undefined;
+  const server = mysql.createServer((conn: any) => {
+    conns.push(conn);
+    conn.serverHandshake({ protocolVersion: 10, serverVersion: '8.0.0-fake', connectionId: conns.length,
+      statusFlags: 2, characterSet: 8, capabilityFlags: 0xffffff,
+      authCallback: (_: unknown, done: () => void) => { done(); conn._resetSequenceId(); } });
+    const reply = () => { conn.writeOk(); conn._resetSequenceId(); };
+    conn.on('stmt_prepare', reply); // mysql2 routes SET SESSION here.
+    conn.on('error', () => {});
+    conn.on('query', (sql: string) => {
+      seen.push(sql);
+      if (/^SELECT/i.test(sql) && !release) release = reply;
+      else reply();
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanup.push(async () => {
+    for (const conn of conns) conn.stream.destroy();
+    await new Promise<void>(resolve => server.close(resolve));
+  });
+  const config = { id: 'staging', driver: 'mariadb', host: '127.0.0.1', port: server._server.address().port,
+    ssl: 'disable', database: 'app', access: 'all', agent: 'read-only' };
+  t.store.setKv('db_connections', JSON.stringify([config]));
+  const tool = mode === 'schema' ? 'db_schema' : 'db_query';
+  vi.spyOn(t.dispatcher, 'ask').mockImplementation(async (_, __, { queryMcp }) => {
+    const client = new Client({ name: 'fixture', version: '1' });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(queryMcp!.url), { requestInit: { headers: bearer(queryMcp!.token) } }));
+      await client.callTool({ name: tool, arguments: { connection: 'staging', ...(mode !== 'schema' && { sql: "SELECT 'private-literal'" }) } });
+      return 'private answer';
+    } finally { await client.close(); }
+  });
+  const pending = t.call('query', { question: 'Check staging' });
+  try {
+    await until(() => !!release);
+    if (mode === 'connection') t.store.setKv('db_connections', JSON.stringify([{ ...config, agent: 'off' }]));
+    else if (mode === 'grant') t.store.revokeWorkspaceGrant(t.user.id);
+    else await t.setRead(false);
+    await until(() => seen.includes('KILL QUERY 1'), 2000);
+  } finally {
+    // Simulate a reply racing cancellation. A schema read must not start the next catalog query.
+    release?.();
+    await pending;
+  }
+  expect(seen.filter(sql => /^SELECT/i.test(sql))).toHaveLength(1);
+  expect(await pending).not.toHaveProperty('result');
+  await until(() => readDbLog(t.store, 'staging').length > 0);
+  const audit = readDbLog(t.store, 'staging');
+  expect(audit).toHaveLength(1);
+  expect(audit[0]).toMatchObject({ who: 'sari', ok: false, error: 'cancelled', rows: 0 });
+  expect(JSON.stringify(audit)).not.toMatch(/private-literal|information_schema|private answer/);
 });

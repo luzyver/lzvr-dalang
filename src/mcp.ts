@@ -10,7 +10,7 @@ import { clickupWorkTools } from './clickup-work-tools.js';
 import type { Config } from './config.js';
 import { BACKUP_MAX_ROWS, backupWrite, createDbApproval, type DbBackup, type DbLogEntry, dbTarget, describeBackup, logDbQuery, readDbApprovals } from './database-routes.js';
 import {
-  agentRefusal, describeUnsafe, findUnsafe, type DbConnection, listDatabases, loadConnections, multiDatabase, onDatabase, QueryError, readSchema, runScript,
+  agentRefusal, describeUnsafe, findUnsafe, type DbConnection, listDatabases, loadConnections, multiDatabase, onDatabase, QueryError, agentSchema, runScript,
 } from './databases.js';
 import type { Dispatcher } from './dispatcher.js';
 import { createWorktreeChat, dropWorktrees } from './git-routes.js';
@@ -606,23 +606,7 @@ function databaseTools(server: McpServer, store: Store, push: Push, stateDir: st
     if (!c) return none(connection);
     try {
       const target = onDatabase(c, database);
-      const info = await readSchema(target, AGENT_DB_TIMEOUT_MS, schema);
-      let schemas = info.schemas.filter((s) => !schema || s.name === schema)
-        .map((s) => ({ ...s, tables: s.tables.filter((t) => !table || t.name.toLowerCase().includes(table.toLowerCase())) }))
-        .filter((s) => s.tables.length);
-      // A big database comes without columns: read them for the few schemas a table filter narrowed it to.
-      if (table && schemas.length <= 5 && schemas.some((s) => !s.loaded)) {
-        schemas = await Promise.all(schemas.map(async (s) => (s.loaded ? s : {
-          ...s, tables: (await readSchema(target, AGENT_DB_TIMEOUT_MS, s.name)).schemas[0]?.tables
-            .filter((t) => t.name.toLowerCase().includes(table.toLowerCase())) ?? [],
-        })));
-      }
-      const count = schemas.reduce((n, s) => n + s.tables.length, 0);
-      // A large answer lists only names; asking again with a schema or table gives the columns.
-      if (count > 150) return text({ note: `${count} tables: names only. Pass schema or table for their columns.`, schemas: schemas.map((s) => ({ name: s.name, tables: s.tables.map((t) => t.name) })) });
-      return text({ schemas: schemas.map((s) => ({ name: s.name, tables: s.tables.map((t) => ({
-        name: t.name, kind: t.kind, columns: t.columns.map((col) => `${col.name} ${col.type}${col.pk ? ' PK' : ''}${col.nullable ? '' : ' NOT NULL'}`),
-      })) })) });
+      return text(await agentSchema(target, AGENT_DB_TIMEOUT_MS, schema, table));
     } catch (e) { return fail((e as Error).message); }
   });
 

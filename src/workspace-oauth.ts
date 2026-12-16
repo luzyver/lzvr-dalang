@@ -36,7 +36,7 @@ const authorize = z.object({
 type Authorization = z.infer<typeof authorize>;
 interface Binding { user: string; revision: string | null }
 interface Pending { auth: Authorization; expires: number; binding?: Binding }
-interface Code extends Binding { auth: Authorization; expires: number; projects: string[] }
+interface Code extends Binding { auth: Authorization; expires: number; projects: string[]; databaseRead: boolean }
 interface Client { id: string; redirects: string; method: typeof methods[number]; secret_hash: string | null }
 interface Session { grant_hash: string; access_hash: string; refresh_until: number }
 
@@ -111,7 +111,9 @@ export function workspaceOAuthRoutes(app: FastifyInstance, store: Store, cfg: Co
     for (const [key, item] of codes) if (item.expires <= now) codes.delete(key);
     for (const [key, item] of limits) if (item.until <= now) limits.delete(key);
     db.prepare('DELETE FROM workspace_oauth_retired WHERE expires_at<=?').run(now);
-    db.prepare('DELETE FROM workspace_grants WHERE hash IN (SELECT grant_hash FROM workspace_oauth_sessions WHERE refresh_until<=?)').run(now);
+    if (db.prepare('DELETE FROM workspace_grants WHERE hash IN (SELECT grant_hash FROM workspace_oauth_sessions WHERE refresh_until<=?)').run(now).changes) {
+      store.workspaceAccessChanged();
+    }
     db.prepare('DELETE FROM workspace_oauth_clients WHERE created_at<? AND id NOT IN (SELECT client_id FROM workspace_oauth_sessions)').run(now - 90 * 86400_000);
   }, 60_000).unref();
   app.addHook('onClose', async () => { clearInterval(cleanup); pending.clear(); codes.clear(); });
@@ -174,7 +176,7 @@ export function workspaceOAuthRoutes(app: FastifyInstance, store: Store, cfg: Co
     const { user } = item.binding;
     if ((req.user!.id ?? 'owner') !== user || (req.headers.origin && req.headers.origin !== issuer)) return invalid(reply, 'Account or origin changed.', 403);
     const parsed = z.discriminatedUnion('approve', [
-      z.object({ approve: z.literal(true), project_ids: projectIds }), z.object({ approve: z.literal(false) }),
+      z.object({ approve: z.literal(true), project_ids: projectIds, database_read: z.boolean().default(false) }), z.object({ approve: z.literal(false) }),
     ]).safeParse(req.body);
     if (!parsed.success) return invalid(reply, 'Select at least one project.');
     if (!parsed.data.approve) {
@@ -185,7 +187,8 @@ export function workspaceOAuthRoutes(app: FastifyInstance, store: Store, cfg: Co
     if (!eligible(user, parsed.data.project_ids)) return invalid(reply, 'Project unavailable.', 404);
     pending.delete(req.params.id);
     const code = secret();
-    codes.set(sessionHash(code), { ...item.binding, auth: item.auth, projects: parsed.data.project_ids, expires: Date.now() + 60_000 });
+    codes.set(sessionHash(code), { ...item.binding, auth: item.auth, projects: parsed.data.project_ids,
+      databaseRead: parsed.data.database_read, expires: Date.now() + 60_000 });
     return redirect(item.auth, issuer, code);
   });
 
@@ -247,8 +250,8 @@ export function workspaceOAuthRoutes(app: FastifyInstance, store: Store, cfg: Co
       if (route === '/revoke') {
         if (!fields.token) return invalid(reply);
         const hash = sessionHash(fields.token);
-        db.prepare(`DELETE FROM workspace_grants WHERE hash IN (SELECT grant_hash FROM workspace_oauth_sessions
-          WHERE client_id=? AND resource=? AND (access_hash=? OR refresh_hash=?))`).run(client.id, resource, hash, hash);
+        if (db.prepare(`DELETE FROM workspace_grants WHERE hash IN (SELECT grant_hash FROM workspace_oauth_sessions
+          WHERE client_id=? AND resource=? AND (access_hash=? OR refresh_hash=?))`).run(client.id, resource, hash, hash).changes) store.workspaceAccessChanged();
         return reply.code(200).send({});
       }
       if (fields.resource !== resource) return invalid(reply, 'invalid_target');
@@ -264,7 +267,7 @@ export function workspaceOAuthRoutes(app: FastifyInstance, store: Store, cfg: Co
         codes.delete(key);
         const grant = sessionHash(secret());
         store.atomically(() => {
-          store.setWorkspaceGrant(code.user, grant, code.projects, 'oauth');
+          store.setWorkspaceGrant(code.user, grant, code.projects, 'oauth', code.databaseRead);
           tokens = issue(grant, client, Date.now() + refreshMs);
         });
       } else if (fields.grant_type === 'refresh_token') {
@@ -274,9 +277,9 @@ export function workspaceOAuthRoutes(app: FastifyInstance, store: Store, cfg: Co
             .get(hash, client.id, resource) as unknown as Session | undefined;
           if (!row) {
             // A consumed refresh token for this client invalidates only its own token family.
-            db.prepare(`DELETE FROM workspace_grants WHERE hash IN (SELECT s.grant_hash FROM workspace_oauth_used u
+            if (db.prepare(`DELETE FROM workspace_grants WHERE hash IN (SELECT s.grant_hash FROM workspace_oauth_used u
               JOIN workspace_oauth_sessions s ON s.grant_hash=u.grant_hash WHERE u.hash=? AND s.client_id=? AND s.resource=?)`)
-              .run(hash, client.id, resource);
+              .run(hash, client.id, resource).changes) store.workspaceAccessChanged();
             return;
           }
           if (row.refresh_until <= Date.now() + 1000) return;
