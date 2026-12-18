@@ -56,23 +56,51 @@ export const ui = {
   groupBy: signal(pref('dalang-group-by', 'project')),
 };
 
-/** Pins are shortcuts on this device only. They don't keep a chat from expiring. */
+/** Only confirmed pins for the signed-in account. The server protects the whole chat family. */
 export const pins = signal(new Set());
-const pinKey = (user) => `dalang-pins:${user.id ?? user.name}`;
 const orderKey = (user) => `dalang-project-order:${user.id ?? user.name}`;
 const projectOrder = signal([]);
 me.subscribe((user) => {
-  const saved = user && pref(pinKey(user), []);
-  pins.value = new Set(Array.isArray(saved) ? saved : []);
+  pins.value = new Set();
   const order = user && pref(orderKey(user), []);
   projectOrder.value = Array.isArray(order) ? order : [];
   ui.railId.value = null;
 });
-export function togglePin(id) {
+const savePin = (id, pinned) => api(`/api/conversations/${encodeURIComponent(id)}/pin`, { method: 'PUT', body: { pinned } });
+export const isPinned = (id, agents = []) => pins.value.has(id) || agents.some(c => pins.value.has(c.id));
+export async function togglePin(id, agents = []) {
+  const user = me.peek();
+  const pinned = !isPinned(id, agents);
+  await savePin(id, pinned);
+  if (user !== me.peek()) return;
   const next = new Set(pins.peek());
-  if (!next.delete(id)) next.add(id);
+  for (const key of pinned ? [id] : [id, ...agents.map(c => c.id)]) {
+    // A poll started before this write may still be reading another project.
+    if (latestLoad?.pending) latestLoad.pinChanges.set(key, pinned);
+    if (pinned) next.add(key);
+    else next.delete(key);
+  }
   pins.value = next;
-  if (me.peek()) keep(pinKey(me.peek()), [...next]);
+}
+
+/** Import device-only shortcuts once, retaining failed writes for the next refresh. */
+async function importPins(user, chats, confirmed) {
+  if (!user) return;
+  const key = `dalang-pins:${user.id ?? user.name}`;
+  const saved = pref(key, []);
+  if (!Array.isArray(saved) || !saved.length) return;
+  const visible = new Set(chats.map(c => c.id));
+  const pending = new Set(saved);
+  let failed = false;
+  await Promise.all([...pending].filter(id => visible.has(id)).map(async id => {
+    try {
+      if (!confirmed.has(id)) await savePin(id, true);
+      pending.delete(id);
+      confirmed.add(id);
+    } catch { failed = true; }
+  }));
+  keep(key, [...pending]);
+  if (failed && me.peek() === user) toast('Some old pins couldn’t be saved. Those chats may still expire. Retrying on refresh.', 'err');
 }
 
 /** Sort only the sidebar. New projects follow saved ones in server order. */
@@ -221,7 +249,7 @@ export function beginProjectLoad() {
 let latestLoad;
 export function loadProjects({ poll = false } = {}) {
   if (poll && latestLoad?.pending && latestLoad.user === me.peek()) return latestLoad.promise;
-  const request = { user: me.peek(), pending: true };
+  const request = { user: me.peek(), pending: true, pinChanges: new Map() };
   latestLoad = request;
   request.promise = readProjects(request).finally(() => { request.pending = false; });
   return request.promise;
@@ -252,12 +280,21 @@ async function readProjects(request) {
     if (current()) throw error;
   }
   if (!current()) return latestLoad.user === request.user && latestLoad !== request ? latestLoad.promise : undefined;
+  const chats = entries.flatMap(([, list]) => list);
+  const confirmed = new Set(chats.filter(c => c.pinned).map(c => c.id));
+  await importPins(request.user, chats, confirmed);
+  if (!current()) return latestLoad.user === request.user && latestLoad !== request ? latestLoad.promise : undefined;
+  for (const [id, pinned] of request.pinChanges) {
+    if (pinned) confirmed.add(id);
+    else confirmed.delete(id);
+  }
   batch(() => {
+    pins.value = confirmed;
     projects.value = list;
     convs.value = new Map(entries);
     now.value = Date.now();
     projectPhase.value = 'ready';
-    if (!seen.value) { seen.value = {}; markSeen(entries.flatMap(([, l]) => l)); }
+    if (!seen.value) { seen.value = {}; markSeen(chats); }
   });
   // The open chat is gone (deleted elsewhere, or its project removed); the one in view is read as it changes.
   const r = route.value;

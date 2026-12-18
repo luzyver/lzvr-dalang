@@ -11,7 +11,7 @@ import { ProjectButtons, projectMark, projectGlyph } from './project-rail.js';
 import { AsyncButton, confirmDialog, Field, Icon, Logo, Menu, MenuItem, Modal, Seg } from './ui.js';
 import {
   approvals, personalApprovals, dbApprovals, sshApprovals, goHome, guarded, isOwner, loadAccountLists, loadProjects, me, newChat, openChat, openSettings, openSqlEditor, openView, railProjects, route,
-  pins, projectPhase, selectProject, setGroupBy, togglePin, toggleCollapsed, toggleInspector, toggleSidebar, ui,
+  isPinned, projectPhase, selectProject, setGroupBy, togglePin, toggleCollapsed, toggleInspector, toggleSidebar, ui,
 } from './store.js';
 import { openProjectSettings } from './project-settings.js';
 import { scheduleCount } from './schedules.js';
@@ -105,10 +105,9 @@ function ChatRow({ c, active, agents = [], project, why, archived = false }) {
   const archiveBlocked = !archived && !canArchive(c, agents);
   const move = guarded(async () => {
     await api(`/api/conversations/${c.id}/archive`, { method: 'PUT', body: { archived: !archived } });
-    if (!archived && pins.peek().has(c.id)) togglePin(c.id);
     await loadProjects();
   });
-  const pinned = pins.value.has(c.id);
+  const pinned = isPinned(c.id, agents);
   const unread = isUnread(c);
   const status = why ? WHY[why].label : unread ? 'New answer' : c.status;
   const n = agents.length;
@@ -128,11 +127,11 @@ function ChatRow({ c, active, agents = [], project, why, archived = false }) {
       title=${`${n} agent${n > 1 ? 's' : ''}${busy ? `, ${busy} running` : ''}: click to show them`}
       aria-label=${`Show ${n} agents for ${title}`}><${Icon} name="bot" class="tiny" />${n}</button>`}
     <${Menu} label=${`Chat options for ${title}`} buttonClass="sm row-action">
-      <${MenuItem} icon=${pinned ? 'x' : 'pin'} onClick=${() => togglePin(c.id)}
-        title="A shortcut on this device. Archived chats still expire.">${pinned ? 'Unpin chat' : 'Pin chat'}<//>
+      <${MenuItem} icon=${pinned ? 'x' : 'pin'} onClick=${guarded(() => togglePin(c.id, agents))}
+        title=${pinned ? 'Resume normal archive and cleanup rules' : 'Keep this chat out of Archive and protect it from automatic deletion'}>${pinned ? 'Unpin chat' : 'Pin chat'}<//>
       <${MenuItem} icon=${archived ? 'undo-2' : 'archive'} disabled=${archiveBlocked}
         title=${archiveBlocked ? 'Available when the chat and its agents finish running and approvals are resolved' : undefined}
-        onClick=${move}>${archived ? 'Restore chat' : 'Move to archive'}<//>
+        onClick=${move}>${archived ? 'Restore chat' : pinned ? 'Unpin and archive' : 'Move to archive'}<//>
       <${MenuItem} icon="trash-2" danger onClick=${remove}>Delete chat<//>
     <//>
   </div>`;
@@ -256,7 +255,7 @@ function ArchiveList({ query }) {
     ${!groups.length && html`<p class="side-empty">${searching ? 'No matching chats or projects.' : 'No archived chats yet.'}</p>`}
     ${!searching && html`<details class="archive-policy">
       <summary><${Icon} name="info" />Auto-delete rules<${Icon} name="chevron-down" class="tiny" /></summary>
-      <p>Chats move here after 3 idle hours. Daily cleanup can permanently delete completed chats and chats idle for more than 10 days.</p>
+      <p>Chats move here after 3 idle hours. Daily cleanup can permanently delete completed chats and chats idle for more than 10 days. Pin a chat to keep it active and safe from automatic deletion.</p>
     </details>`}
   `;
 }

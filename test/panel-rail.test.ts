@@ -143,20 +143,68 @@ describe('Project rail', () => {
     expect(inbox.railProject.value).toBeUndefined();
   });
 
-  it('uses local days and includes pinned archive shortcuts without changing archive policy', () => {
-    store.togglePin('recent');
-    store.togglePin('old');
+  it('keeps pinned chats active past the idle limit and resumes archiving on unpin', async () => {
+    const fetch = vi.fn(async (_path: string, _options: RequestInit) => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    await store.togglePin('recent');
+    await store.togglePin('old');
+    expect(fetch).toHaveBeenLastCalledWith('/api/conversations/old/pin', expect.objectContaining({ method: 'PUT', body: '{"pinned":true}' }));
     const groups = (q = '') => inbox.projectGroups('a', q).map(([name, rows]: [string, any[]]) => [name, rows.map(x => x.conv.id)]);
     expect(groups()).toEqual([['Pinned', ['recent', 'old']], ['Yesterday', ['yesterday']], ['Earlier', ['early']]]);
-    expect(inbox.chatLists.value.archived.map((x: any) => x.conv.id)).toEqual(['old']);
+    expect(inbox.chatLists.value.archived).toEqual([]);
+    expect(inbox.mobileInbox('a', 'all').pinned.find((x: any) => x.conv.id === 'old').archived).toBe(false);
     expect(groups('  CODE ')).toEqual([['Pinned', ['recent']]]);
     expect(groups('missing')).toEqual([]);
-    store.togglePin('recent');
+    await store.togglePin('recent');
     expect(groups()[1]).toEqual(['Today', ['recent']]);
+    await store.togglePin('old');
+    expect(inbox.chatLists.value.archived.map((x: any) => x.conv.id)).toEqual(['old']);
+  });
+
+  it('shows an agent pin on its parent when that project becomes visible again', async () => {
+    store.pins.value = new Set(['agent']);
+    expect(inbox.mobileInbox('a', 'all').pinned.map((x: any) => x.conv.id)).toEqual(['recent']);
+    expect(inbox.projectGroups('a')[0][0]).toBe('Pinned');
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 204 }));
+    await store.togglePin('recent', [{ id: 'agent' }]);
+    expect(store.pins.value.size).toBe(0);
+  });
+
+  it('keeps confirmed pins across stale polls and failed unpin requests', async () => {
+    let finish!: (res: Response) => void;
+    vi.stubGlobal('fetch', async (path: string) => {
+      if (path === '/api/projects') return Response.json([{ id: 'a' }]);
+      if (path.endsWith('/pin')) return new Response(null, { status: 204 });
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const poll = store.loadProjects({ poll: true });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await store.togglePin('old');
+    finish(Response.json([{ id: 'old', pinned: false }]));
+    await poll;
+    expect(store.pins.value.has('old')).toBe(true);
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }));
+    await expect(store.togglePin('old')).rejects.toThrow();
+    expect(store.pins.value.has('old')).toBe(true);
+  });
+
+  it('imports visible browser pins once and reads the account pins on subsequent loads', async () => {
+    storage.set('dalang-pins:rani', JSON.stringify(['old', 'gone']));
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
+      if (options.method === 'PUT') {
+        writes.push(path);
+        return new Response(null, { status: 204 });
+      }
+      return Response.json(path === '/api/projects' ? [{ id: 'a' }] : [{ id: 'old', pinned: false }, { id: 'new', pinned: true }]);
+    });
+    await store.loadProjects();
+    expect([...store.pins.value].sort()).toEqual(['new', 'old']);
+    await store.loadProjects();
+    expect(writes).toEqual(['/api/conversations/old/pin']);
+    expect([...store.pins.value]).toEqual(['new']);
     store.me.value = { id: 'another' };
     expect(store.pins.value.size).toBe(0);
-    store.me.value = { id: 'rani' };
-    expect([...store.pins.value]).toEqual(['old']);
   });
 
   it('opens workspace sections together and reveals shortcuts even on repeated requests', () => {

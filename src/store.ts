@@ -290,6 +290,15 @@ export class Store {
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
     this.db.exec(SCHEMA);
     this.atomically(() => {
+      if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_pins'").get()) {
+        this.db.exec(`CREATE TABLE conversation_pins (
+          conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+          user_key TEXT NOT NULL, PRIMARY KEY(conversation_id, user_key))`);
+        // The first startup sweep precedes sign-in. Give older browsers time to send their local pins.
+        if (this.db.prepare('SELECT 1 FROM conversations LIMIT 1').get()) {
+          this.setKv('pin_import_until', String(Date.now() + 86_400_000));
+        }
+      }
       // The old grant's project was a cascading FK. Rebuild both tables together, copying ciphertext unchanged.
       const legacy = this.db.prepare("SELECT 1 FROM pragma_table_info('workspace_grants') WHERE name='project'").get();
       if (legacy) {
@@ -530,6 +539,7 @@ export class Store {
     // Only once a user really went: 'owner' (whose memories are kept under that key) has no row and must not lose them.
     const deleted = Number(this.run('DELETE FROM users WHERE id=?', id).changes) > 0;
     if (deleted) {
+      this.run('DELETE FROM conversation_pins WHERE user_key=?', id);
       this.run('DELETE FROM memories WHERE user_key=?', id); this.run('DELETE FROM push_subs WHERE user_key=?', id);
       for (const p of this.listProjects()) if (p.members.includes(id)) this.setProjectAccess(p.id, p.access, p.members.filter((m) => m !== id));
     }
@@ -918,17 +928,29 @@ export class Store {
   listConversations(projectId: string): Conversation[] {
     return this.all(`SELECT c.*, ${TITLE} AS title, ${LAST_AT} AS last_at, ${LAST_TURN} AS last_turn FROM conversations c WHERE project_id=? ORDER BY c.rowid`, projectId);
   }
+  pinnedIds(projectId: string, userKey: string): Set<string> {
+    const rows = this.all<{ id: string }>(`SELECT c.id FROM conversations c JOIN conversation_pins p
+      ON p.conversation_id=c.id WHERE c.project_id=? AND p.user_key=?`, projectId, userKey);
+    return new Set(rows.map(c => c.id));
+  }
+  setPinned(id: string, userKey: string, pinned: boolean): void {
+    this.run(pinned
+      ? 'INSERT OR IGNORE INTO conversation_pins(conversation_id,user_key) VALUES (?,?)'
+      : 'DELETE FROM conversation_pins WHERE conversation_id=? AND user_key=?', id, userKey);
+  }
   /** Roots visible in the archive across all projects, including chats whose parent was removed. */
   chatRootIds(): string[] {
     return this.all<{ id: string }>(`SELECT c.id FROM conversations c
       WHERE c.parent='' OR NOT EXISTS (SELECT 1 FROM conversations p WHERE p.id=c.parent)`).map(c => c.id);
   }
   /** Current family and latest turn state, read together before a retention decision. */
-  archiveFamily(id: string): Conversation[] {
+  archiveFamily(id: string): (Conversation & { has_pin: number })[] {
     return this.all(`WITH RECURSIVE family(id) AS (
       SELECT c.id FROM conversations c WHERE c.id=? AND NOT EXISTS (SELECT 1 FROM conversations p WHERE p.id=c.parent)
       UNION SELECT c.id FROM conversations c JOIN family f ON c.parent=f.id)
-      SELECT c.*, ${LAST_AT} AS last_at, ${LAST_TURN} AS last_turn FROM conversations c JOIN family f ON c.id=f.id
+      SELECT c.*, ${LAST_AT} AS last_at, ${LAST_TURN} AS last_turn,
+        EXISTS(SELECT 1 FROM conversation_pins p WHERE p.conversation_id=c.id) AS has_pin
+      FROM conversations c JOIN family f ON c.id=f.id
       ORDER BY c.id<>?, c.rowid`, id, id);
   }
   /** The sub-agents a chat's agent started (that still exist); its automatic reviewer does not count. */

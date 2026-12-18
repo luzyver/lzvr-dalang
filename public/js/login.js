@@ -1,10 +1,8 @@
-// The sign-in screen: a code mailed to your email.
-// The access token stays as a fallback for when the mailer is not set up.
-import { useEffect, useState } from '../vendor/preact-hooks.js';
+import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { publicApi, tokenStore } from './api.js';
-import { Logo, BusyDots } from './ui.js';
-import { loginMessage, startSession } from './session.js';
+import { Icon, Logo, BusyDots } from './ui.js';
+import { loginMessage, loginMethods, startSession } from './session.js';
 
 export async function checkLoginToken(token) {
   // Not api(): a 401 there would rebuild this screen and lose the message below.
@@ -17,100 +15,154 @@ export async function checkLoginToken(token) {
 }
 
 export function Login() {
+  const [methods, setMethods] = useState(loginMethods.peek());
+  const [step, setStep] = useState(methods && !methods.email ? 'token' : 'email');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
-  const [sent, setSent] = useState(false); // a code went out: the button says Resend and the hint shows
-  const [cooldown, setCooldown] = useState(0);
   const [token, setToken] = useState('');
-  const [useToken, setUseToken] = useState(false);
+  const [revealed, setRevealed] = useState(false);
   const [error, setError] = useState(loginMessage.value);
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState({ email: true });
-  useEffect(() => {
-    publicApi('/api/auth/status').then((s) => {
-      // Only bootSession may start anonymously. A rejected login must stay on this screen.
-      setStatus(s);
-      if (!s.email) setUseToken(true);
-    }).catch(() => {});
-  }, []);
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const t = setTimeout(() => setCooldown(cooldown - 1), 1000);
-    return () => clearTimeout(t);
-  }, [cooldown]);
+  const [busy, setBusy] = useState('');
+  const [delivery, setDelivery] = useState(null);
+  const [now, setNow] = useState(Date.now);
+  const input = useRef(null);
+  const address = email.trim();
+  const remaining = delivery ? Math.max(0, Math.ceil((delivery.until - now) / 1000)) : 0;
+  const wait = delivery?.address === address.toLowerCase() ? remaining : 0;
+  const verifying = step === 'code';
+  const usingToken = step === 'token';
 
-  const run = async (fn) => {
-    setBusy(true);
+  // Boot already checked the available methods unless we got here from a signed-in session.
+  useEffect(() => {
+    if (methods) return;
+    let current = true;
+    publicApi('/api/auth/status').catch(() => ({ email: true })).then(s => {
+      if (!current) return;
+      if (!s.email) setStep('token');
+      setMethods(s);
+    });
+    return () => { current = false; };
+  }, [methods]);
+  useEffect(() => {
+    if (!remaining) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [!!remaining]);
+  useLayoutEffect(() => {
+    // Don't open the soft keyboard on arrival. A requested code is ready for autofill.
+    if (verifying || matchMedia('(pointer: fine)').matches) input.current?.focus();
+  }, [step, methods]);
+
+  const changeStep = (next) => {
     setError('');
-    try { await fn(); } catch (e) { setError(e.message); }
-    setBusy(false);
+    setCode('');
+    setRevealed(false);
+    if (next !== 'token') setToken('');
+    setStep(next);
   };
-  const sendCode = () => {
-    if (!email.trim() || cooldown > 0) return;
-    run(async () => {
-      try {
-        const r = await publicApi('/api/auth/otp/request', { email: email.trim() });
-        setSent(true);
-        setCooldown(r.cooldown || 60);
-        document.getElementById('login-code')?.focus();
-      } catch (err) {
-        const wait = /wait (\d+)s/.exec(err.message);
-        if (wait) { setSent(true); setCooldown(Number(wait[1])); }
-        throw err;
+  const run = async (action, fn) => {
+    if (busy) return;
+    setBusy(action);
+    setError('');
+    try { await fn(); }
+    catch (e) {
+      setError(e.message);
+      if (verifying && action === 'verify') input.current?.select();
+    }
+    finally { setBusy(''); }
+  };
+  const sendCode = () => run('send', async () => {
+    let cooldown;
+    try {
+      const result = await publicApi('/api/auth/otp/request', { email: address });
+      cooldown = result.cooldown || 60;
+    } catch (e) {
+      const retry = /wait (\d+)s/.exec(e.message);
+      if (!retry) throw e;
+      cooldown = Number(retry[1]);
+    }
+    const time = Date.now();
+    setNow(time);
+    setDelivery({ address: address.toLowerCase(), until: time + cooldown * 1000 });
+    changeStep('code');
+    if (verifying) input.current?.focus();
+  });
+  const submit = (e) => {
+    e.preventDefault();
+    if (busy) return;
+    if (step === 'email') {
+      if (wait || e.submitter?.value === 'existing') changeStep('code');
+      else sendCode();
+      return;
+    }
+    if (usingToken && !token.trim()) { setError('Enter your access token.'); return; }
+    if (verifying && code.length !== 6) return;
+    run('verify', async () => {
+      if (usingToken) {
+        await checkLoginToken(token.trim());
+        tokenStore.set(token.trim());
+      } else {
+        const result = await publicApi('/api/auth/otp/verify', { email: address, code }).catch(err => {
+          if (/too many|429/i.test(err.message)) throw new Error('Too many attempts. Wait a minute and try again.');
+          if (/wrong or expired/i.test(err.message)) throw new Error('Wrong or expired code. Check the digits or request a new code.');
+          throw new Error('Could not verify the code. Check your connection and try again.');
+        });
+        tokenStore.set(result.token);
       }
-    });
-  };
-  const verify = (e) => {
-    e.preventDefault();
-    if (!code.trim()) return;
-    run(async () => {
-      const r = await publicApi('/api/auth/otp/verify', { email: email.trim(), code: code.trim() }).catch((err) => {
-        throw new Error(/too many|429/i.test(err.message) ? 'Too many attempts, wait a minute' : 'Wrong or expired code');
-      });
-      tokenStore.set(r.token);
-      startSession();
-    });
-  };
-  const signInToken = (e) => {
-    e.preventDefault();
-    const t = token.trim();
-    if (!t) return;
-    run(async () => {
-      await checkLoginToken(t);
-      tokenStore.set(t);
-      startSession();
+      await startSession();
     });
   };
 
-  // One form: Send code mails the code, Sign in (or Enter) trades it in.
-  const emailForm = html`<form class="login-fields" onSubmit=${verify}>
-      <label class="field"><span class="field-label">Email</span>
-        <input type="email" autocomplete="email" autofocus value=${email} onInput=${(e) => setEmail(e.currentTarget.value)}
-          onKeyDown=${(e) => { if (e.key === 'Enter' && code.length !== 6) { e.preventDefault(); sendCode(); } }} /></label>
-      <div class="field"><label class="field-label" for="login-code">Code</label>
-        <div class="login-send">
-          <input id="login-code" class="mono" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digits" value=${code}
-            onInput=${(e) => setCode(e.currentTarget.value.replace(/\D/g, ''))} />
-          <button class="btn" type="button" disabled=${busy || cooldown > 0 || !email.trim()} onClick=${sendCode}>
-            ${cooldown > 0 ? `Resend (${cooldown}s)` : sent ? 'Resend' : 'Send code'}</button>
-        </div>
-        ${sent && html`<span class="field-hint">If ${email.trim()} may sign in, a code is on its way. It is valid for 5 minutes.</span>`}</div>
-      <button class="btn primary lg" type="submit" disabled=${busy || !email.trim() || code.length !== 6}>${busy && html`<${BusyDots} />`}Sign in</button>
-    </form>`;
-  const tokenForm = html`<form class="login-fields" onSubmit=${signInToken}>
-      <label class="field"><span class="field-label">Access token</span>
-        <input type="password" autocomplete="current-password" autofocus value=${token} onInput=${(e) => setToken(e.currentTarget.value)} /></label>
-      <button class="btn primary lg" type="submit" disabled=${busy}>${busy && html`<${BusyDots} />`}Sign in</button>
-    </form>`;
-
-  return html`<div class="login-screen">
-    <div class="login">
-      <${Logo} size=${44} />
-      <div><h1>Sign in to Dalang</h1><p class="dim">The control room for your coding agents.</p></div>
-      ${useToken ? tokenForm : emailForm}
-      ${status.email && html`<button class="btn ghost sm" type="button" onClick=${() => { setUseToken(!useToken); setError(''); }}>
-        ${useToken ? 'Sign in with email' : 'Use an access token'}</button>`}
-      <div class="form-error" role="alert">${error}</div>
+  const field = usingToken ? 'Access token' : verifying ? 'Verification code' : 'Email address';
+  const action = busy === 'verify' ? 'Signing in…' : usingToken || verifying ? 'Sign in'
+    : busy === 'send' ? 'Sending code…' : wait ? 'Enter code' : 'Send code';
+  const edit = (setValue, value) => { setValue(value); setError(''); };
+  return html`<main class="sign-in">
+    <div class="sign-in-content">
+      <div class="sign-in-brand"><${Logo} size=${36} />Dalang</div>
+      <section class="sign-in-panel" aria-labelledby="login-title">
+        <h1 id="login-title">${verifying ? 'Check your email' : 'Sign in'}</h1>
+        ${!methods ? html`<div class="sign-in-loading" aria-busy="true" aria-label="Loading sign-in options"><span/><span/><span/></div>` : html`
+          <p class="sign-in-intro">${verifying ? html`Enter the 6-digit code for <strong>${address}</strong>. Codes expire after 5 minutes.`
+            : usingToken ? 'Enter your personal access token.' : 'We’ll email you a 6-digit code.'}</p>
+          ${methods.email && !verifying && html`<div class="sign-in-methods" role="group" aria-label="Sign-in method">
+            ${[['email', 'mail', 'Email'], ['token', 'key-round', 'Access token']].map(([key, icon, label]) => html`
+              <button key=${key} type="button" aria-pressed=${step === key} disabled=${!!busy}
+                onClick=${() => { if (step !== key) changeStep(key); }}><${Icon} name=${icon} />${label}</button>`)}
+          </div>`}
+          <form key=${step} class="sign-in-form" onSubmit=${submit}>
+            <div class="sign-in-field">
+              <div class="sign-in-label">
+                <label for=${'login-' + step}>${field}</label>
+                ${verifying && html`<button type="button" disabled=${!!busy} onClick=${() => changeStep('email')}>Change email</button>`}
+              </div>
+              <div class="sign-in-input">
+                <input id=${'login-' + step} ref=${input} required readOnly=${!!busy}
+                  type=${usingToken ? (revealed ? 'text' : 'password') : verifying ? 'text' : 'email'}
+                  inputmode=${usingToken ? 'text' : verifying ? 'numeric' : 'email'}
+                  autocomplete=${usingToken ? 'current-password' : verifying ? 'one-time-code' : 'email'}
+                  autocapitalize="none" spellcheck="false" maxlength=${step === 'email' ? 254 : undefined}
+                  placeholder=${usingToken ? 'Paste your access token' : verifying ? '000000' : 'you@example.com'}
+                  value=${usingToken ? token : verifying ? code : email}
+                  aria-invalid=${!!error} aria-describedby=${error ? 'login-error' : undefined}
+                  onInput=${(e) => {
+                    const el = e.currentTarget;
+                    if (verifying) el.value = el.value.replace(/\D/g, '').slice(0, 6);
+                    edit(usingToken ? setToken : verifying ? setCode : setEmail, el.value);
+                  }} />
+                ${usingToken && html`<button class="icon-btn" type="button" aria-label=${revealed ? 'Hide token' : 'Show token'}
+                  onClick=${() => setRevealed(!revealed)}><${Icon} name=${revealed ? 'eye-off' : 'eye'} /></button>`}
+              </div>
+              <div id="login-error" role="alert" class="form-error">${error}</div>
+            </div>
+            <button class="btn primary sign-in-submit" type="submit" disabled=${!!busy || (verifying && code.length !== 6)}>
+              ${busy && !(verifying && busy === 'send') && html`<${BusyDots} />`}${action}${!busy && html`<${Icon} name="arrow-up" />`}</button>
+            ${verifying ? html`<button class="sign-in-link" type="button" disabled=${!!busy || wait > 0} onClick=${sendCode}>
+              ${busy === 'send' ? 'Sending code…' : wait ? 'Resend code in ' + wait + 's' : 'Resend code'}</button>`
+              : !usingToken && !wait && html`<button class="sign-in-link" type="submit" value="existing" disabled=${!!busy}>I already have a code</button>`}
+          </form>
+        `}
+      </section>
     </div>
-  </div>`;
+  </main>`;
 }

@@ -1,7 +1,7 @@
 // Chats across projects by what they need from a person: waiting on an approval, failed, finished with an answer not
 // read yet, running, or nothing for a while (archived). The sidebar's lists and the overview on Home read these.
 import { computed } from '../vendor/signals.js';
-import { approvals, personalApprovals, dbApprovals, now, pins, railProjects, ui, route, seen, sshApprovals } from './store.js';
+import { approvals, personalApprovals, dbApprovals, now, isPinned, railProjects, ui, route, seen, sshApprovals } from './store.js';
 import { descendants, family, isTop, rootOf } from './chat-family.js';
 import { toDate } from './format.js';
 
@@ -64,15 +64,15 @@ const waitingAll = (x) => [x.conv, ...x.agents].reduce((n, c) => n + (waitingIn.
 
 const ORDER = { approval: 0, failed: 1, unread: 2 };
 
-/** Keep recent activity chronological, including archived pins as shortcuts in All chats. */
+/** Keep recent activity chronological, with pinned chats in their own group. */
 export function mobileInbox(projectId, filter) {
   const result = { pinned: [], recent: [], attention: 0, running: 0 };
   for (const x of allChats.value) {
     if (projectId && x.project.id !== projectId) continue;
-    const pinned = pins.value.has(x.conv.id);
+    const pinned = isPinned(x.conv.id, x.agents);
     const archived = isArchived(x);
-    if (archived && (!pinned || filter !== 'all')) continue;
-    const why = archived ? '' : needs(x.conv, x.agents);
+    if (archived) continue;
+    const why = needs(x.conv, x.agents);
     const running = !why && (x.conv.status === 'running' || x.agents.some(a => a.status === 'running'));
     if (why) result.attention++;
     if (running) result.running++;
@@ -89,7 +89,7 @@ export const canArchive = (conv, agents) =>
  * New activity in the family brings an archived chat back. Restoring an idle chat restarts its three-hour window.
  */
 export function isArchived(x) {
-  if (!canArchive(x.conv, x.agents)) return false;
+  if (isPinned(x.conv.id, x.agents) || !canArchive(x.conv, x.agents)) return false;
   const restored = [x.conv, ...x.agents].reduce((last, c) => c.restored_at > last ? c.restored_at : last, '');
   const restoredAt = toDate(restored);
   if (restoredAt && now.value - restoredAt.getTime() < ARCHIVE_AFTER) return false;
@@ -134,7 +134,7 @@ export function projectGroups(id, query = '') {
   for (const x of allChats.value) {
     if (x.project.id !== id || !(x.conv.title || 'New chat').toLowerCase().includes(term)) continue;
     const archived = isArchived(x);
-    if (pins.value.has(x.conv.id)) groups.Pinned.push({ ...x, archived });
+    if (isPinned(x.conv.id, x.agents)) groups.Pinned.push({ ...x, archived });
     else if (!archived) {
       const day = toDate(x.at)?.toDateString();
       const key = day === today.toDateString() ? 'Today' : day === yesterday.toDateString() ? 'Yesterday' : 'Earlier';

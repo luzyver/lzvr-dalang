@@ -18,7 +18,7 @@ import { CUSTOM_SKILL_NAME, type CustomSkill } from './skills.js';
 import { isDocx, TEMPLATE_NAME, templateWorkDir } from './templates.js';
 import { clickupApprovalRoutes, forgetClickUpApprovals, isUnresolvedClickUpApproval, readClickUpApprovals } from './clickup-approvals.js';
 import { clickupClient, clickupRoutes, clickupSend, forgetClickUp } from './clickup-routes.js';
-import { memoryRoutes } from './memory.js';
+import { memoryRoutes, userKeyOf } from './memory.js';
 import type { Config } from './config.js';
 import type { Dispatcher } from './dispatcher.js';
 import { git as gitCmd, gitContext, GitError } from './git.js';
@@ -749,8 +749,11 @@ export function buildApp(
     return reply.code(204).send();
   });
 
-  app.get<{ Params: { id: string } }>('/api/projects/:id/conversations', (req, reply) =>
-    store.getProject(req.params.id) ? store.listConversations(req.params.id) : notFound(reply));
+  app.get<{ Params: { id: string } }>('/api/projects/:id/conversations', (req, reply) => {
+    if (!store.getProject(req.params.id)) return notFound(reply);
+    const pins = store.pinnedIds(req.params.id, userKeyOf(req.user!));
+    return store.listConversations(req.params.id).map(c => ({ ...c, pinned: pins.has(c.id) }));
+  });
 
   app.post<{ Params: { id: string }; Body: { worktree?: boolean } | undefined }>('/api/projects/:id/conversations', async (req, reply) => {
     const project = store.getProject(req.params.id);
@@ -770,19 +773,43 @@ export function buildApp(
 
   app.get<{ Querystring: { backend?: string } }>('/api/models', (req) => dispatcher.models(backendOf(req.query.backend)));
 
+  // An agent pinned when its parent was inaccessible now appears under that parent.
+  // Follow only the branches shown together in this person's sidebar.
+  const unpinVisible = (user: AuthUser, family: Conversation[]) => {
+    const allowed = openable(user);
+    const visible = new Set<string>();
+    for (const c of family) {
+      if (c !== family[0] && (!visible.has(c.parent) || !allowed.has(c.project_id))) continue;
+      visible.add(c.id);
+      store.setPinned(c.id, userKeyOf(user), false);
+    }
+  };
+
+  app.put<{ Params: { id: string }; Body: { pinned: boolean } }>('/api/conversations/:id/pin', {
+    schema: { body: { type: 'object', required: ['pinned'], additionalProperties: false,
+      properties: { pinned: { type: 'boolean' } } } },
+  }, (req, reply) => {
+    const conv = store.getConversation(req.params.id);
+    if (!conv) return notFound(reply);
+    if (req.body.pinned) store.setPinned(conv.id, userKeyOf(req.user!), true);
+    else store.atomically(() => unpinVisible(req.user!, [conv, ...store.listDescendants(conv.id)]));
+    return reply.code(204).send();
+  });
+
   app.put<{ Params: { id: string }; Body: { archived: boolean } }>('/api/conversations/:id/archive', {
     schema: { body: { type: 'object', required: ['archived'], additionalProperties: false,
       properties: { archived: { type: 'boolean' } } } },
   }, (req, reply) => {
     const conv = store.getConversation(req.params.id);
     if (!conv) return notFound(reply);
-    if (req.body.archived) {
-      const family = [conv, ...store.listDescendants(conv.id)];
-      if (archiveBlocked(family)) {
-        return reply.code(409).send({ error: 'This chat or one of its agents is running or has an unresolved approval.' });
-      }
+    const family = req.body.archived ? [conv, ...store.listDescendants(conv.id)] : null;
+    if (family && archiveBlocked(family)) {
+      return reply.code(409).send({ error: 'This chat or one of its agents is running or has an unresolved approval.' });
     }
-    store.setArchived(conv.id, req.body.archived);
+    store.atomically(() => {
+      store.setArchived(conv.id, req.body.archived);
+      if (family) unpinVisible(req.user!, family);
+    });
     return reply.code(204).send();
   });
 

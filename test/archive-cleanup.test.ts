@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AUTH, until } from './helpers.js';
 import { setupApp } from './setup-app.js';
@@ -21,6 +22,57 @@ function setup() {
     chats => { for (const c of chats) store.deleteConversation(c.id); });
   return { store, root, start, create, ask, job };
 }
+
+it('allows a day for browser pin imports on upgrade, without extending it on restart', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'dalang-pins-')), 'state.db');
+  const old = new Store(file);
+  const project = old.createProject('Archive', '/tmp');
+  const keep = old.createConversation(project.id);
+  const expire = old.createConversation(project.id);
+  old.db.exec('DROP TABLE IF EXISTS conversation_pins');
+  old.db.close();
+  const upgraded = new Store(file);
+  const now = Date.now();
+  const sweep = (store: Store, time: number) => new ArchiveCleanup(store, () => false, async () => 'DONE',
+    chats => { for (const c of chats) store.deleteConversation(c.id); }).tick(time);
+  try {
+    for (const c of [keep, expire]) upgraded.setArchived(c.id, true);
+    for (const c of [keep, expire]) upgraded.db.prepare("UPDATE conversations SET created_at='2001-01-01 00:00:00' WHERE id=?").run(c.id);
+    await sweep(upgraded, now);
+    expect(upgraded.getConversation(keep.id)).toBeTruthy();
+    upgraded.setPinned(keep.id, 'owner', true);
+  } finally { upgraded.db.close(); }
+  const reopened = new Store(file);
+  try {
+    await sweep(reopened, now + 86_400_000);
+    expect(reopened.getConversation(keep.id)).toBeTruthy();
+    expect(reopened.getConversation(expire.id)).toBeNull();
+  } finally { reopened.db.close(); }
+});
+
+it('skips AI and expiry until the last person unpins the chat family', async () => {
+  const { store, root, start, ask, job, create } = setup();
+  const child = create(root.id);
+  store.setPinned(root.id, 'owner', true);
+  await job.tick(start + 86_400_000);
+  expect(ask).not.toHaveBeenCalled();
+  store.setPinned(child.id, 'member', true);
+  store.setPinned(root.id, 'owner', false);
+  await job.tick(start + 11 * 86_400_000);
+  expect(store.getConversation(root.id)).toBeTruthy();
+  expect(store.getConversation(child.id)).toBeTruthy();
+  store.setPinned(child.id, 'member', false);
+  await job.tick(start + 12 * 86_400_000);
+  expect(store.getConversation(root.id)).toBeNull();
+});
+
+it('discards a DONE verdict if someone pinned the chat during review', async () => {
+  const { store, root, start, ask, job } = setup();
+  ask.mockImplementationOnce(async () => { store.setPinned(root.id, 'owner', true); return 'DONE'; });
+  await job.tick(start + 86_400_000);
+  expect(ask).toHaveBeenCalledOnce();
+  expect(store.getConversation(root.id)).toBeTruthy();
+});
 
 it('reviews archived chats once per day and only accepts a definite completion', async () => {
   const { store, root, start, ask, job } = setup();

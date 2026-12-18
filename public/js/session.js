@@ -9,6 +9,7 @@ export const workspaceConsentId = /^#workspace-connect=([\w-]{43})$/.exec(global
 /** 'checking' (a stored token is being tried, or whether one is needed at all), 'out' or 'in'. */
 export const session = signal('checking');
 export const loginMessage = signal('');
+export const loginMethods = signal(null);
 let timer = 0;
 
 export function showLogin(message = '') {
@@ -16,6 +17,7 @@ export function showLogin(message = '') {
   tokenStore.clear();
   batch(() => {
     me.value = null;
+    loginMethods.value = null;
     route.value = { view: 'home' };
     loginMessage.value = message;
     session.value = 'out';
@@ -68,7 +70,10 @@ export async function startSession() {
  */
 export function bootSession() {
   if (currentToken()) { startSession(); return; }
-  publicApi('/api/auth/status').then((s) => { if (s.bypass) startSession(); else session.value = 'out'; }, () => { session.value = 'out'; });
+  publicApi('/api/auth/status').then((s) => {
+    if (s.bypass) startSession();
+    else { loginMethods.value = s; session.value = 'out'; }
+  }, () => { session.value = 'out'; });
 }
 
 setUnauthorizedHandler(() => showLogin());

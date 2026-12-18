@@ -17,6 +17,7 @@ export class ArchiveCleanup {
   async tick(now = Date.now()): Promise<void> {
     const day = new Date(now).toISOString().slice(0, 10);
     if (this.stopped || this.running || this.store.getKv('archive_cleanup_day') === day) return;
+    if (now < Number(this.store.getKv('pin_import_until'))) return;
     this.running = true;
     try {
       for (const id of this.store.chatRootIds()) {
@@ -31,7 +32,7 @@ export class ArchiveCleanup {
   private candidate(id: string, now: number) {
     const family = this.store.archiveFamily(id);
     const root = family[0];
-    if (!root) return;
+    if (!root || family.some(c => c.has_pin)) return;
     let at = '';
     let restored = '';
     for (const c of family) {

@@ -125,6 +125,10 @@ A shared engineering skill library and an Impeccable hook that checks UI edits a
    Chats move to Archive after 3 hours of inactivity across the chat and its sub-agents. Restoring a chat or editing its draft restarts the idle period for the whole family.
    Once per UTC day, Dalang permanently deletes archived chats that AI identifies as complete or explicitly cleared by a user, or that have been idle for more
    than 10 days. Running chats, unresolved approvals, queued prompts and enabled schedules protect the whole chat family.
+   Pin a chat to keep it active across your devices. A pin from any account protects the chat and its sub-agents from both cleanup rules.
+   Unpinning resumes the usual rules based on existing activity. Manual deletion still works.
+   When upgrading from device-only pins, open the panel in the original browser with the same account to import them.
+   Existing installations pause automatic deletion for 24 hours on the first upgrade to server-side pins.
    Scheduled deletion removes sub-agents, chat files and clean attached worktrees. Worktrees with local changes and all Git branches are preserved. Unread markers are
    stored on the current browser, not synchronized between devices.
 3. Review the result in the Changes inspector: inspect diffs, select hunks, restore checkpoints, commit, push or

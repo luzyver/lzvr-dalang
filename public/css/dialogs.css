@@ -374,18 +374,12 @@ dialog.history-modal:has(.history-list), dialog.history-modal:has(.compare-form)
 .users td.actions { text-align: right; white-space: nowrap; }
 .users select { min-height: 30px; padding-top: 3px; padding-bottom: 3px; width: auto; }
 
-/* login */
+/* Workspace connection consent */
 .login-screen { min-height: 100dvh; display: grid; place-items: center; padding: 20px; overflow: auto;
   background: radial-gradient(1200px 600px at 50% -10%, var(--accent-soft), transparent 70%), var(--bg); }
 .login { width: min(380px, 100%); display: grid; gap: 14px; padding: 28px 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-lg); }
 .login h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -.02em; }
 .login p { margin: 2px 0 0; font-size: var(--fs-sm); }
-.login-fields { display: grid; gap: 14px; }
-.login-send { display: flex; }
-.login-send > input { flex: 1; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; position: relative; }
-.login-send > input:focus { z-index: 1; }
-.login-send > .btn { flex: none; height: auto; margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; box-shadow: none; }
-.login > .btn.ghost.sm { justify-self: center; }
 
 
 .project-settings { width: 560px; }
