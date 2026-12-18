@@ -5,21 +5,20 @@ This describes the current implementation. For installation and accounts, see [S
 Start with the [single system overview in the README](../README.md#architecture), or open its
 [scrollable version](diagrams/overview.html). The three diagrams below expand that overview.
 
-The diagrams use the portfolio's graphite palette, orange focal nodes and orthogonal connections, with content
-mapped to the current implementation. Three views separate execution, context and scoped tools so their
-relationships remain readable. Solid arrows show the main connections; dashed arrows show conditional paths.
+Read the SVGs here or open the HTML files locally for scrollable versions. Solid arrows show the main
+connections. Dashed arrows show conditional paths.
 
 - [Execution](#a-chat-turn), [review](#review-and-design-checks), [persistence](#persistence-and-restart)
 - [Active context](#active-chat-context), [project memory](#project-memory)
-- [Agent git policy](#agents-and-git), [panel workflows](#panel-workflows), [trust boundaries](#trust-boundaries)
+- [Agent git policy](#agents-and-git), [retention and pins](#chat-retention-and-pins), [panel workflows](#panel-workflows), [trust boundaries](#trust-boundaries)
 
 ## Gateway and execution
 
 ![Gateway requests and scheduled prompts feed a SQLite-backed dispatcher, which selects accounts and runs CLI sessions against model providers and project workspaces](diagrams/architecture.svg)
 
 The dispatcher persists queues, emits live events and resumes interrupted work after a managed restart.
-Account failover retries the same turn within its backend. Inbox, editors and Changes are panel features;
-they are not separate services. [Open the scrollable overview](diagrams/architecture.html).
+Account failover retries the same turn within its backend. The same gateway serves the desktop and mobile
+interfaces, including Home, Workspace and the editors. [Open the execution diagram](diagrams/architecture.html).
 
 ## Context and review
 
@@ -31,10 +30,12 @@ memory extraction; that write-back is omitted from the drawing. [Open the contex
 
 ## Tools and sub-agents
 
-![A scoped MCP gateway delegates to sub-agents and checks database and SSH policy; child reports enter the parent queue and restricted operations wait for admin approval](diagrams/tools-agents.svg)
+![The MCP gateway checks tool access, routes restricted actions for user approval and queues sub-agent reports for the parent](diagrams/tools-agents.svg)
 
 Sub-agents have their own sessions and can use worktrees. Their reports enter the parent's prompt queue.
-Built-in tools enforce conversation, user and project scope; database and SSH operations may wait for approval.
+Built-in tools check conversation, user and project access. Database and SSH operations follow the connection's
+policy. [ClickUp](integrations.md#clickup) and [Valid Workspace](integrations.md#valid-workspace) use personal
+connections and route approval requests to the relevant user.
 Native CLI filesystem access and configured external MCP servers remain separate permission boundaries.
 [Open the tools diagram](diagrams/tools-agents.html).
 
@@ -52,7 +53,7 @@ fonts are committed in `public/vendor/` and `public/fonts/`, regenerated with `n
 
 | Boundary | Implementation | Responsibility |
 | --- | --- | --- |
-| Startup | `src/main.ts`, `src/config.ts` | Load configuration, open state, restore queues, start HTTP, indexing and scheduling |
+| Startup | `src/main.ts`, `src/config.ts` | Load configuration, open state, restore queues and start the HTTP server |
 | HTTP and access | `src/app.ts`, `src/auth.ts`, `src/otp.ts`, `src/panel.ts` | Authentication, project access, API routes, static panel and SSE |
 | Turn execution | `src/dispatcher.ts`, `src/runner.ts`, `src/codex.ts`, `src/claude.ts` | Queue dispatch, CLI selection, session resumption, events and cancellation |
 | Accounts | `src/accounts.ts`, `src/login.ts`, `src/sessions.ts` | Sign-in, account eligibility, usage-limit failover and session sharing |
@@ -61,8 +62,9 @@ fonts are committed in `public/vendor/` and `public/fonts/`, regenerated with `n
 | Review and skills | `src/reviewer.ts`, `src/design-hook.ts`, `src/skills.ts`, `skills/` | Read-only review, UI edit checks and shared skill instructions |
 | Git and files | `src/git*.ts`, `src/forge.ts`, `src/code-routes.ts`, `src/code-search.ts`, `src/terminals.ts` | Worktrees, checkpoints, diffs, forge actions, editor and terminal sockets |
 | Connections | `src/databases.ts`, `src/database-routes.ts`, `src/nosql.ts`, `src/db-export.ts`, `src/ssh*.ts`, `src/secrets.ts` | Database/SSH access, approval workflows, tunnels and encrypted credentials |
-| Background work | `src/schedules.ts`, `src/cron.ts`, `src/push.ts` | Scheduled prompts and completion/approval notifications |
-| Browser | `public/app.js`, `public/js/`, `public/css/` | Chat, inbox, Changes inspector, editors and settings, with styles split by responsibility |
+| Personal integrations | `src/clickup*.ts`, `src/valid-workspace.ts`, `src/workspace-*.ts` | Personal credentials, actions, approvals and Workspace automation |
+| Background work | `src/schedules.ts`, `src/cron.ts`, `src/push.ts`, `src/archive-cleanup.ts` | Scheduled prompts, notifications and daily archive cleanup |
+| Browser | `public/app.js`, `public/js/`, `public/css/` | Desktop and mobile navigation, chat, Workspace, Git, editors and settings |
 
 Connected databases, SSH hosts and external MCP servers are optional integrations. They are
 not required for a basic chat. The database editor's connections are separate from the gateway's own SQLite store.
@@ -225,9 +227,9 @@ it (the owner does not see other people's), and it goes when the user is deleted
 
 ## Agents and git
 
-By default a chat's agent does not commit or push: you do that from the chat's **Changes** tab (commit, push, Merge
-Request), which Dalang runs with its own git, outside any turn. **Settings → Commits & pushes**
-has a switch for each.
+By default, the agent leaves changes in the working directory for review. Select the branch at the bottom of
+**Workspace** to open **Git**, then commit, push or create a merge request. Dalang runs these actions outside
+the agent turn. **Settings → Commits & pushes** has separate switches for agent commits and pushes.
 
 - **Told**: every turn is told not to commit or push, even when asked, and to leave its changes ready for you.
 - **Blocked** in the agent's own git, for Codex and Claude Code alike, through git config in the turn's environment
@@ -242,6 +244,26 @@ has a switch for each.
   Code's own attribution is set empty (`--settings` `attribution`).
 
 
+## Chat retention and pins
+
+Dalang treats a chat and its sub-agents as a family. Activity in a child chat counts toward the family's idle time.
+
+| Event | Result |
+| --- | --- |
+| Three hours of inactivity | The chat moves to **Archived chats**. Restoring it or editing a draft restarts the idle period. |
+| Daily cleanup (UTC) | Dalang permanently deletes eligible archived families after more than ten idle days, or sooner if the AI determines that every request was fulfilled or explicitly cleared by the user. |
+| Running work, unresolved approvals, queued prompts or enabled schedules | Automatic deletion waits while any family member has one of these. |
+| Pin | The chat stays in your active list across devices. A pin by any user protects the family from both automatic deletion rules. |
+| Unpin | Normal rules resume using the existing activity time. Unpinning an old chat can make it eligible for the next cleanup. |
+
+Pins belong to accounts. Archiving a chat clears your pins on that chat and its visible descendants.
+Unread markers stay in the current browser. **Manual deletion still works on pinned chats.**
+Automatic deletion removes chat files and clean attached worktrees, preserving dirty worktrees and Git branches.
+Manual deletion has different worktree behavior, described below.
+
+**Upgrading from browser-only pins.** Open the panel in each original browser with the same account to import
+its pins. Existing installations pause automatic deletion for 24 hours on the first upgrade to server-side pins.
+
 ## Panel workflows
 
 The [README](../README.md#working-with-a-chat) covers the everyday chat flow. These details matter when editing
@@ -250,13 +272,13 @@ or restoring project files:
 - **Worktrees:** a new worktree chat starts at the project's HEAD on its own branch under
   `<STATE_DIR>/worktrees/<chat id>`. Deleting it removes that working copy, including uncommitted files. Branches
   with unmerged commits are retained; a merged remote branch is removed only when it has not advanced.
-- **Changes inspector:** commit selected files or hunks, inspect diffs and history, switch branches in a plain chat,
+- **Workspace and Git:** select **Review changes** for the diff or the branch name for Git. Commit selected files or hunks, inspect history, switch branches in a plain chat,
   and create Merge Requests. A worktree chat stays on its own branch. Operations that change files are refused
   while an agent is running in the same folder.
 - **Publishing:** the commit form's Push option controls whether a commit is pushed immediately. A failed push
   leaves the local commit intact. Merge Requests use `gh` or `glab`; a worktree targets its starting branch, while
   a plain chat targets the remote default branch. See [forge setup](setup.md#merge-requests-gh-and-glab).
-- **Credentials:** Changes shows the author and remote credentials. Repository-local author settings are shared
+- **Credentials:** Git shows the author and remote credentials. Repository-local author settings are shared
   across worktrees; other panel users have their own [git setup](setup.md#each-users-own-git-setup). Missing
   credentials fail without opening a login prompt.
 - **Sync and conflicts:** Pull fast-forwards; diverged branches offer merge or rebase. Resolve each conflict in the
@@ -280,7 +302,7 @@ or restoring project files:
 - **Terminals:** sessions survive closing the editor and replay their recent output on reconnect. They close after
   an hour without a viewer or when their chat is deleted. Non-owner access on Linux requires the
   [terminal account setup](setup.md#terminals-without-root).
-- **Scheduled prompts:** Inspector → Schedules uses cron in the server's time zone, including shortcuts such as
+- **Scheduled prompts:** Workspace → Schedules uses cron in the server's time zone, including shortcuts such as
   `@daily`. Run now queues an immediate turn. Duplicate pending prompts are skipped; overdue schedules run once
   after downtime instead of replaying every missed interval. Anyone allowed to send prompts can schedule them.
 

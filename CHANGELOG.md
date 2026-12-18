@@ -8,12 +8,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A mobile inbox with project and status filters, bottom navigation, and quick access to Approvals and Workspace
+  from a conversation.
+- Pins sync across devices for each account. A pin from any user protects the chat and its sub-agents from
+  automatic deletion. See [migration and retention](docs/design.md#chat-retention-and-pins) before upgrading.
+- Project settings for renaming a project, uploading an `.ico` icon and managing access. The owner can also
+  change the sandbox for future turns. The project folder stays in place.
+- [Valid Workspace](docs/integrations.md#valid-workspace) integration with personal connections, approved
+  actions, query jobs and the option to run Dalang from Workspace.
 - ClickUp posts: `clickup_send_message` takes `post` (`title`, `kind`: announcement, discussion, idea or update;
   announcement by default) to start a post in a channel instead of a plain message. The workspace's own subtype id
   is looked up when asked, and the approval card shows the post's kind and title. ClickUp takes no files on a post,
   so its files follow as the first reply in its thread; if they fail, the post still counts as sent and the chat is
   told to check the thread
-- Projects can be shared with selected users: **Access…** in a project's menu picks Everyone or Selected users, and
+- Projects can be shared with selected users: **Project settings → Project access** picks Everyone or Selected users, and
   lists the users to tick (`members` on `POST /api/projects` and `PATCH /api/projects/:id`). A ticked user may open
   the project in the panel and over `/mcp`; with none ticked it is the owner's alone
 - ClickUp beyond chat: agents read spaces, folders and lists, tasks (with comments, checklists, custom fields and
@@ -34,8 +42,8 @@ All notable changes to this project are documented here. The format follows
   Windows, running turns get `DRAIN_MINUTES` (default 5) to finish while the panel stays up and new prompts wait in
   their queue; a turn still running then continues in its session after the restart. `update.sh` adds a systemd
   drop-in with `KillMode=mixed` and `TimeoutStopSec=10min` for it
-- ClickUp messages agents ask to send wait for the owner's approval: a card in the chat and in Approvals shows the
-  workspace, the channel or person and the thread replied to, and the owner may change the text before sending.
+- ClickUp messages agents ask to send wait for the requesting user's approval: a card in the chat and in Approvals shows the
+  workspace, the channel or person and the thread replied to, and the requester may change the text before sending.
   Agents can message a person privately (`to_user_id`), pick a thread with `clickup_list_threads`, find people with
   `clickup_find_people` and follow a request with `clickup_send_status`
 - Docker: a `Dockerfile` and `compose.yaml` run Dalang in one container with the Codex and Claude Code CLIs, git and
@@ -45,19 +53,21 @@ All notable changes to this project are documented here. The format follows
   and for Python projects
 - Docker: the image has the PHP CLI (`php-cli`), so agents working on PHP projects can check the files they change
   with `php -l`
-- Chats left alone for 2 days (no turn in them or their agents, nothing running or waiting for an approval) move to
-  the sidebar's new **Archive** tab, by project; their next turn brings them back. Conversations now carry
-  `created_at`, so a chat never started is archived by its age too
 
 ### Changed
 
+- Home, the project sidebar, chat and Workspace now share navigation with the redesigned Git panel, editors,
+  schedules, approvals, SSH hosts, dialogs and settings. Drag projects to reorder them.
+- Email sign-in now separates requesting and entering a code. The token form includes a visibility toggle.
+- Idle chats move to **Archived chats** after three hours. Daily cleanup permanently deletes eligible archived
+  chats after more than ten idle days or when AI determines all requests are complete or explicitly cleared.
 - A project's chats in the sidebar are listed newest activity first (their agents' turns count), not in the order
   they were made
 - Users no longer have a role. The `dev` role is gone and every user may do what admins could: add and delete
-  projects, manage users, accounts, database connections and SSH hosts, decide approvals, index code memory at once,
+  projects, manage users, accounts, database connections and SSH hosts, decide approvals,
   write in read-only projects from the panel, and use every `/mcp` tool. Downloading a file outside a chat's own
   folders by its path, which admins could, is now the owner's alone. What stays
-  the owner's alone (the server's git setup, MCP servers, code memory settings, root terminals) is unchanged.
+  the owner's alone (the server's git setup, MCP servers, root terminals) is unchanged.
   `role` is gone from `/api/me`, `/api/users` and its `POST`/`PATCH` bodies
 - The "Owner and admins" access level is gone. Projects that had it are now shared by name with the users who were
   admins at the upgrade; database connections, SSH hosts and SSH keys that had it are open to **everyone**: set them
@@ -66,6 +76,10 @@ All notable changes to this project are documented here. The format follows
   own ClickUp user, and messages a chat asks to send wait for the approval of whoever sent the turn. "All users"
   (other users reading as the owner) is gone: without a token of their own a user gets no ClickUp tools. "Allow
   sending" stays the owner's switch, for everyone. The token saved before stays the owner's
+
+### Removed
+
+- The Code Memory integration and its indexing tools. Project memory and personal preferences remain available.
 
 ### Fixed
 
@@ -102,15 +116,13 @@ All notable changes to this project are documented here. The format follows
 - A chat a person stopped is no longer started again by a sub-agent's or Reviewer's late report: the report waits
   for the person's next prompt
 - Several `create_conversation` calls at once could go over the limit of sub-agents
-- A turn no longer waits without limit for the code graph: after 10 minutes it runs on the previous one
 - Schedules fired on every tick during the hour that repeats when clocks go back
 
 ### Security
 
 - The code editor could write into `.git` through another spelling of it on Windows (`.GIT`) or a symlink
-- The statements agents are refused on a database (`COPY ... PROGRAM`, `pg_read_file`, `INTO OUTFILE`, `$where`)
-  passed when written with comments, quoted names or escapes; panel users other than admins get the same refusals
-  on a read-only connection
+- Database policy checks now catch restricted statements such as `COPY ... PROGRAM`, `pg_read_file`,
+  `INTO OUTFILE` and `$where` even when written with comments, quoted names or escapes.
 - Test connection sent the saved password to an SSH server whose key had changed; a changed key now has to be
   accepted first. Saved passwords of a database connection are kept only for the server they were saved for
 - Sign-in codes: an email takes 20 wrong codes a day, and a used-up code keeps its cooldown

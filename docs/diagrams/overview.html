@@ -4,9 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>System overview</title>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
 <style>
-    /* Porto's Ops Console palette and typography; the shared skill is unchanged. */
     :root {
       color-scheme: dark;
       --bg: #0C0D0F; --surface: #121417; --surface-2: #181B1F;
@@ -66,11 +64,11 @@
 <a href="architecture.html">Execution detail</a> · <a href="context-review.html">Context &amp; review</a> · <a href="tools-agents.html">Tools &amp; sub-agents</a>
 </nav>
 <figure>
-<figcaption>System overview · current implementation · 31 October 2026</figcaption>
+<figcaption>System overview</figcaption>
 <div class="diagram-container" tabindex="0" role="region" aria-label="Scrollable system overview">
 <svg viewBox="0 0 960 680" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="overview-title overview-desc">
 <title id="overview-title">System overview</title>
-<desc id="overview-desc">The panel and API reach a gateway with authentication, scheduling, durable queues, account failover and restart recovery. Memory and skills prepare turns. Native CLI agents use model APIs, project worktrees and tools. Sub-agent reports and review findings return to the parent conversation. SQLite stores state; database and SSH tools enforce scoped access and approvals.</desc>
+<desc id="overview-desc">The panel and API reach a gateway with authentication, scheduling, durable queues, account failover and restart recovery. Memory and skills prepare turns. Native CLI agents use model APIs, project worktrees and tools. Sub-agent reports and review findings return to the parent conversation. SQLite stores state; gateway tools enforce access and approval policies for databases, SSH, ClickUp and Valid Workspace.</desc>
 <defs>
 <marker id="dg-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
 <polygon points="0 0, 8 3, 0 6" fill="#8B929C"/>
@@ -147,7 +145,7 @@
 <text class="dg-tag-text" x="70" y="279">CLIENT</text>
 <text class="dg-name" x="144" y="304">Panel &amp; API</text>
 <text class="dg-sub" x="144" y="328">Chat · inbox · editors</text>
-<text class="dg-sub" x="144" y="347">Changes · terminal · Web Push</text>
+<text class="dg-sub" x="144" y="347">Git · terminals · Web Push</text>
 <text class="dg-sub" x="144" y="366">PWA · HTTP · MCP clients</text>
 </g>
 <g class="dg-node is-focal">
@@ -156,7 +154,7 @@
 <rect class="dg-tag" x="380" y="268" width="52" height="16" rx="2"/>
 <text class="dg-tag-text" x="406" y="279">CORE</text>
 <text class="dg-name" x="480" y="304">Gateway &amp; dispatcher</text>
-<text class="dg-sub" x="480" y="328">Auth · roles · project scope</text>
+<text class="dg-sub" x="480" y="328">Auth · project access</text>
 <text class="dg-sub" x="480" y="347">Queues · schedules · failover</text>
 <text class="dg-sub" x="480" y="366">SSE · restart / resume</text>
 </g>
@@ -177,7 +175,7 @@
 <text class="dg-tag-text" x="70" y="487">STORE</text>
 <text class="dg-name" x="144" y="512">SQLite state</text>
 <text class="dg-sub" x="144" y="536">Chats · events · prompt queues</text>
-<text class="dg-sub" x="144" y="555">Memories · schedules</text>
+<text class="dg-sub" x="144" y="555">Pins · memory · schedules</text>
 <text class="dg-sub" x="144" y="574">Settings · approval records</text>
 </g>
 <g class="dg-node is-backend">
@@ -196,8 +194,8 @@
 <rect class="dg-tag" x="716" y="476" width="52" height="16" rx="2"/>
 <text class="dg-tag-text" x="742" y="487">TOOLS</text>
 <text class="dg-name" x="816" y="512">Tools &amp; connections</text>
-<text class="dg-sub" x="816" y="536">DB / SSH · scoped approvals</text>
-<text class="dg-sub" x="816" y="555">External MCP · own policies</text>
+<text class="dg-sub" x="816" y="536">DB · SSH · ClickUp · Workspace</text>
+<text class="dg-sub" x="816" y="555">Scoped approvals · external MCP</text>
 <text class="dg-sub" x="816" y="574">Native access uses CLI sandbox</text>
 </g>
 <line class="dg-rule" x1="32" y1="616" x2="928" y2="616"/>

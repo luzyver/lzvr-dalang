@@ -4,14 +4,15 @@ Connect agents and external services. Server credentials and access controls are
 the [design guide](design.md) explains execution and trust boundaries.
 
 - [HTTP API](#use-without-the-panel) and [MCP / sub-agents](#mcp)
-- [ClickUp](#clickup) and [external MCP servers](#other-mcp-servers)
+- [ClickUp](#clickup), [Valid Workspace](#valid-workspace) and [external MCP servers](#other-mcp-servers)
 - [SQL editor and database permissions](#sql-editor)
 - [MongoDB and Redis](#mongodb-and-redis-in-the-sql-editor)
 - [Database SSH tunnels](#databases-behind-an-ssh-server), [SSH hosts](#ssh-hosts-for-agents)
 
 ## Use without the panel
 
-All routes need `Authorization: Bearer $LZVR_TOKEN`.
+Send `Authorization: Bearer <token>` with authenticated requests. Use a personal API token for that user's
+project access. The server's `LZVR_TOKEN` grants owner access.
 
 ```bash
 bash scripts/smoke.sh        # create a project + chat, send a prompt, stream the events (real Codex)
@@ -21,7 +22,15 @@ REST: `/api/projects`, `/api/projects/:id/conversations` (body `{"worktree": tru
 `/api/conversations/:id/{prompts,queue,cancel,draft,events}`, `/api/conversations/:id/git` and `.../git/{diff,message,mr-description,commit,revert,discard,pull,branches,branch,branch/delete,pull-request}`,
 `/api/search?q=`, `/api/conversations/:id/schedules`, `/api/schedules` (`/:id`, `/:id/run`, `/preview?cron=`),
 `/api/accounts`, `/api/approvals`, `/api/uploads`, `/api/push/*`.
-Design notes and diagrams: [Architecture and execution flow](design.md).
+
+The project conversation list includes the caller's `pinned` flag. Both operations below return HTTP 204 on success.
+
+| Request | JSON body | Effect |
+| --- | --- | --- |
+| `PUT /api/conversations/:id/pin` | `{"pinned":true}` | Pin for the current account. Send `false` to unpin. |
+| `PUT /api/conversations/:id/archive` | `{"archived":true}` | Archive the chat. Send `false` to restore it. Running work or a pending approval can block archiving with HTTP 409. |
+
+See [chat retention and pins](design.md#chat-retention-and-pins) for cleanup rules and effects on sub-agents.
 
 ## Elasticsearch in the SQL editor
 

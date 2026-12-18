@@ -10,9 +10,6 @@
       --font-sans: 'Geist', Arial, sans-serif;
       --font-mono: 'Geist Mono', Consolas, monospace; }
       #architecture-root { color: var(--fg); font-family: var(--font-sans); }
-      #architecture-root figure { margin: 32px 0 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
-      #architecture-root figcaption { padding: 16px 24px; border-bottom: 1px solid var(--border); font-size: 14px; color: var(--muted); }
-      #architecture-root .diagram-container { width: 100%; overflow-x: auto; }
       #architecture-root .dg-arrow { fill: none; stroke: var(--muted); stroke-width: 1.2; }
       #architecture-root .dg-head { fill: var(--muted); }
       #architecture-root .dg-mask { fill: var(--surface); }
@@ -34,9 +31,6 @@
       #architecture-root .dg-rule { stroke: var(--border); stroke-width: .8; }
       #architecture-root .dg-legend-title { fill: var(--muted); font-size: 8px; letter-spacing: .18em; }
       #architecture-root .dg-legend { fill: var(--muted); font-family: var(--font-sans); font-size: 9px; }
-      #architecture-root figcaption { padding: 16px; }
-      #architecture-root figure { overflow: visible; break-inside: avoid; }
-      #architecture-root .diagram-container { overflow: visible; }
       #architecture-root nav { margin: 20px 0; font-size: 14px; }
       #architecture-root a { color: var(--accent-text); }
       #architecture-root .dg-note { fill: var(--muted); font: 12px Arial, sans-serif; }</style>
@@ -89,7 +83,7 @@
 <text class="dg-tag-text" x="402" y="103">ACCESS</text>
 <text class="dg-name" x="480" y="128">Gateway</text>
 <text class="dg-sub" x="480" y="148">Fastify · authentication</text>
-<text class="dg-sub" x="480" y="165">Roles · project access</text>
+<text class="dg-sub" x="480" y="165">User · project access</text>
 </g>
 <g class="dg-node is-external">
 <rect class="dg-mask" x="704" y="80" width="224" height="104" rx="6"/>
@@ -106,8 +100,8 @@
 <rect class="dg-tag" x="44" y="260" width="44" height="16" rx="2"/>
 <text class="dg-tag-text" x="66" y="271">STORE</text>
 <text class="dg-name" x="144" y="296">SQLite state</text>
-<text class="dg-sub" x="144" y="316">Chats · events · queues</text>
-<text class="dg-sub" x="144" y="333">Memories · approvals</text>
+<text class="dg-sub" x="144" y="316">Chats · pins · queues</text>
+<text class="dg-sub" x="144" y="333">Events · memory · approvals</text>
 </g>
 <g class="dg-node is-focal">
 <rect class="dg-mask" x="368" y="248" width="224" height="104" rx="6"/>
@@ -152,7 +146,7 @@
 <text class="dg-tag-text" x="738" y="439">FILES</text>
 <text class="dg-name" x="816" y="464">Project workspace</text>
 <text class="dg-sub" x="816" y="484">Optional git worktrees</text>
-<text class="dg-sub" x="816" y="501">Checkpoints · Changes</text>
+<text class="dg-sub" x="816" y="501">Checkpoints · Git</text>
 </g>
 <line class="dg-rule" x1="32" y1="544" x2="928" y2="544"/>
 <text class="dg-legend" x="32" y="566">Orange: coordination</text>

@@ -1,216 +1,111 @@
 <div align="center">
 
-<img src="public/icon.svg" width="84" alt="Dalang logo">
+<img src="public/icon.svg" width="72" alt="">
 
 # Dalang
 
-**The puppeteer behind the screen.**<br>
-A self-hosted control room for **Codex CLI** and **Claude Code** agents: a web panel you can install on your phone,<br>
-and an HTTP/MCP API, running agent sessions on your own machine.
+**Run Codex CLI and Claude Code on your own machine.**<br>
+Start a chat from your browser, follow the work live and review the changes from a desktop or phone.
 
 [![CI](https://github.com/luzyver/lzvr-dalang/actions/workflows/ci.yml/badge.svg)](https://github.com/luzyver/lzvr-dalang/actions/workflows/ci.yml)
-![Node](https://img.shields.io/badge/node-%E2%89%A522.13-339933?logo=node.js&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
-![Fastify](https://img.shields.io/badge/Fastify-5-000000?logo=fastify&logoColor=white)
-![Preact](https://img.shields.io/badge/Preact-no%20build%20step-673AB8?logo=preact&logoColor=white)
-![MCP](https://img.shields.io/badge/MCP-gateway-5b5bd6)
-![PWA](https://img.shields.io/badge/PWA-installable-5A0FC8?logo=pwa&logoColor=white)
+![Node.js 22.13 or newer](https://img.shields.io/badge/node-%E2%89%A522.13-339933?logo=node.js&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Quick start](#quick-start) · [Setup](docs/setup.md) · [Design](docs/design.md) · [Install](docs/setup.md#install-on-the-vm-no-docker) · [MCP API](docs/integrations.md#mcp) · [Contributing](CONTRIBUTING.md)
+[Quick start](#quick-start) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Deployment](docs/setup.md) · [HTTP & MCP](docs/integrations.md) · [Contributing](CONTRIBUTING.md)
 
-<br>
-
-<img src="docs/screenshots/hero.png" alt="Dalang: a chat with an agent's steps and answer, the Changes inspector with a commit ready, and the inbox on a phone" width="100%">
+[![Dalang desktop showing a pinned project chat, an inline code change and the Workspace panel](docs/screenshots/hero.png)](docs/screenshots/hero.png)
 
 </div>
 
-<br>
-
-lzvr-dalang (the panel calls itself Dalang) runs headless `codex exec` and `claude` sessions on your own VM, streams
-what they do into the panel, and fails over between your own accounts when one hits its usage limit. Part of the
-`lzvr` toolbox (environment variables are `LZVR_*`).
-
-## Highlights
-
-<table>
-<tr>
-<td width="33%" valign="top">
-
-**Parallel chats per project**<br>
-Each chat has its own agent session, draft and prompt queue, optionally in its own git worktree.
-
-</td>
-<td width="33%" valign="top">
-
-**Live view and inbox**<br>
-Stream commands, edits and answers; find chats waiting for approval, failed runs and unread answers across projects.
-
-</td>
-<td width="33%" valign="top">
-
-**Git without leaving the chat**<br>
-Diffs, hunks, commit and push, stashes, conflicts, history, checkpoints and Merge Requests.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**Account failover**<br>
-A usage limit resumes the turn on your next account of the same backend. Signed-out accounts are skipped and can be signed in again.
-
-</td>
-<td valign="top">
-
-**MCP gateway**<br>
-Other agents drive chats through `/mcp`; a chat's agent can start sub-agents and hear back.
-
-</td>
-<td valign="top">
-
-**Code editor and terminals**<br>
-CodeMirror editor, file tree, search and terminals in the folder each chat works in.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**Databases and SSH**<br>
-Query six database engines, export results and run SSH commands, with configurable agent access and approval policies.
-
-</td>
-<td valign="top">
-
-**Scheduled prompts**<br>
-Cron schedules that keep a conversation going, with a push notification when each run ends.
-
-</td>
-<td valign="top">
-
-**Access controls**<br>
-Email codes, users, per-project access, read-only projects, approvals, and stored connection secrets encrypted at rest.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**Memory across chats**<br>
-Project decisions and personal preferences carry into later turns.
-
-</td>
-<td valign="top">
-
-**Automatic review**<br>
-An optional read-only reviewer checks changed files and sends findings back for bounded correction rounds.
-
-</td>
-<td valign="top">
-
-**Skills and design checks**<br>
-A shared engineering skill library and an Impeccable hook that checks UI edits and feeds findings to the agent.
-
-</td>
-</tr>
-</table>
-
-## Working with a chat
-
-1. Add a project folder or clone a repository, then choose Codex or Claude Code. Start a chat in the project folder
-   or in an isolated git worktree; attach files and images when the task needs them.
-2. Send prompts while watching the live transcript. Each chat keeps its own queue, model, effort and session.
-   The sidebar groups chats by project or status, newest activity first, and Home shows what needs attention.
-   Chats move to Archive after 3 hours of inactivity across the chat and its sub-agents. Restoring a chat or editing its draft restarts the idle period for the whole family.
-   Once per UTC day, Dalang permanently deletes archived chats that AI identifies as complete or explicitly cleared by a user, or that have been idle for more
-   than 10 days. Running chats, unresolved approvals, queued prompts and enabled schedules protect the whole chat family.
-   Pin a chat to keep it active across your devices. A pin from any account protects the chat and its sub-agents from both cleanup rules.
-   Unpinning resumes the usual rules based on existing activity. Manual deletion still works.
-   When upgrading from device-only pins, open the panel in the original browser with the same account to import them.
-   Existing installations pause automatic deletion for 24 hours on the first upgrade to server-side pins.
-   Scheduled deletion removes sub-agents, chat files and clean attached worktrees. Worktrees with local changes and all Git branches are preserved. Unread markers are
-   stored on the current browser, not synchronized between devices.
-3. Review the result in the Changes inspector: inspect diffs, select hunks, restore checkpoints, commit, push or
-   open a pull request. By default agents leave changes uncommitted; these actions belong to the panel user.
-4. Keep work going with scheduled prompts, optional sub-agents and project memory. Enable the automatic reviewer
-   to check changes after a request; its findings return to the original chat for correction.
-
-Long sessions use the CLI's native context compaction, with active context and cumulative chat usage shown
-separately. Managed restarts give active turns time to finish (`DRAIN_MINUTES`, default 5); unfinished turns are
-queued to resume after startup. See the [design and execution flow](docs/design.md).
-
-## Architecture
-
-![System overview: the gateway coordinates context, durable queues, agent runtimes, sub-agents, review and scoped tools](docs/diagrams/overview.svg)
-
-The gateway combines access controls, SQLite-backed queues, scheduled prompts and account failover. CLI sessions
-work in project folders or isolated worktrees; live events feed the panel, and interrupted work can resume after restart.
-
-Memory and shared skills prepare each turn. Sub-agent reports and optional review findings return to
-the parent chat. Built-in database and SSH tools enforce configured access and approval policies.
-
-Open the [scrollable overview](docs/diagrams/overview.html), or see the three detailed diagrams in the
-[design and execution flow](docs/design.md).
-
-## Screenshots
-
-<table>
-<tr>
-<td width="50%"><img src="docs/screenshots/diff.png" alt="Side-by-side diff of an agent's change, with a checkbox per hunk"><p align="center"><sub><b>Review every hunk</b> before it is committed</sub></p></td>
-<td width="50%"><img src="docs/screenshots/code-editor.png" alt="Code editor with a file tree and the file the agent created"><p align="center"><sub><b>Code editor</b> on the chat's own folder</sub></p></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/screenshots/sql-editor.png" alt="SQL editor with a query and its result grid"><p align="center"><sub><b>SQL editor</b> with a result grid and agent access per connection</sub></p></td>
-<td width="50%"><img src="docs/screenshots/light-mode.png" alt="Inbox in light mode showing chats that need attention, running agents, recent chats and account usage"><p align="center"><sub><b>Inbox in light mode</b>: approvals, unread answers and running agents</sub></p></td>
-</tr>
-<tr>
-<td colspan="2" align="center"><img src="docs/screenshots/mobile.png" alt="The panel on a phone: home screen and a chat" width="60%"><p align="center"><sub><b>Installable on your phone</b>, with Web Push when a turn finishes or needs you</sub></p></td>
-</tr>
-</table>
-
-<sub>Screenshots are captured from the current panel with fictional projects, conversations and query results.
-See <a href="CONTRIBUTING.md#readme-screenshots">how to refresh them</a>.</sub>
+Dalang is a self-hosted web panel and HTTP/MCP gateway. Each chat has its own CLI session, model, prompt queue
+and draft. Run parallel tasks in separate Git worktrees and switch between projects without losing your place.
 
 ## Quick start
 
-Try it locally (Node 22.13 or newer, and the `codex` or `claude` CLI on PATH):
+Install [Node.js](https://nodejs.org/) 22.13 or newer, Git and at least one agent CLI (`codex` or `claude`).
+Make sure the commands are on your `PATH`.
 
-```bash
-git clone https://github.com/luzyver/lzvr-dalang.git && cd lzvr-dalang
+```sh
+git clone https://github.com/luzyver/lzvr-dalang.git
+cd lzvr-dalang
 npm ci
-cp .env.example .env    # set LZVR_TOKEN (openssl rand -hex 32), WORKSPACE_ROOT, and AUTH_BYPASS=true for local use
-npm run dev             # http://127.0.0.1:9876
+cp .env.example .env
 ```
 
-Open **Settings → Agent accounts** in the panel and add a Codex or Claude Code account. Then add a project folder and start a chat. On Windows,
-`run.cmd` does all of this in one go (see [Development workflow](CONTRIBUTING.md#development-workflow)). For a real server, follow
-[Install on the VM](docs/setup.md#install-on-the-vm-no-docker): systemd, nginx with HTTPS, and email sign-in. Or run it
-in a container: [Install with Docker](docs/setup.md#install-with-docker).
+1. Set `LZVR_TOKEN` in `.env` to a private random value of at least 32 characters. Generate one with
+   `openssl rand -hex 32`. Set `WORKSPACE_ROOT` to the absolute path of your projects directory.
+   Leave `MAILER_URL` empty for token-only sign-in.
+2. Run `npm run dev` and open [127.0.0.1:9876](http://127.0.0.1:9876). Sign in with your token.
+3. Open **Settings → Agent accounts**, connect Codex or Claude Code, then add a project and select **New chat**.
 
-Set `MCP_INJECT=1` in `.env` to give chat agents the gateway's tools for sub-agents, memory, databases and SSH.
-Configure connections and access policies in the panel.
+On Windows, see the [development workflow](CONTRIBUTING.md#development-workflow) for `run.cmd`.
+For a server, follow the [VM](docs/setup.md#install-on-the-vm-no-docker) or [Docker](docs/setup.md#install-with-docker) guide.
 
-Agents execute on the host with the selected backend's permissions. Gateway approvals and git hooks are not an
-OS isolation boundary; review the [security model](docs/setup.md#security) before exposing a server.
+> [!IMPORTANT]
+> The main token grants owner access. Agents run on the host with the permissions of their CLI and sandbox.
+> Review the [security model](docs/setup.md#security) before making the panel reachable over a network.
+
+## Working with a chat
+
+- **Find the next task.** Home shows running chats, unread replies and pending approvals across projects.
+  Drag projects to reorder the sidebar. Open [Project settings](docs/setup.md#users) to change the name,
+  upload an icon, share access or adjust the sandbox.
+- **Follow a run.** Inspect commands, edits and replies as they arrive. Queue another prompt, attach a file
+  or schedule a recurring task. On mobile, open Approvals or Workspace while keeping your chat draft.
+- **Review and publish.** Open **Review changes** to inspect a diff. Select the branch in Workspace to open
+  Git, choose files or hunks, commit, push or create a merge request. The code editor and terminal use the
+  chat's working directory.
+- **Keep context.** Project memory, personal preferences and shared skills guide later turns. An optional
+  read-only reviewer sends findings back to the chat for correction.
+- **Connect tools.** Enable `MCP_INJECT=1` for built-in agent tools. Configure access to sub-agents,
+  databases, SSH, ClickUp and Valid Workspace in the [integration guide](docs/integrations.md).
+
+> [!NOTE]
+> Idle chats move to Archive after **3 hours**. Daily cleanup can delete completed or cleared chats, or
+> chats idle for more than **10 days**. Pin a chat to keep it and its sub-agents out of automatic cleanup.
+> See [retention, pin migration and worktree safety](docs/design.md#chat-retention-and-pins) before upgrading.
+
+## Screenshots
+
+Select an image to open it at full resolution. All projects, requests and results shown here are fictional.
+
+| Home · filter chats across projects | Approvals · inspect a pending SSH command |
+|:---:|:---:|
+| [![Home in light mode with chats, project shortcuts and account usage](docs/screenshots/light-mode.png)](docs/screenshots/light-mode.png) | [![Approval details with the host, command and decision controls](docs/screenshots/approvals.png)](docs/screenshots/approvals.png) |
+| **Git · choose changes for a commit** | **Diff · compare changes side by side** |
+| [![Git panel with branch controls, changed files and commit form](docs/screenshots/git.png)](docs/screenshots/git.png) | [![Split diff with individual hunk selection](docs/screenshots/diff.png)](docs/screenshots/diff.png) |
+| **Code editor · edit a worktree** | **SQL editor · explore query results** |
+| [![Code editor with file tree, tabs and TypeScript source](docs/screenshots/code-editor.png)](docs/screenshots/code-editor.png) | [![PostgreSQL schema, query and result grid](docs/screenshots/sql-editor.png)](docs/screenshots/sql-editor.png) |
+
+<p align="center">
+  <a href="docs/screenshots/mobile.png"><img src="docs/screenshots/mobile.png" width="600" alt="Mobile inbox with a pinned chat and a conversation with bottom navigation"></a>
+</p>
+
+[Install Dalang on your phone](docs/setup.md#mobile-access-and-notifications) for quick access and Web Push notifications.
+[Refresh the screenshots](CONTRIBUTING.md#readme-screenshots) using the local fixtures.
+
+## Architecture
+
+![Gateway, queues, agent sessions, context, review and connected tools](docs/diagrams/overview.svg)
+
+The Fastify gateway stores queues and events in SQLite and streams updates to the Preact panel.
+The dispatcher runs the selected CLI in a project folder or worktree. If an account hits a usage limit,
+the turn can resume on another account of the same backend. Managed restarts drain running turns and
+queue interrupted work for recovery.
+
+The [design guide](docs/design.md) covers execution, context, review, permissions and recovery in detail.
 
 ## Documentation
 
-| Document | Contents |
+| Guide | Topics |
 | --- | --- |
-| [Setup](docs/setup.md) | Installation, updates, accounts, git credentials, configuration and security |
-| [Integrations](docs/integrations.md) | HTTP API, MCP, sub-agents, ClickUp, databases, SSH and approval policies |
-| [Design](docs/design.md) | Architecture diagrams, turn lifecycle, memory, review, panel workflows and trust boundaries |
-| [Contributing](CONTRIBUTING.md) | Local development, Windows scripts, vendored libraries, checks and contribution conventions |
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and commit style, [SECURITY.md](SECURITY.md) to report a
-vulnerability, and [CHANGELOG.md](CHANGELOG.md) for notable changes.
+| [Setup](docs/setup.md) | Deployment, updates, email sign-in, account tokens, Git credentials and security |
+| [Integrations](docs/integrations.md) | HTTP API, MCP, sub-agents, ClickUp, Valid Workspace, databases and SSH |
+| [Panel workflows](docs/design.md#panel-workflows) | Worktrees, conflicts, checkpoints, shortcuts, terminals and schedules |
+| [Contributing](CONTRIBUTING.md) | Local development, checks, screenshots and contribution conventions |
+| [Security](SECURITY.md) · [Changelog](CHANGELOG.md) | Private vulnerability reports and release notes |
 
 ## License
 
-[MIT](LICENSE) © 𝙻𝚄𝚉𝚈𝚅𝙴𝚁. Bundled third-party code keeps its own license: the browser libraries and fonts in
-`public/vendor` and `public/fonts` (see [public/vendor/README.md](public/vendor/README.md)), the Lucide icons in
-`public/icons` ([public/icons/LICENSE](public/icons/LICENSE)), and the diagram-design skill
-([skills/diagram-design/LICENSE](skills/diagram-design/LICENSE)).
+[MIT](LICENSE) © 𝙻𝚄𝚉𝚈𝚅𝙴𝚁. The [browser libraries and fonts](public/vendor/README.md),
+[icons](public/icons/LICENSE) and [diagram-design skill](skills/diagram-design/LICENSE) retain their own licenses.
