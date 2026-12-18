@@ -147,7 +147,7 @@ const SANDBOX_TAGS = {
 const Tag = ({ name, label, danger }) => name
   && html`<span class=${cx('project-tag', danger && 'danger')} title=${label} aria-label=${label} role="img"><${Icon} name=${name} /></span>`;
 
-function ProjectMenu({ p, archive = false }) {
+export function ProjectMenu({ p, archive = false }) {
   const remove = guarded(async () => {
     if (!await confirmDialog({ title: `Remove project "${p.name}"?`, message: 'It and its chats leave the panel. Files stay untouched.', confirmText: 'Remove', danger: true })) return;
     await api(`/api/projects/${p.id}`, { method: 'DELETE' });
@@ -267,7 +267,7 @@ function ProjectList({ project, query }) {
     ${!groups.length && html`<p class="side-empty">${query ? 'No matching chats.' : 'No active chats. Start a new chat or check the archive.'}</p>`}`;
 }
 
-function ChatList({ project }) {
+export function ChatList({ project, mobile = false }) {
   const [query, setQuery] = useState(null);
   const search = useRef(null);
   const input = useRef(null);
@@ -276,8 +276,12 @@ function ChatList({ project }) {
   const closeSearch = () => { setQuery(null); search.current?.focus(); };
   useEffect(() => { if (query === '') input.current?.focus(); }, [query]);
   return html`<div class="project-chats">
-    <div class="side-actions">
-      ${query === null ? html`<${NewChat} project=${project} />`
+    <div class=${cx('side-actions', mobile && project && 'picker-title')}>
+      ${query === null ? (mobile && project
+        ? html`<strong>${project.name}</strong>
+          <${ProjectMenu} p=${project} />
+          <button class="icon-btn" aria-label="New chat" onClick=${newChat(project)}><${Icon} name="square-pen" /></button>`
+        : html`<${NewChat} project=${project} />`)
         : html`<input ref=${input} type="search" aria-label=${`Filter ${scope}`} placeholder=${project ? 'Find a chat' : 'Find a chat or project'} value=${query}
           onInput=${e => setQuery(e.currentTarget.value)} onKeyDown=${e => { if (e.key === 'Escape') { e.preventDefault(); closeSearch(); } }} />`}
       <button class="search-trigger" ref=${search} aria-label=${action} title=${action}
@@ -291,6 +295,14 @@ function ChatList({ project }) {
   </div>`;
 }
 
+export function useUsage() {
+  useEffect(() => {
+    refreshUsage();
+    const t = setInterval(refreshUsage, 60000);
+    return () => clearInterval(t);
+  }, []);
+}
+
 export function Sidebar({ settingsNav }) {
   const by = ui.groupBy.value;
   const project = railProject.value;
@@ -302,11 +314,6 @@ export function Sidebar({ settingsNav }) {
       if (innerWidth > 900 && ui.sidebarHidden.value) toggleSidebar();
     }
   };
-  useEffect(() => {
-    refreshUsage();
-    const t = setInterval(refreshUsage, 60000);
-    return () => clearInterval(t);
-  }, []);
   const hide = html`<button class="icon-btn" aria-label="Hide sidebar" title="Hide sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>`;
   if (settingsNav) return html`<aside class="sidebar settings-sidebar" aria-label="Settings">
     <div class="side-top"><span class="settings-title"><${Icon} name="settings" />Settings</span>${hide}</div>

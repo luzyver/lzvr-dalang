@@ -29,6 +29,36 @@ beforeEach(() => {
 });
 
 describe('Project rail', () => {
+  it('reveals a chat picked from the mobile workspace while keeping a desktop workspace docked', () => {
+    store.ui.inspectorOpen.value = true;
+    store.openChat('recent');
+    expect(store.ui.inspectorOpen.value).toBe(true);
+    vi.stubGlobal('innerWidth', 390);
+    store.openChat('agent');
+    expect(store.ui.inspectorOpen.value).toBe(false);
+  });
+
+  it('groups mobile shortcuts once and orders recent conversations by activity across projects', () => {
+    store.pins.value = new Set(['old', 'other']);
+    const { pinned, recent } = inbox.mobileInbox(null, 'all');
+    const ids = (rows: any[]) => rows.map(row => row.conv.id);
+    expect(ids(pinned)).toEqual(['other', 'old']);
+    expect(ids(recent)).toEqual(['recent', 'yesterday', 'early']);
+    expect(ids(inbox.mobileInbox('b', 'all').pinned)).toEqual(['other']);
+    expect(ids(inbox.mobileInbox('a', 'running').recent)).toEqual(['early']);
+  });
+
+  it('counts agent approvals under the parent project and filters the mobile list and badges together', () => {
+    store.seen.value = null;
+    store.sshApprovals.value = [{ conv: 'agent' }];
+    try {
+      const a = inbox.mobileInbox('a', 'attention');
+      expect(a.recent.map((x: any) => [x.conv.id, x.why])).toEqual([['recent', 'approval']]);
+      expect([a.attention, a.running]).toEqual([1, 1]);
+      expect(inbox.mobileInbox('b', 'all')).toMatchObject({ attention: 0, running: 0 });
+    } finally { store.sshApprovals.value = []; }
+  });
+
   it('shows recent chats across projects and keeps agent chats reachable through explicit searches', () => {
     store.projects.value = [{ id: 'a', name: 'Store' }, { id: 'b', name: 'Web' }];
     const ids = (terms: string[]) => inbox.paletteChats(terms, 3).map((item: any) => item.conv.id);

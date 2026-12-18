@@ -2,7 +2,7 @@
 import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
-import { AsyncButton, Icon } from './ui.js';
+import { AsyncButton, Icon, sheetDrag } from './ui.js';
 import { findConv, guarded, setInspectorWidth, toggleInspector, toggleSection, ui } from './store.js';
 import { chat, refreshGit } from './chat-view.js';
 import { ChangesPane, fileStatus, splitPath, useChanges } from './git.js';
@@ -148,7 +148,17 @@ function Review({ changes, path, onPick }) {
   </div>`;
 }
 
-export function Inspector({ id, visible }) {
+export function Inspector({ id, visible, mobile }) {
+  const panel = useRef(null);
+  useLayoutEffect(() => {
+    if (!mobile || !visible) return;
+    const escape = e => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open], .menu-pop')) toggleInspector(false);
+    };
+    panel.current.focus({ preventScroll: true });
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [mobile, visible]);
   const changes = useChanges(id, visible);
   const { s, files, totals } = changes;
   const root = rootOf(id);
@@ -170,9 +180,10 @@ export function Inspector({ id, visible }) {
   // Mount forms on demand and keep unsaved messages when returning to the overview.
   useEffect(() => { if (mode === 'git') setVisitedGit(true); }, [mode]);
   useEffect(() => { if (schedules) setVisitedSchedules(true); }, [schedules]);
-  return html`<aside class=${cx('inspector', mode && 'review-mode')} aria-label="Inspector">
+  return html`<aside ref=${panel} class=${cx('inspector', mode && 'review-mode')} aria-label="Inspector"
+    role=${mobile ? 'dialog' : undefined} aria-modal=${mobile ? 'true' : undefined} tabindex=${mobile ? -1 : undefined}>
     ${!max && html`<${ResizeHandle} />`}
-    <div class="insp-head">
+    <div class="insp-head" onPointerDown=${mobile ? e => sheetDrag(e, () => toggleInspector(false)) : undefined}>
       ${mode && html`<button class="icon-btn" aria-label="Back to workspace" title="Back to workspace" onClick=${back}><${Icon} name="chevron-left" /></button>`}
       <strong>${mode === 'diff' ? 'Changes' : mode === 'git' ? 'Git' : 'Workspace'}</strong>
       <div class="insp-actions">

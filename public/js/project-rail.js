@@ -38,7 +38,7 @@ export const projectGlyph = p => p.icon?.startsWith('ico-')
   ? html`<${ProjectImage} key=${p.icon} id=${p.id} icon=${p.icon} name=${p.name} />` : projectInitials(p.name);
 
 /** Preview the move without reparenting the captured button. Only a drop commits the new order. */
-function startDrag(e, gesture) {
+function startDrag(e, gesture, horizontal) {
   if (!e.isPrimary || e.button !== 0) return;
   gesture.current?.cancel?.();
   gesture.current = null;
@@ -47,37 +47,42 @@ function startDrag(e, gesture) {
   const items = [...list.children];
   if (items.length < 2) return;
   const from = items.indexOf(button);
-  const step = items[1].offsetTop - items[0].offsetTop;
-  const initialScroll = list.scrollTop;
+  const axis = horizontal ? 'offsetLeft' : 'offsetTop';
+  const scrollAxis = horizontal ? 'scrollLeft' : 'scrollTop';
+  const translate = px => horizontal ? `${px}px 0` : `0 ${px}px`;
+  const step = items[1][axis] - items[0][axis];
+  const initialScroll = list[scrollAxis];
   const touch = e.pointerType === 'touch';
   const { pointerId, clientX: startX, clientY: startY } = e;
-  let y = startY;
+  const start = horizontal ? startX : startY;
+  let position = start;
   let target = from;
   let frame, hold;
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
 
   const preview = () => {
-    const delta = y - startY + list.scrollTop - initialScroll;
+    const delta = position - start + list[scrollAxis] - initialScroll;
     const offset = Math.max(-from * step, Math.min(delta, (items.length - 1 - from) * step));
-    button.style.translate = `0 ${offset}px`;
+    button.style.translate = translate(offset);
     const next = from + Math.round(offset / step);
     if (next === target) return;
     target = next;
     items.forEach((item, i) => {
       if (item === button) return;
       const shift = i > from && i <= target ? -step : i < from && i >= target ? step : 0;
-      item.style.translate = shift ? `0 ${shift}px` : '';
+      item.style.translate = shift ? translate(shift) : '';
     });
   };
   const scroll = () => {
     const rect = list.getBoundingClientRect();
-    const edge = Math.min(30, rect.height / 3);
-    const speed = Math.max(0, y - rect.bottom + edge) - Math.max(0, rect.top + edge - y);
+    const edge = Math.min(30, (horizontal ? rect.width : rect.height) / 3);
+    const speed = Math.max(0, position - (horizontal ? rect.right : rect.bottom) + edge)
+      - Math.max(0, (horizontal ? rect.left : rect.top) + edge - position);
     if (!speed) return;
-    const before = list.scrollTop;
-    list.scrollTop += Math.max(-10, Math.min(10, speed / 3));
-    if (before !== list.scrollTop) {
+    const before = list[scrollAxis];
+    list[scrollAxis] += Math.max(-10, Math.min(10, speed / 3));
+    if (before !== list[scrollAxis]) {
       preview();
       frame = requestAnimationFrame(scroll);
     }
@@ -89,9 +94,9 @@ function startDrag(e, gesture) {
   };
   const move = (event) => {
     if (event.pointerId !== pointerId) return;
-    y = event.clientY;
+    position = horizontal ? event.clientX : event.clientY;
     if (!session.dragged) {
-      if (Math.hypot(event.clientX - startX, y - startY) < 5) return;
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) < 5) return;
       if (touch) return cancel(); // A swipe before the hold scrolls the list normally.
       begin();
     }
@@ -131,27 +136,28 @@ function startDrag(e, gesture) {
   }
 }
 
-export function ProjectButtons({ selected, browse }) {
+export function ProjectButtons({ selected, browse, horizontal = false }) {
   const gesture = useRef(null);
   const active = useRef(null);
   useEffect(() => () => gesture.current?.cancel?.(), []);
-  useEffect(() => { active.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
+  useEffect(() => { active.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [selected]);
+  const keys = horizontal ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
   const moveByKey = (e) => {
-    if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    if (!e.altKey || !keys.includes(e.key)) return;
     e.preventDefault();
     const item = e.currentTarget;
-    const next = e.key === 'ArrowUp' ? item.previousElementSibling : item.nextElementSibling;
+    const next = e.key === keys[0] ? item.previousElementSibling : item.nextElementSibling;
     if (!next) return;
     moveProject(item.dataset.project, next.dataset.project);
     requestAnimationFrame(() => { item.focus({ preventScroll: true }); item.scrollIntoView({ block: 'nearest' }); });
   };
   return html`<div class="rail-projects" role="group" aria-label="Projects">
     ${railProjects.value.map(p => html`<button key=${p.id} data-project=${p.id} ref=${selected === p.id ? active : null}
-      class=${projectMark(p.id)} aria-label=${p.name} aria-pressed=${selected === p.id} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-      title=${`${p.name} · ${p.path}\nDrag or use Alt + ↑ / ↓ to reorder`}
-      onPointerDown=${e => startDrag(e, gesture)} onKeyDown=${moveByKey}
+      class=${horizontal ? 'picker-project' : projectMark(p.id)} aria-label=${p.name} aria-pressed=${selected === p.id} aria-keyshortcuts=${keys.map(k => 'Alt+' + k).join(' ')}
+      title=${`${p.name} · ${p.path}\nDrag or use Alt + ${horizontal ? '← / →' : '↑ / ↓'} to reorder`}
+      onPointerDown=${e => startDrag(e, gesture, horizontal)} onKeyDown=${moveByKey}
       onClick=${e => { if (!e.detail || !gesture.current?.dragged) browse('project', p.id); }}>
-      ${projectGlyph(p)}
+      ${horizontal ? html`<span class=${projectMark(p.id)}>${projectGlyph(p)}</span><span>${p.name}</span>` : projectGlyph(p)}
     </button>`)}
   </div>`;
 }

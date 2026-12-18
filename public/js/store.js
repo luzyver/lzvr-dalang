@@ -33,7 +33,7 @@ const pref = (k, v) => { try { const s = localStorage.getItem(k); return s == nu
 const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 
 export const ui = {
-  /** mobile: the sidebar drawer; desktop: whether the sidebar column is shown */
+  /** Mobile chat picker and desktop sidebar visibility. */
   sidebarOpen: signal(false),
   chatFocus: signal(false),
   sidebarHidden: signal(pref('dalang-sidebar-hidden', false)),
@@ -294,6 +294,10 @@ export function openChat(id, focusEvent) {
   batch(() => {
     const current = route.peek();
     if (current.view !== 'settings' || current.previous.id !== id) {
+      if (innerWidth <= 900) {
+        ui.inspectorOpen.value = false;
+        ui.inspectorMax.value = false;
+      }
       if (current.id !== id) ui.review.value = null;
       ui.railId.value = null;
     }
@@ -306,8 +310,7 @@ export function openChat(id, focusEvent) {
 }
 
 export function goHome() {
-  route.value = { view: 'home' };
-  setHash('');
+  openView('home');
 }
 
 export function openView(view) {

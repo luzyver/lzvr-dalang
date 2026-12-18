@@ -10,6 +10,24 @@ export function Icon({ name, class: cls }) {
   return html`<span class=${cx('i', cls)} style=${{ '--m': `url(/icons/${name}.svg)` }} aria-hidden="true"></span>`;
 }
 
+/** Swipe down on the header, leaving scroll gestures and header buttons alone. */
+export function sheetDrag(event, close) {
+  if (!event.isPrimary || event.button !== 0 || event.target.closest('button, input, a')) return;
+  const head = event.currentTarget;
+  const { pointerId, clientY, clientX } = event;
+  head.setPointerCapture(pointerId);
+  const listeners = new AbortController();
+  const stop = () => listeners.abort();
+  const options = { signal: listeners.signal };
+  head.addEventListener('pointercancel', stop, options);
+  head.addEventListener('lostpointercapture', stop, options);
+  head.addEventListener('pointerup', e => {
+    if (e.pointerId !== pointerId) return;
+    stop();
+    if (e.clientY - clientY > Math.max(52, Math.abs(e.clientX - clientX))) close();
+  }, options);
+}
+
 /**
  * The Dalang mark: a gunungan (the leaf-shaped wayang figure that opens and closes a play) with the tree of life inside,
  * branching like the agents one dalang drives. Coloured by the theme, so it follows the accent palette.

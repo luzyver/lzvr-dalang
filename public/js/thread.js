@@ -213,7 +213,7 @@ function ChangePreview({ files, root, onOpen }) {
   const name = path.split('/').at(-1);
   const ext = name.match(/\.([a-z0-9]{1,4})$/i)?.[1]?.toUpperCase();
   const label = html`<span class="file-kind">${ext || html`<${Icon} name="file" />`}</span>
-    <code title=${path}>${path.slice(0, -name.length)}<strong>${name}</strong></code>`;
+    <code title=${path}><span>${path.slice(0, -name.length)}</span><strong>${name}</strong></code>`;
   return html`<div class="change-preview">
     <div class="change-tools">
       ${files.length > 1 ? html`<${Menu} label="Choose file change" icon="chevron-down" text=${label} buttonClass="choose-change" align="start">

@@ -64,6 +64,24 @@ const waitingAll = (x) => [x.conv, ...x.agents].reduce((n, c) => n + (waitingIn.
 
 const ORDER = { approval: 0, failed: 1, unread: 2 };
 
+/** Keep recent activity chronological, including archived pins as shortcuts in All chats. */
+export function mobileInbox(projectId, filter) {
+  const result = { pinned: [], recent: [], attention: 0, running: 0 };
+  for (const x of allChats.value) {
+    if (projectId && x.project.id !== projectId) continue;
+    const pinned = pins.value.has(x.conv.id);
+    const archived = isArchived(x);
+    if (archived && (!pinned || filter !== 'all')) continue;
+    const why = archived ? '' : needs(x.conv, x.agents);
+    const running = !why && (x.conv.status === 'running' || x.agents.some(a => a.status === 'running'));
+    if (why) result.attention++;
+    if (running) result.running++;
+    if ((filter === 'attention' && !why) || (filter === 'running' && !running)) continue;
+    result[pinned ? 'pinned' : 'recent'].push({ ...x, why, running, archived });
+  }
+  return result;
+}
+
 export const canArchive = (conv, agents) =>
   ![conv, ...agents].some((c) => c.status === 'running' || waitingIn.value.get(c.id));
 

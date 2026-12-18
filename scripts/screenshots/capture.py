@@ -147,7 +147,7 @@ def capture(output):
 
         context, page = new_page(browser, failures, mobile=True)
         page.goto(ORIGIN + "/")
-        ready(page, ".overview")
+        ready(page, ".mobile-inbox .mobile-row")
         screenshot(page, scratch / "home-mobile.png")
         page.locator('.ov-row').filter(has_text="Add cursor pagination").click()
         ready(page, ".composer")

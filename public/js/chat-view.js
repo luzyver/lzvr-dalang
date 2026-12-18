@@ -6,8 +6,9 @@ import { batch, signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { Icon, Menu, MenuItem } from './ui.js';
+import { projectGlyph, projectMark } from './project-rail.js';
 import {
-  refreshWorkspaceApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
+  refreshWorkspaceApprovals, findConv, goHome, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
 } from './store.js';
 import { groupTurns, historyPage, startStream, ThreadModel } from './stream.js';
 import { Turn } from './thread.js';
@@ -106,7 +107,7 @@ export async function refreshGit(id = chat.id.value) {
 
 const TURN_END = new Set(['turn.completed', 'turn.failed', 'turn.status', 'process.exit', 'user.prompt']);
 
-function ChatHead({ project, conv, turns, onJump, earlier }) {
+function ChatHead({ project, conv, turns, onJump, earlier, mobile }) {
   const c = chat.conv.value || conv;
   const [memory, setMemory] = useState(false);
   const focused = ui.chatFocus.value;
@@ -123,14 +124,20 @@ function ChatHead({ project, conv, turns, onJump, earlier }) {
     return () => { small.removeEventListener('change', reset); removeEventListener('keydown', esc); reset(); };
   }, []);
   return html`<header class="chat-head">
-    <button class="icon-btn sidebar-toggle" aria-label="Show sidebar" title="Sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
+    ${mobile ? html`<button class="icon-btn" aria-label="Back to inbox" onClick=${goHome}><${Icon} name="chevron-left" /></button>
+      <button class="mobile-conversation" aria-label=${`Switch chats · ${project?.name || ''} · ${c?.title || 'New chat'}`} onClick=${toggleSidebar}>
+        ${project && html`<span class=${projectMark(project.id)}>${projectGlyph(project)}</span>`}
+        <span class="crumbs"><span class="crumb-title">${c?.title || 'New chat'}</span>
+          <span class="chat-location"><span>${project?.name}</span><${Icon} name="chevron-down" class="tiny" /></span>
+        </span>
+      </button>` : html`<button class="icon-btn sidebar-toggle" aria-label="Show sidebar" title="Sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
     <div class="crumbs">
       <span class="crumb-title" title=${c?.title || 'New chat'}>${c?.title || 'New chat'}</span>
       ${(branch || project?.name) && html`<span class="chat-location" title=${branch || project.name}>
         <${Icon} name=${branch ? 'git-branch' : 'folder'} class="tiny" /><span>${branch || project.name}</span>
       </span>`}
     </div>
-    <div class="spacer"></div>
+    <div class="spacer"></div>`}
     <${Menu} label="Prompt history" icon="history" class="prompt-history">
       <div class="menu-label">Jump to prompt</div>
       ${prompts.map((p) => html`<${MenuItem} key=${p.key} title=${p.text} onClick=${() => onJump(p.eventId)}>
@@ -145,11 +152,11 @@ function ChatHead({ project, conv, turns, onJump, earlier }) {
       <${MenuItem} icon="square-code" onClick=${() => openCodeEditor(chat.id.value)}>Open code editor<//>
     <//>
     <${MemoryModal} project=${project} open=${memory} onClose=${() => setMemory(false)} />
-    <button class="icon-btn" aria-label="Inspector" title="Workspace · Changes, agents, schedules and chat info" aria-pressed=${!focused && ui.inspectorOpen.value} onClick=${() => toggleInspector(focused || !ui.inspectorOpen.value)}><${Icon} name="panel-right" /></button>
+    ${!mobile && html`<button class="icon-btn" aria-label="Inspector" title="Workspace · Changes, agents, schedules and chat info" aria-pressed=${!focused && ui.inspectorOpen.value} onClick=${() => toggleInspector(focused || !ui.inspectorOpen.value)}><${Icon} name="panel-right" /></button>`}
   </header>`;
 }
 
-export function ChatView({ id, focusEvent, hidden }) {
+export function ChatView({ id, focusEvent, hidden, mobile }) {
   const found = findConv(id);
   const [files, setFiles] = useState([]);
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -316,10 +323,10 @@ export function ChatView({ id, focusEvent, hidden }) {
   const requests = chatRequests(id);
   const older = chat.older.value;
 
-  return html`<main class="main chat-drop-zone" hidden=${hidden} onDragOver=${onDragOver} onDrop=${onDrop}
+  return html`<main class="main chat-drop-zone" hidden=${hidden} inert=${mobile && ui.inspectorOpen.value} onDragOver=${onDragOver} onDrop=${onDrop}
     onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDraggingFiles(false); }}>
     ${draggingFiles && html`<div class="file-drop-hint"><span>Drop files to attach</span></div>`}
-    <${ChatHead} turns=${turns} onJump=${jump} earlier=${earlier} project=${found?.project} conv=${found?.conv} />
+    <${ChatHead} mobile=${mobile} turns=${turns} onJump=${jump} earlier=${earlier} project=${found?.project} conv=${found?.conv} />
     <div class="thread" ref=${scroller} onScroll=${onScroll}>
       <div class="thread-inner">
         ${!older && !model.blocks.length && html`<${Skeleton} kind="chat" label="Loading chat history" />`}

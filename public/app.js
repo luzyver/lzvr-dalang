@@ -7,14 +7,15 @@ import { render } from './vendor/preact.js';
 import { useEffect, useState } from './vendor/preact-hooks.js';
 import { html, cx } from './js/lib.js';
 import { ConfirmDialog, Toasts } from './js/ui.js';
-import { openChat, route, ui } from './js/store.js';
+import { openChat, route, toggleInspector, ui } from './js/store.js';
 import { initTheme } from './js/theme.js';
 import { WorkspaceConsent } from './js/workspace-connect.js';
 import { bootSession, session, workspaceConsentId } from './js/session.js';
 import { finishMcpSignIn } from './js/clickup-connect.js';
 import { Login } from './js/login.js';
 import { ProjectSettingsModal } from './js/project-settings.js';
-import { AddProjectModal, Sidebar } from './js/sidebar.js';
+import { AddProjectModal, Sidebar, useUsage } from './js/sidebar.js';
+import { MobileInbox, MobileNavigation } from './js/mobile.js';
 import { ChatView } from './js/chat-view.js';
 import { SchedulesView } from './js/schedules.js';
 import { ApprovalsView } from './js/approvals.js';
@@ -31,13 +32,14 @@ const Inspector = lazyView(() => import('./js/inspector.js'), 'Inspector', 'insp
 const CodeTab = lazyView(() => import('./js/code-editor.js'), 'CodeEditor', 'boot');
 const SqlTab = lazyView(() => import('./js/sql-editor.js'), 'SqlEditor', 'boot');
 
-// Below this breakpoint the project sidebar is a drawer. Settings keeps its index inline.
+// Mobile navigation replaces the rail. Settings keeps its index inline.
 const drawer = matchMedia('(max-width: 900px)');
 
 function Shell() {
+  useUsage();
   const [narrow, setNarrow] = useState(drawer.matches);
   useEffect(() => {
-    const update = () => setNarrow(drawer.matches);
+    const update = () => { ui.sidebarOpen.value = false; setNarrow(drawer.matches); };
     drawer.addEventListener('change', update);
     return () => drawer.removeEventListener('change', update);
   }, []);
@@ -49,18 +51,19 @@ function Shell() {
   const chat = prior.view === 'chat' ? prior : null;
   const focused = !settings && chat && !narrow && ui.chatFocus.value;
   const inspector = !settings && chat && !focused && ui.inspectorOpen.value;
-  const close = () => { ui.sidebarOpen.value = false; ui.inspectorOpen.value = false; };
-  return html`<div class=${cx('app', !settings && 'with-rail', focused && 'focus-chat', inspector && ui.review.value === 'diff' && !ui.inspectorMax.value && 'review-dock', ui.sidebarHidden.value && 'no-side', !inspector && 'no-insp', inspector && ui.inspectorMax.value && 'insp-max', ui.sidebarOpen.value && 'side-open')}
+  const close = () => toggleInspector(false);
+  return html`<div class=${cx('app', narrow && 'mobile-shell', !settings && 'with-rail', focused && 'focus-chat', inspector && ui.review.value === 'diff' && !ui.inspectorMax.value && 'review-dock', ui.sidebarHidden.value && 'no-side', !inspector && 'no-insp', inspector && ui.inspectorMax.value && 'insp-max')}
     style=${{ '--preferred-insp-w': `${ui.inspectorWidth.value}px` }}>
-    <${Sidebar} settingsNav=${docked && html`<${SettingsNav} route=${r} />`} />
-    ${chat && html`<${ChatView} key=${chat.id} id=${chat.id} focusEvent=${chat.focusEvent} hidden=${settings} />`}
+    ${!narrow && html`<${Sidebar} settingsNav=${docked && html`<${SettingsNav} route=${r} />`} />`}
+    ${chat && html`<${ChatView} key=${chat.id} id=${chat.id} focusEvent=${chat.focusEvent} hidden=${settings} mobile=${narrow} />`}
     ${settings ? html`<${SettingsView} route=${r} docked=${docked} />`
       : chat ? null
       : r.view === 'schedules' ? html`<${SchedulesView} />`
         : r.view === 'approvals' ? html`<${ApprovalsView} />`
         : r.view === 'ssh' ? html`<${SshHostsView} />`
-          : html`<${Home} />`}
-    ${chat && html`<${Inspector} key=${`workspace-${chat.id}`} id=${chat.id} visible=${!!inspector} />`}
+          : narrow ? html`<${MobileInbox} />` : html`<${Home} />`}
+    ${narrow && html`<${MobileNavigation} route=${r} />`}
+    ${chat && html`<${Inspector} key=${`workspace-${chat.id}`} id=${chat.id} visible=${!!inspector} mobile=${narrow} />`}
     <div class="scrim" onClick=${close}></div>
     <${CommandPalette} />
     <${AddProjectModal} />
@@ -68,10 +71,19 @@ function Shell() {
   </div>`;
 }
 
+function Boot() {
+  if (location.pathname.startsWith('/sql')) return html`<${LoadingFrame} name="SqlEditor" />`;
+  if (location.pathname.startsWith('/code')) return html`<${LoadingFrame} name="CodeEditor" />`;
+  if (drawer.matches) return html`<div class="app mobile-shell no-insp" inert aria-busy="true">
+    <${MobileInbox} loading /><${MobileNavigation} route=${{ view: 'home' }} />
+  </div>`;
+  return html`<${LoadingFrame} name="Home" hiddenSidebar=${ui.sidebarHidden.value} />`;
+}
+
 function App() {
   const s = session.value;
   const r = route.value;
-  const main = s !== 'in' ? (s === 'out' ? html`<${Login} />` : html`<${LoadingFrame} name=${location.pathname.startsWith('/sql') ? 'SqlEditor' : location.pathname.startsWith('/code') ? 'CodeEditor' : 'Home'} hiddenSidebar=${ui.sidebarHidden.value} />`)
+  const main = s !== 'in' ? (s === 'out' ? html`<${Login} />` : html`<${Boot} />`)
     : workspaceConsentId ? html`<${WorkspaceConsent} id=${workspaceConsentId} />`
     : r.view === 'code' ? html`<${CodeTab} id=${r.id} />` : r.view === 'sql' ? html`<${SqlTab} />` : html`<${Shell} />`;
   return html`${main}<${Toasts} /><${ConfirmDialog} />`;

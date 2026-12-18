@@ -320,6 +320,7 @@ function RequestRow({ row, active, select }) {
     </span>
     <strong>${target || row.title}</strong>
     <span class="request-snippet">${preview || row.title}</span>
+    <span class="request-review">Review<${Icon} name="chevron-right" class="tiny" /></span>
   </button>`;
 }
 

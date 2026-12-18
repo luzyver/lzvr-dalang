@@ -82,9 +82,9 @@ function Activity({ attention, running, rest }) {
   </section>`;
 }
 
-function Projects({ list }) {
+export function Projects({ list, title = 'Start a chat' }) {
   return html`<section class="ov-projects">
-    <div class="ov-head"><h2>Start a chat</h2>
+    <div class="ov-head"><h2>${title}</h2>
       <button class="btn ghost" onClick=${addProject}><${Icon} name="plus" />Add project</button>
     </div>
     ${!list.length && projectPhase.value === 'projects' && html`<${Skeleton} kind="projects" rows=${8} label="Loading projects" />`}
@@ -104,7 +104,7 @@ function Projects({ list }) {
   </section>`;
 }
 
-function Accounts() {
+export function Accounts() {
   if (usagePending.value) return html`<section class="ov-accounts"><h2>Account usage</h2>
     <${Skeleton} kind="accounts" rows=${2} label="Loading account usage" /></section>`;
   if (!usage.value.length) return null;
