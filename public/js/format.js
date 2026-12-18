@@ -1,4 +1,11 @@
-// Small formatting helpers for times, durations and token counts.
+// Small formatting helpers for project names, times, durations and token counts.
+
+/** Two initials for a multi-word name, or the first two letters for a single word. */
+export function projectInitials(name) {
+  const words = name.normalize().match(/[\p{L}\p{N}]+/gu) || [];
+  const text = words.length > 1 ? words.slice(0, 2).map(word => Array.from(word)[0]).join('') : words[0] || '?';
+  return Array.from(text.toUpperCase()).slice(0, 2).join('');
+}
 
 /** A Date from epoch ms, an ISO string or SQLite's `YYYY-MM-DD HH:MM:SS` (UTC); null when it is none of those. */
 export function toDate(value) {

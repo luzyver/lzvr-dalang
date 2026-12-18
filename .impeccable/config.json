@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "files": [
+          "state/tmp/sidebar-dac356a5/mock.html"
+        ],
+        "createdAt": "2026-12-18T03:13:24.646Z",
+        "reason": "Design review: Dalang uses Geist in public/css/tokens.css. This temporary sidebar mockup matches the existing chat."
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "files": [
+          "state/tmp/sidebar-dac356a5/mock.css"
+        ],
+        "createdAt": "2026-12-18T03:13:24.935Z",
+        "reason": "Design review: this temporary mockup uses the Geist font bundled with Dalang to retain the existing type scale."
+      }
+    ]
+  }
+}

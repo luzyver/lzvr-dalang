@@ -45,10 +45,10 @@ function Identity({ identity, server, onSaved }) {
   });
   return html`
     <${Lead}>${server
-      ? html`The author of your commits, for every repository that does not set its own (the Changes tab can).
+      ? html`The default author of your commits. You can set a different author for a repository in the Git panel.
         Stored as the server's <span class="mono">git config --global user.name / user.email</span>.`
-      : html`The author of commits you make, from the Changes tab or through your prompts. A project can get another one
-        from its Changes tab. Without one, git refuses to commit for you.`}<//>
+      : html`The author Git uses for commits from the panel or your prompts. You can override it for a project in
+        the Git panel. Git needs an author to create commits.`}<//>
     <div class="id-card">
       <div class="id-row">
         <span class=${cx('id-avatar', !identity.name && 'warn')}>${identity.name ? initials(identity.name) : html`<${Icon} name="circle-alert" />`}</span>

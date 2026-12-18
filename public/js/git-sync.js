@@ -1,4 +1,4 @@
-// Sync and conflicts in the Changes tab: how far the branch is from its remote and from the branch its Merge Request
+// Sync and conflicts in the Git panel: how far the branch is from its remote and from the branch its Merge Request
 // goes into, ways to bring either in (pull, rebase, merge), and, when one of those stopped on conflicts, settling the
 // conflicted files one by one (or handing them to the chat's agent) before continuing or aborting.
 import { html } from './lib.js';
@@ -20,7 +20,7 @@ export async function askAgent(id, prompt) {
 }
 
 /** How an operation that may stop on conflicts went (sync, cherry-pick, revert, stash apply), for a toast. */
-export const opNote = (r, done) => (r.result === 'conflicts' ? `Stopped on ${plural(r.conflicts.length, 'conflict')}: resolve them in the Changes tab`
+export const opNote = (r, done) => (r.result === 'conflicts' ? `Stopped on ${plural(r.conflicts.length, 'conflict')}. Open the Git panel to resolve them.`
   : r.result === 'up-to-date' ? 'Already up to date' : done);
 
 /** Keep one side of a conflicted file, or mark it resolved once edited by hand. In a menu on its row. */

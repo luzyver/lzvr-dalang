@@ -45,14 +45,11 @@ const theme = EditorView.theme({
   '.cm-panel.cm-search button': { border: '1px solid var(--line-strong)', background: 'var(--surface)', padding: '0 8px', backgroundImage: 'none', color: 'var(--text)' },
   '.cm-panel.cm-search button[name=close]': { border: 0, background: 'none', fontSize: '18px', color: 'var(--text-dim)' },
   '.cm-panel.cm-search label': { fontSize: '12.5px', color: 'var(--text-dim)' },
-  '.cm-tooltip': { backgroundColor: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 'var(--r-md)', boxShadow: 'var(--shadow-lg)', overflow: 'hidden' },
-  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--mono)', fontSize: '12.5px' },
-  '.cm-tooltip-autocomplete > ul > li': { padding: '2px 8px !important' },
-  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'var(--accent-soft-2)', color: 'var(--text)' },
+  '.cm-tooltip': { backgroundColor: 'var(--popup)', border: '1px solid var(--popup-edge)', borderRadius: 'var(--r-lg)', boxShadow: 'var(--popup-shadow)', overflow: 'hidden' },
+  '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--mono)', fontSize: '12.5px', padding: '5px', scrollbarWidth: 'thin' },
+  '.cm-tooltip-autocomplete > ul > li': { padding: '6px 10px !important', borderRadius: 'var(--r-sm)' },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'var(--accent-soft)', color: 'var(--accent-text)' },
   '.cm-completionMatchedText': { textDecoration: 'none', color: 'var(--accent-text)', fontWeight: 600 },
-  '.cm-blameGutter .cm-gutterElement': { padding: '0 10px 0 12px', fontSize: '11.5px', color: 'var(--text-faint)', cursor: 'pointer', whiteSpace: 'pre' },
-  '.cm-blameGutter .cm-gutterElement:hover': { color: 'var(--accent-text)' },
-  '.cm-blame-new': { color: 'var(--warn)' },
 });
 
 // The same colours the panel's highlighted code blocks use (--syn-*).
@@ -207,45 +204,46 @@ function ago(seconds) {
 }
 
 class BlameMarker extends GutterMarker {
-  constructor(text, title, fresh) { super(); this.text = text; this.title = title; this.fresh = fresh; }
-  eq(o) { return o.text === this.text && o.title === this.title; }
+  constructor(hash, commit, first) { super(); this.hash = hash; this.commit = commit; this.first = first; }
+  eq(o) { return o.hash === this.hash && o.commit === this.commit && o.first === this.first; }
   toDOM() {
     const el = document.createElement('span');
-    el.textContent = this.text;
-    el.title = this.title;
-    if (this.fresh) el.className = 'cm-blame-new';
+    el.className = this.first ? 'blame-row' : 'blame-row continuation';
+    if (this.hash === UNCOMMITTED) {
+      el.classList.add('cm-blame-new');
+      el.title = 'Changed since the last commit';
+      el.textContent = 'Uncommitted';
+    } else if (this.commit) {
+      const { subject, author, date } = this.commit;
+      el.title = `${subject}\n${author} · ${new Date(date * 1000).toLocaleString()}\n${this.hash}`;
+      for (const [name, text] of [['hash', this.hash.slice(0, 7)], ['author', author], ['age', ago(date)]]) {
+        const field = document.createElement('span');
+        field.className = `blame-${name}`;
+        field.textContent = text;
+        el.append(field);
+      }
+    }
     return el;
   }
 }
 
-const WIDTH = 30; // characters of the gutter: hash, author, age
-
 /**
  * A gutter naming the commit behind each line (as the server's /git/blame gives it): its short hash, author and age on
- * the first line of each run, the subject on hover. A click on a line runs `onOpen(hash)` for a committed line.
+ * the first line of each run, the subject on hover. Click or Alt+Enter opens the commit with its source line number.
  */
 export function blameGutter(blame, onOpen) {
-  const label = (hash) => {
-    const c = blame.commits[hash];
-    if (hash === UNCOMMITTED) return 'not committed yet';
-    const who = c.author.length > 14 ? `${c.author.slice(0, 13)}…` : c.author;
-    return `${hash.slice(0, 7)} ${who.padEnd(14)} ${ago(c.date).padStart(3)}`;
+  const markers = blame.lines.map((hash, i) => new BlameMarker(hash, blame.commits[hash], blame.lines[i - 1] !== hash));
+  const open = (view, pos) => {
+    const number = view.state.doc.lineAt(pos).number;
+    const hash = blame.lines[number - 1];
+    if (!hash || hash === UNCOMMITTED) return false;
+    onOpen(hash, number);
+    return true;
   };
-  const markers = blame.lines.map((hash, i) => {
-    const c = blame.commits[hash];
-    const title = hash === UNCOMMITTED ? 'Changed since the last commit' : `${c.subject}\n${c.author} · ${new Date(c.date * 1000).toLocaleString()}\n${hash}`;
-    return new BlameMarker(i === 0 || blame.lines[i - 1] !== hash ? label(hash) : '', title, hash === UNCOMMITTED);
-  });
-  return gutter({
+  return [gutter({
     class: 'cm-blameGutter',
     lineMarker: (view, line) => markers[view.state.doc.lineAt(line.from).number - 1] ?? null,
-    initialSpacer: () => new BlameMarker(' '.repeat(WIDTH), '', false),
-    domEventHandlers: {
-      click: (view, line) => {
-        const hash = blame.lines[view.state.doc.lineAt(line.from).number - 1];
-        if (hash && hash !== UNCOMMITTED) onOpen(hash);
-        return true;
-      },
-    },
-  });
+    initialSpacer: () => new BlameMarker(null, null, false),
+    domEventHandlers: { click: (view, line) => open(view, line.from) },
+  }), keymap.of([{ key: 'Alt-Enter', run: (view) => open(view, view.state.selection.main.head) }])];
 }

@@ -1,5 +1,5 @@
 // Scheduled prompts: a prompt queued into a chat on a cron schedule, as if someone pressed Send at that time.
-// The Schedules tab of a chat (its schedules and a form), and the Scheduled view with every schedule.
+// The Schedules section of a chat (its schedules and a form), and the Scheduled view with every schedule.
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { signal } from '../vendor/signals.js';
 import cronstrue from '../vendor/cronstrue.js';
@@ -19,8 +19,15 @@ const PRESETS = [
 
 /** How many schedules exist, for the sidebar. */
 export const scheduleCount = signal(0);
+export const schedulesByChat = signal(new Map());
 export async function refreshScheduleCount() {
-  try { scheduleCount.value = (await api('/api/schedules')).length; } catch { /* shown on the next refresh */ }
+  try {
+    const all = await api('/api/schedules');
+    const counts = new Map();
+    for (const s of all) counts.set(s.conversation_id, (counts.get(s.conversation_id) || 0) + 1);
+    scheduleCount.value = all.length;
+    schedulesByChat.value = counts;
+  } catch { /* shown on the next refresh */ }
 }
 
 /** "At 02:00 AM, Monday through Friday", or '' for an expression cronstrue cannot read (the server's check decides). */
@@ -81,7 +88,6 @@ function AddSchedule({ convId, onAdded }) {
   });
   const human = describeCron(cron.trim());
   return html`<section class="form-card">
-    <strong>New scheduled prompt</strong>
     <${Field} label="Prompt"><textarea rows="3" value=${prompt} onInput=${(e) => setPrompt(e.currentTarget.value)}
       placeholder='e.g. "Run npm audit and summarise anything new"'></textarea><//>
     <div class="row wrap">
@@ -89,7 +95,7 @@ function AddSchedule({ convId, onAdded }) {
         ${PRESETS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}<option value="">Custom</option></select><//>
       <${Field} label="Cron (minute hour day month weekday)"><input value=${cron} class="mono" onInput=${(e) => setCron(e.currentTarget.value)} /><//>
     </div>
-    <div class="field-hint">${human && html`<strong>${human}. </strong>`}${preview}</div>
+    <div class="field-hint">${!preset && human && html`<strong>${human}. </strong>`}${preview}</div>
     <div class="row"><${AsyncButton} class="btn primary" icon="plus" onClick=${add}>Add schedule<//></div>
   </section>`;
 }
@@ -106,11 +112,11 @@ function ScheduleList({ convId }) {
     ${convId && html`<${AddSchedule} convId=${convId} onAdded=${load} />`}
     ${items == null ? html`<div class="pane-loading"><${Spinner} /> Loading…</div>`
       : items.length ? items.map((s) => html`<${ScheduleCard} key=${s.id} s=${s} overview=${!convId} reload=${load} />`)
-        : html`<${Empty} icon="clock" title="No scheduled prompts">${convId ? 'Add one above: at each time the prompt is queued into this chat.' : 'Add one from a chat\'s clock button.'}<//>`}`;
+        : !convId && html`<${Empty} icon="clock" title="No scheduled prompts">Open a chat and expand Schedules in Workspace.<//>`}`;
 }
 
 export const SchedulesPane = ({ id }) => html`<div class="pane-stack">
-  <p class="dim small">At each time the prompt is queued into this chat, so its agent continues the same conversation. A run is skipped while the same prompt is still waiting in the queue.</p>
+  <p class="dim small">Schedule a prompt for this chat. If it’s still queued at the next run, that run is skipped.</p>
   <${ScheduleList} convId=${id} />
 </div>`;
 

@@ -15,16 +15,16 @@
 .sql-picker-btn:hover { border-color: var(--line-hover); }
 .sql-picker-btn[aria-expanded="true"] { border-color: var(--accent); }
 .sql-picker-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sql-picker-pop { position: absolute; z-index: 150; top: calc(100% + 4px); left: 0; width: max(100%, 280px); max-width: min(420px, calc(100vw - 24px)); display: flex; flex-direction: column; padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); }
+.sql-picker-pop { position: fixed; z-index: 150; width: min(312px, calc(100vw - 16px)); max-height: var(--available-height, calc(100dvh - 16px)); display: flex; flex-direction: column; overflow: auto; }
 .sql-picker-find { margin: 0 0 6px; }
 .sql-picker-list { max-height: min(340px, 50vh); overflow: auto; overscroll-behavior: contain; }
-.sql-picker-item { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border-radius: var(--r-sm); font: 12.5px var(--mono); cursor: pointer; white-space: nowrap; }
+.sql-picker-item { display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 8px 10px; border-radius: var(--r-md); font: 12.5px var(--mono); cursor: pointer; white-space: nowrap; }
 .sql-picker-item span { overflow: hidden; text-overflow: ellipsis; }
-.sql-picker-item.hi { background: var(--hover); }
-.sql-picker-item.on { color: var(--accent-text); }
+.sql-picker-item.on { color: var(--accent-text); background: var(--accent-soft); }
 .sql-picker-item .i.invisible { visibility: hidden; }
 .sql-picker-item mark { background: var(--warn-soft); color: inherit; border-radius: 2px; }
-.sql-picker-note { padding: 6px 8px 2px; }
+.sql-picker-note { padding: 10px; }
+@media (pointer: coarse) { .sql-picker-item { min-height: 44px; } }
 .sql-limit { display: inline-flex; align-items: center; gap: 6px; }
 .sql-limit select { min-height: 26px !important; height: 26px; padding: 0 6px !important; font-size: 12px; }
 .sql-results { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
@@ -114,8 +114,9 @@
 .sql-ran > .mono { white-space: pre-wrap; word-break: break-word; }
 .sql-ran > .icon-btn { display: inline-grid; vertical-align: middle; margin: -2px 0 0 4px; }
 .sql-ask-context { margin: 6px 0 0; padding: 10px; max-height: 240px; overflow: auto; font-size: 11.5px; white-space: pre-wrap; word-break: break-word; background: var(--surface-3); border-radius: var(--r-md); }
+.dialog-body .row.sql-history-tools, .sql-log-item .row.wrap { align-items: center; }
 .sql-history-search { flex: 1 1 200px; }
-.sql-history-item .btn { height: 24px; }
+.sql-log-item .btn { min-height: 34px; }
 @media (max-width: 760px) {
   .sql-grid-body { flex-direction: column; }
   .sql-value { width: auto; max-height: 45%; border-left: 0; border-top: 1px solid var(--line); }
@@ -126,20 +127,32 @@
 .sql-error > .i { flex: none; margin-top: 2px; }
 .sql-error pre { margin: 2px 0 0; font: 12.5px var(--mono); white-space: pre-wrap; word-break: break-word; }
 .sql-dialog { width: 600px; }
-/* The dialog itself clips; a long form (or agent log) scrolls inside it. */
-.sql-dialog > .dialog-body { max-height: calc(100dvh - 34px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
-/* The engines (six, with their logos) fit on one line, and wrap where the dialog is narrower. */
-.sql-form > .seg { flex-wrap: wrap; max-width: 100%; justify-self: start; }
-.sql-form > .seg button { padding: 4px 9px; gap: 5px; }
+.sql-form > .row.end { gap: 8px; }
+@media (max-width: 560px) {
+  .dialog-body > .row.sql-submit { gap: 4px; }
+  .dialog-body > .row.sql-submit > .btn { padding-inline: 9px; }
+  .sql-form > .row.end { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .sql-form > .row.end .spacer { display: none; }
+  .sql-form > .row.end .btn:first-child:not(:has(+ .danger)) { grid-column: 1 / -1; }
+  .sql-form > .row.end > .btn { padding-inline: 6px; }
+  .dialog > .sql-form { scroll-padding-bottom: 140px; }
+}
 .sql-port { width: 100px; }
 .sql-ssh { display: grid; gap: 10px; padding: 10px 0 2px 14px; border-left: 2px solid var(--line-strong); }
 .sql-key { font-size: 11.5px; resize: vertical; min-height: 84px; }
 .sql-key-file { height: 24px; padding: 0 6px; font-weight: 500; }
 .sql-form .row.wrap > .field:has(.sql-port) { flex: 0 0 110px; }
-.sql-log { display: grid; gap: 8px; max-height: 65vh; overflow: auto; }
-.sql-log-item { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); }
-.sql-log-item.failed { border-color: color-mix(in srgb, var(--err) 40%, var(--line)); }
-.sql-log-item pre { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+.sql-dialog:has(.sql-log, .sql-form, .sql-history-tools) { width: 688px; }
+.sql-section { font-size: var(--fs-md); margin: 0; padding-top: 18px; border-top: 1px solid var(--popup-edge); }
+.sql-dialog .sql-warning { padding: 14px; border-radius: 10px; }
+.sql-dialog .sql-warning > div { min-width: 0; flex: 1; }
+.sql-dialog .sql-warning pre { margin-top: 8px; }
+.sql-dialog .sql-ask-context { font-size: var(--fs-xs); padding: 14px; }
+.sql-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.sql-log-item { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.sql-log-item + .sql-log-item { border-top: 1px solid var(--popup-edge); padding-top: 14px; }
+.sql-log-item.failed .row > .i { color: var(--err); }
+.sql-log-item pre { margin: 0; padding: 12px 14px; border-radius: 10px; background: var(--surface); font-size: var(--fs-sm); white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
 @media (max-width: 760px) {
   .sql-bar { flex-wrap: wrap; }
   .sql-conn { max-width: none; flex: 1 1 100%; font-size: 16px; }

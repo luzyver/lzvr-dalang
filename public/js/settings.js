@@ -140,15 +140,15 @@ function useSavedPolicy(path) {
   return { policy, saving, save };
 }
 
-/** Whether chat agents may commit and push themselves; by default the person does both from the chat's Changes tab. */
+/** Whether chat agents may commit and push themselves. By default the person does both from the Git panel. */
 function AgentGit() {
   const { policy: p, saving, save } = useSavedPolicy('/api/settings/agent-git');
   if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
   return html`<section class="form-card">
     <strong>Agent permissions</strong>
-    <span class="dim small">These permissions apply from the next turn. You can always commit and push from the Changes tab.</span>
+    <span class="dim small">These permissions apply from the next turn. You can always commit and push from the Git panel.</span>
     <${SettingToggle} title="Allow commits" checked=${p.commit} disabled=${saving} onChange=${(commit) => save({ ...p, commit })}
-      description="Agents can create commits using the same message rules as the Changes tab." />
+      description="Agents can create commits using the same message rules as the Git panel." />
     <${SettingToggle} title="Allow pushes" checked=${p.push} disabled=${saving} onChange=${(push) => save({ ...p, push })}
       description="Agents can push commits to a remote repository." />
   </section>`;

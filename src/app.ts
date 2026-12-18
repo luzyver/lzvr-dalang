@@ -963,7 +963,7 @@ export function buildApp(
     const usage = store.tokenUsage(id);
     const events = [];
     for (const e of page.events) {
-      const payload = compactPayload(e.type, e.payload);
+      const payload = compactPayload(e.type, e.payload, 'history');
       if (payload === null) continue;
       try {
         const data = JSON.parse(payload);
@@ -1002,7 +1002,7 @@ export function buildApp(
     type Ev = { id: number; type: string; payload: string; created_at: string };
     const write = (e: Ev) => {
       const turnUsage = usage?.(e);
-      let payload = compact ? compactPayload(e.type, e.payload) : e.payload;
+      let payload = compact ? compactPayload(e.type, e.payload, 'stream') : e.payload;
       if (payload === null) return true; // nothing written, so nothing to wait for
       if (compact && e.type === 'turn.completed') {
         try { payload = JSON.stringify({ ...JSON.parse(payload), turn_usage: turnUsage ?? null }); } catch { /* retain the original payload */ }

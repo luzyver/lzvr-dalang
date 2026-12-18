@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from '../vendor/preact-hooks.js'
 import { signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { Icon, Modal } from './ui.js';
+import { Icon, Modal, PaletteHelp } from './ui.js';
 import { toast } from './store.js';
 
 /** The palette's text while it is open, else null. */
@@ -116,7 +116,7 @@ export function Palette({ convId, commands, symbols, lines, recent, onOpenFile, 
     }
   };
   const n = items?.length ?? 0;
-  const placeholder = { file: 'Go to file… (> commands, @ symbols, : line)', command: 'Run a command…', symbol: 'Go to symbol…', line: 'Go to line…' }[mode];
+  const placeholder = { file: 'Find a file…', command: 'Run a command…', symbol: 'Go to symbol…', line: 'Go to line…' }[mode];
 
   let body;
   if (mode === 'line') {
@@ -131,11 +131,12 @@ export function Palette({ convId, commands, symbols, lines, recent, onOpenFile, 
       : mode === 'command' ? 'No matching command.' : 'No matching file.'}</div>`;
   } else {
     body = items.map((it, i) => {
-      const common = { key: it.key, role: 'option', 'aria-selected': i === sel, class: cx('palette-item qo-item', i === sel && 'active'),
+      const common = { key: it.key, role: 'option', id: `code-option-${i}`, tabIndex: -1, 'aria-selected': i === sel, class: cx('palette-item qo-item', i === sel && 'active'),
         onClick: () => pick(it), onMouseMove: () => { if (i !== sel) setSel(i); } };
       if (it.kind === 'file') {
-        return html`<button ...${common}><${Icon} name="file" /><span class="qo-name">${nameOf(it.path)}</span>
-          <span class="qo-dir">${parentOf(it.path)}</span>${recent.includes(it.path) && !q.trim() && html`<span class="qo-tag">open</span>`}</button>`;
+        return html`<button ...${common}><${Icon} name="file" /><span class="qo-path" title=${it.path}>
+          <span class="qo-name">${nameOf(it.path)}</span>
+          ${parentOf(it.path) && html`<span class="qo-dir">${parentOf(it.path)}</span>`}</span>${recent.includes(it.path) && !q.trim() && html`<span class="qo-tag">open</span>`}</button>`;
       }
       if (it.kind === 'symbol') {
         return html`<button ...${common}><${Icon} name=${SYMBOL_ICON[it.sym.kind] || 'chevron-right'} /><span class="qo-name">${it.sym.name}</span>
@@ -149,15 +150,23 @@ export function Palette({ convId, commands, symbols, lines, recent, onOpenFile, 
   return html`<${Modal} open=${shown} onClose=${close} label="Command palette" class="palette qo">
     <div class="palette-input"><${Icon} name=${mode === 'command' ? 'chevron-right' : 'search'} />
       <input ref=${input} autofocus placeholder=${placeholder} value=${text ?? ''} spellcheck="false" autocomplete="off"
+        role="combobox" aria-label=${placeholder} aria-expanded="true" aria-controls="code-options" aria-activedescendant=${items?.[sel] && `code-option-${sel}`}
         onInput=${(e) => { palette.value = e.currentTarget.value; }}
         onKeyDown=${(e) => {
-          if (e.key === 'ArrowDown') { e.preventDefault(); setSel((i) => Math.min(i + 1, n - 1)); }
+          if (e.key === 'ArrowDown') { e.preventDefault(); setSel((i) => Math.min(i + 1, Math.max(0, n - 1))); }
           else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((i) => Math.max(i - 1, 0)); }
-          else if (e.key === 'PageDown') { e.preventDefault(); setSel((i) => Math.min(i + 10, n - 1)); }
+          else if (e.key === 'PageDown') { e.preventDefault(); setSel((i) => Math.min(i + 10, Math.max(0, n - 1))); }
           else if (e.key === 'PageUp') { e.preventDefault(); setSel((i) => Math.max(i - 10, 0)); }
           else if (e.key === 'Enter') { e.preventDefault(); pick(items?.[sel]); }
         }} />
+      <button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button>
     </div>
-    <div class="palette-list" ref=${list} role="listbox">${body}</div>
+    <div class="search-filters" role="group" aria-label="Search mode">
+      ${[['file', 'Files', ''], ['command', 'Commands', '>'], ['symbol', 'Symbols', '@'], ['line', 'Line', ':']].map(([key, label, prefix]) => html`
+        <button key=${key} aria-pressed=${mode === key} title=${prefix ? `Type ${prefix} for ${label.toLowerCase()}` : label}
+          onClick=${() => { if (key !== mode) palette.value = prefix; input.current?.focus(); }}>${label}</button>`)}
+    </div>
+    <div class="palette-list" ref=${list} role="listbox" id="code-options" aria-label="Results">${body}</div>
+    <${PaletteHelp} />
   <//>`;
 }

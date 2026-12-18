@@ -33,13 +33,17 @@ const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 export const ui = {
   /** mobile: the sidebar drawer; desktop: whether the sidebar column is shown */
   sidebarOpen: signal(false),
+  chatFocus: signal(false),
   sidebarHidden: signal(pref('dalang-sidebar-hidden', false)),
   /** Closed until asked for, or until a turn in the open chat leaves changed files (see autoOpenInspector). */
   inspectorOpen: signal(wide() && pref('dalang-inspector', false)),
   /** The inspector's width in px on wide screens (dragged at its edge), and whether it fills the main area. */
-  inspectorWidth: signal(pref('dalang-inspector-width', 480)),
+  inspectorWidth: signal(pref('dalang-inspector-width', 340)),
   inspectorMax: signal(false),
-  inspectorTab: signal('changes'),
+  sections: signal(new Set(['changes', 'agents'])),
+  reveal: signal(null),
+  review: signal(null), // 'diff' (wide file review) or 'git' (full Git controls)
+  railId: signal(null),
   palette: signal(false),
   addProject: signal(false),
   collapsed: signal(new Set(pref('dalang-collapsed', []))),
@@ -49,6 +53,52 @@ export const ui = {
    */
   groupBy: signal(pref('dalang-group-by', 'project')),
 };
+
+/** Pins are shortcuts on this device only. They don't keep a chat from expiring. */
+export const pins = signal(new Set());
+const pinKey = (user) => `dalang-pins:${user.id ?? user.name}`;
+const orderKey = (user) => `dalang-project-order:${user.id ?? user.name}`;
+const projectOrder = signal([]);
+me.subscribe((user) => {
+  const saved = user && pref(pinKey(user), []);
+  pins.value = new Set(Array.isArray(saved) ? saved : []);
+  const order = user && pref(orderKey(user), []);
+  projectOrder.value = Array.isArray(order) ? order : [];
+  ui.railId.value = null;
+});
+export function togglePin(id) {
+  const next = new Set(pins.peek());
+  if (!next.delete(id)) next.add(id);
+  pins.value = next;
+  if (me.peek()) keep(pinKey(me.peek()), [...next]);
+}
+
+/** Sort only the sidebar. New projects follow saved ones in server order. */
+export const railProjects = computed(() => {
+  const order = projectOrder.value;
+  if (!order.length) return projects.value;
+  const rank = new Map(order.map((id, i) => [id, i]));
+  return [...projects.value].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));
+});
+
+export function moveProject(id, targetId) {
+  const ids = railProjects.peek().map(p => p.id);
+  const from = ids.indexOf(id);
+  const to = ids.indexOf(targetId);
+  if (from < 0 || to < 0 || from === to) return;
+  // When there is no open chat, the first project is implicitly selected.
+  if (route.peek().view !== 'chat' && !ui.railId.peek()) ui.railId.value = ids[0];
+  ids.splice(from, 1);
+  ids.splice(to, 0, id);
+  projectOrder.value = ids;
+  if (me.peek()) keep(orderKey(me.peek()), ids);
+}
+
+export function selectProject(id) {
+  ui.railId.value = id;
+  setGroupBy('project');
+  if (innerWidth > 900 && ui.sidebarHidden.value) toggleSidebar();
+}
 
 export function setGroupBy(by) {
   ui.groupBy.value = by;
@@ -73,11 +123,22 @@ function markSeen(list) {
 /** Chats whose inspector was closed by hand: changed files do not open it again there until the page reloads. */
 const dismissed = new Set();
 
+export function toggleSection(name, open) {
+  const next = new Set(ui.sections.peek());
+  if (open) next.add(name); else next.delete(name);
+  ui.sections.value = next;
+}
+
 export function toggleInspector(open = !ui.inspectorOpen.value, tab) {
   const r = route.peek();
   if (r.view === 'chat') { if (open) dismissed.delete(r.id); else dismissed.add(r.id); }
   batch(() => {
-    if (tab) ui.inspectorTab.value = tab;
+    if (open) ui.chatFocus.value = false;
+    if (!open || tab) ui.review.value = null;
+    if (tab) {
+      toggleSection(tab, true);
+      ui.reveal.value = { name: tab };
+    }
     ui.inspectorOpen.value = open;
     if (!open) ui.inspectorMax.value = false;
   });
@@ -86,12 +147,14 @@ export function toggleInspector(open = !ui.inspectorOpen.value, tab) {
 
 /** The open chat's files changed: show them, on a screen wide enough for a column, unless it was closed there. */
 export function autoOpenInspector(id, changed) {
-  if (!changed || !wide() || ui.inspectorOpen.peek() || dismissed.has(id)) return;
-  batch(() => { ui.inspectorTab.value = 'changes'; ui.inspectorOpen.value = true; });
+  if (!changed || !wide() || ui.chatFocus.peek() || ui.inspectorOpen.peek() || dismissed.has(id)) return;
+  batch(() => { toggleSection('changes', true); ui.inspectorOpen.value = true; });
 }
 
 export function setInspectorWidth(px) {
-  const w = Math.round(Math.min(Math.max(px, 360), Math.max(360, innerWidth - 560)));
+  // Only the docked column shares space with the sidebar and chat.
+  const max = wide() ? innerWidth - 760 : innerWidth;
+  const w = Math.round(Math.min(Math.max(px, 320), max));
   ui.inspectorWidth.value = w;
   keep('dalang-inspector-width', w);
 }
@@ -173,6 +236,11 @@ const setHash = (hash) => history.replaceState(null, '', `${location.pathname}${
 export function openChat(id, focusEvent) {
   if (!findConv(id)) { goHome(); return; }
   batch(() => {
+    const current = route.peek();
+    if (current.view !== 'settings' || current.previous.id !== id) {
+      if (current.id !== id) ui.review.value = null;
+      ui.railId.value = null;
+    }
     route.value = { view: 'chat', id, focusEvent };
     ui.sidebarOpen.value = false;
     ui.palette.value = false;
@@ -210,6 +278,7 @@ export function openSqlEditor() {
 export const newChat = (project, worktree = false) => guarded(async () => {
   const c = await api(`/api/projects/${project.id}/conversations`, { method: 'POST', body: worktree ? { worktree } : {} });
   await loadProjects();
+  if (ui.groupBy.peek() === 'archive') setGroupBy('project');
   openChat(c.id);
 });
 

@@ -27,7 +27,7 @@ def conversation(id, project, title, minutes, status="completed", **extra):
 
 
 CHATS = [
-    conversation("pagination", "shop", "Add cursor pagination", 2, worktree=True, branch="feat/cursor-pagination"),
+    conversation("pagination", "shop", "Add cursor pagination", 2, worktree="/workspace/shop-api-pagination", branch="feat/cursor-pagination"),
     conversation("checkout", "shop", "Review checkout validation", 18),
     conversation("search", "web", "Improve product search", 4, "running"),
     conversation("a11y", "web", "Check keyboard navigation", 8),
@@ -171,6 +171,7 @@ def response(path, query, method):
     fixed = {
         "/api/auth/status": dict(bypass=True), "/api/me": dict(id="demo", name="Rani", role="admin"),
         "/api/projects": PROJECTS, "/api/schedules": [], "/api/approvals": [],
+        "/api/clickup/approvals": [], "/api/valid-workspace/approvals": [],
         "/api/db/approvals": [],
         "/api/ssh/approvals": [dict(id="approval-demo", conv="deploy")],
         "/api/db/connections": [CONNECTION], "/api/db/workspaces": [dict(id="demo", name="Shop workspace", conns=["catalogue"])],

@@ -1,6 +1,83 @@
 /* inspector */
-.inspector { grid-column: 3; grid-row: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-left: 1px solid var(--line); background: var(--surface); }
-.insp-head { display: flex; align-items: center; justify-content: space-between; height: var(--head-h); padding: 0 var(--s2) 0 var(--s3); border-bottom: 1px solid var(--line); flex: none; }
+.inspector { grid-column: 3; grid-row: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--bg-side); min-height: 0; }
+.insp-head { display: flex; align-items: center; gap: 6px; height: 76px; padding: 0 14px 0 21px; flex: none; }
+.insp-head strong { font-size: 19px; letter-spacing: -.03em; font-weight: 620; flex: 1; }
+.inspector.review-mode { background: var(--surface); border-left: 1px solid var(--line); }
+.review-mode .insp-head { height: 54px; border-bottom: 1px solid var(--line); padding-inline: 12px; }
+.review-mode .insp-head strong { font-size: 15px; }
+/* Workspace overview. A folded section keeps its summary and opens in place. */
+.workspace-body.insp-body { padding: 0 14px 14px; scrollbar-width: thin; }
+.workspace-section { border-radius: 15px; margin-bottom: 8px; }
+.workspace-section:has(.section-toggle[aria-expanded=true]) { background: var(--surface); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 65%, transparent); }
+.section-toggle, .review-link, .files-more, .workspace-branch, .change-entry {
+  display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left; background: none; padding: 0; border: 0;
+}
+.section-toggle { width: 100%; min-height: 62px; padding: 10px 12px; border-radius: 14px; font-weight: 590; font-size: 14px; }
+.section-toggle[aria-expanded=true] { min-height: 54px; }
+.section-toggle:focus-visible, .change-entry:focus-visible, .workspace-branch:focus-visible { outline-offset: -2px; }
+.section-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 9px; background: var(--surface-3); color: var(--text-dim); }
+.section-toggle[aria-expanded=true] .section-icon, .section-toggle:hover .section-icon { color: var(--accent-text); background: var(--accent-soft); }
+.section-label { flex: 1; min-width: 0; line-height: 1.4; }
+.section-label > span { display: flex; gap: 8px; align-items: center; }
+.section-label small { display: block; margin-top: 2px; color: var(--text-dim); font-size: var(--fs-xs); font-weight: 400; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.section-toggle .tab-count { color: var(--text-dim); font: 500 var(--fs-xs) var(--font); font-variant-numeric: tabular-nums; }
+.section-chevron.i { width: 15px; height: 15px; color: var(--text-faint); }
+.section-toggle[aria-expanded=true] .section-chevron, .agent-details[open] > summary .section-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .section-chevron { transition: transform .16s var(--ease); }
+  .section-toggle, .workspace-branch, .change-entry { transition: background-color .14s var(--ease); }
+}
+.section-toggle:hover, .workspace-branch:hover, .change-entry:hover, .files-more:hover, .agent-details summary:hover { background: color-mix(in srgb, var(--hover) 55%, transparent); }
+.section-content { padding: 0 10px 10px; }
+.workspace-branch { width: 100%; min-height: 56px; padding: 8px 21px; flex: none; color: var(--text-dim); font: 12.5px var(--mono); border-top: 1px solid var(--line); }
+.workspace-branch > .i:first-child, .workspace-branch:hover { color: var(--accent-text); }
+.workspace-branch small { flex: none; font: 500 var(--fs-xs) var(--font); }
+.workspace-branch span, .file-label span, .file-label small, .review-code > code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-branch span:not(.i) { flex: 1; }
+.change-files { overflow: auto; scrollbar-width: thin; }
+.workspace-body .change-files { max-height: max(192px, 44dvh); }
+.change-entry { width: 100%; min-height: 48px; padding: 5px 9px; border-radius: 8px; font-size: var(--fs-sm); }
+.change-entry.selected { background: var(--accent-soft); color: var(--accent-text); }
+.file-kind:not(.add, .del) { color: var(--text-faint); }
+.file-label { display: grid; min-width: 0; flex: 1; font-weight: 520; }
+.file-label small { font-size: var(--fs-xs); color: var(--text-dim); font-weight: 400; }
+.change-entry .file-label { line-height: 1.4; gap: 1px; }
+.change-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.change-actions button { min-height: 36px; padding: 0 10px; border-radius: 9px; font-size: var(--fs-sm); font-weight: 530; }
+.files-more { color: var(--text-dim); }
+.review-link { color: var(--accent-text); background: var(--accent-soft); justify-content: center; gap: 5px; }
+.review-link:only-child { flex: 1; }
+.review-link:hover { background: var(--accent-soft-2); }
+.workspace-note { display: flex; align-items: center; gap: 8px; padding: 8px; color: var(--text-dim); font-size: var(--fs-sm); }
+.review-body { display: grid; flex: 1; grid-template-columns: minmax(215px, 25%) minmax(0, 1fr); min-height: 0; }
+.review-body .change-files { max-height: none; border-right: 1px solid var(--line); padding: 8px; }
+.review-body .change-entry { padding-inline: 10px; }
+.review-code { display: flex; flex-direction: column; min-height: 0; }
+.review-code > code { padding: 10px 14px; background: var(--surface-2); border-bottom: 1px solid var(--line); flex: none; }
+.review-code .diff-scroll { max-height: none; flex: 1; }
+.inspector { container: workspace / inline-size; }
+@container workspace (max-width: 520px) {
+  .review-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .review-body .change-files { max-height: 24dvh; border-right: 0; }
+}
+@container workspace (max-width: 640px) {
+  .review-mode .insp-head { gap: 2px; padding-inline: 4px; }
+}
+@container workspace (max-width: 370px) {
+  .workspace-body.insp-body { padding-inline: 10px; }
+  .section-toggle { padding-inline: 10px; gap: 8px; }
+  .section-toggle .diffstat { gap: 4px; font-size: 11px; }
+  .change-actions button { padding-inline: 8px; font-size: 12.5px; }
+  .workspace-branch { padding-inline: 16px; }
+}
+@container workspace (min-width: 740px) {
+  .workspace-body.insp-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; align-items: start; gap: 14px; padding: 0 21px 21px; }
+  .workspace-section { margin-bottom: 0; }
+}
+@media (min-width: 901px) {
+  .app.with-rail:not(.review-dock, .insp-max) .review-mode .insp-head { height: var(--chat-head-height); }
+  .app.review-dock .insp-resize { display: none; }
+}
 .tabs { display: flex; gap: 2px; }
 .tabs.wrap { flex-wrap: wrap; }
 .tab { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; font-size: var(--fs-sm); color: var(--text-dim); font-weight: 520; }
@@ -9,23 +86,109 @@
 .tab.off { opacity: .55; }
 .tab-count { font-size: 11px; color: var(--text-faint); }
 .insp-body { flex: 1; overflow: auto; padding: var(--s4); overscroll-behavior: contain; }
-.changes, .pane-stack { display: grid; gap: var(--s3); align-content: start; }
+.pane-stack { display: grid; gap: var(--s3); align-content: start; }
 .pane-stack > p { margin: 0; }
-.head-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; min-width: 0; }
-.head-row > div { white-space: nowrap; display: flex; align-items: center; gap: 5px; }
-.head-row > .head-branch { min-width: 0; flex: 1; }
-.head-row > .head-actions { flex: none; }
-.head-branch .branch-btn { flex: 0 1 auto; min-width: 0; max-width: none; }
-.head-commit { display: flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; margin-top: calc(var(--s3) * -1 + 2px); }
-.head-commit > .ellip { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.head-commit-actions { display: flex; flex: none; opacity: .55; }
-.head-commit:hover .head-commit-actions, .head-commit-actions:focus-within { opacity: 1; }
-@media (hover: none) { .head-commit-actions { opacity: 1; } }
-.head-actions .icon-btn:has(.count) { width: auto; padding: 0 6px; gap: 3px; grid-auto-flow: column; }
-.head-actions .count { font: 650 11px var(--font); color: var(--accent-text); }
+/* Git shares the workspace width. Keep the commit controls independent of the file scroll. */
+.insp-body.git-body { padding: 0; min-height: 0; background: var(--bg-side); }
+.changes { --gutter: 18px; display: grid; height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+.git-scroll, .commit-box { overflow: auto; min-width: 0; scrollbar-width: thin; overscroll-behavior: contain; }
+.git-scroll { scroll-padding-top: 96px; }
+.git-overview { padding: 12px var(--gutter) 10px; display: grid; gap: 3px; }
+.git-toolbar, .git-sync, .git-tracking, .git-latest, .git-summary, .git-search, .git-open, .git-identity summary, .git-proposal summary {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.git-toolbar { gap: 2px; margin-inline: -7px; }
+.git-toolbar .branch-btn { flex: 0 1 auto; min-width: 0; height: 34px; max-width: none; padding: 0 6px; font-weight: 600; }
+.git-toolbar .branch-btn .i:first-child, .git-latest code, .git-generate.btn { color: var(--accent-text); }
+.git-sync, .git-latest, .git-identity summary { font-size: var(--fs-xs); color: var(--text-dim); }
+.git-sync { gap: 2px; flex-wrap: wrap; min-height: 26px; }
+.git-tracking { margin-right: auto; gap: 6px; }
+.git-tracking.synced .i { color: var(--ok); }
+.git-sync .btn { padding-inline: 7px; }
+.git-latest, .git-open { border: 0; background: none; text-align: left; padding: 0; }
+.git-latest { height: 28px; }
+.git-latest code { font-size: 12px; }
+.git-latest span, .git-identity summary span, .git-proposal summary code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.git-latest:hover, .git-identity summary:hover, .git-proposal summary:hover { color: var(--accent-text); }
+.git-details { display: grid; gap: 12px; padding-inline: var(--gutter); }
+.git-details > * { min-width: 0; }
+.git-details > .sync-card { margin-bottom: 8px; overflow-wrap: anywhere; }
+.git-proposal { border-top: 1px solid var(--line); }
+.git-proposal summary, .git-identity summary { cursor: pointer; list-style: none; }
+.git-proposal summary { min-height: 42px; font-size: var(--fs-sm); font-weight: 530; }
+.git-proposal summary code { color: var(--text-dim); font-size: var(--fs-xs); max-width: 42%; }
+.git-proposal summary::-webkit-details-marker, .git-identity summary::-webkit-details-marker { display: none; }
+.changes details[open] > summary .i:last-child { transform: rotate(180deg); }
+.git-proposal .branch-card { margin-bottom: 12px; }
+.git-files { padding: 0 calc(var(--gutter) - 10px) 10px; border-top: 1px solid var(--line); }
+.git-list-head { position: sticky; top: 0; z-index: 1; padding: 13px 10px 8px; background: var(--bg-side); }
+.git-summary { justify-content: space-between; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; font-size: 15px; }
+.git-summary .tab-count { font: 500 var(--fs-xs) var(--font); color: var(--text-dim); background: var(--surface-3); padding: 2px 6px; border-radius: 6px; }
+.git-search { border: 1px solid var(--line); border-radius: 9px; background: var(--surface); height: 35px; padding: 0 6px 0 10px; color: var(--text-faint); }
+.git-search:focus-within { border-color: var(--accent-text); }
+.git-search input:not([type=checkbox]) { padding: 0; min-width: 0; flex: 1; height: 100%; border: none; box-shadow: none; background: none; font-size: var(--fs-sm); }
+.git-no-match { padding: 18px; text-align: center; color: var(--text-dim); font-size: var(--fs-sm); }
+.git-files .git-file { border: 0; border-radius: 9px; gap: 0; padding: 0 5px 0 0; min-height: 48px; cursor: default; }
+.git-pick { display: grid; place-items: center; width: 35px; align-self: stretch; cursor: pointer; flex: none; }
+.git-open { flex: 1; padding: 6px 4px 6px 0; min-height: 48px; gap: 10px; }
+.git-open .file-label { gap: 1px; font-size: 13.5px; }
+.git-open .file-label small { color: var(--text-dim); }
+.git-open .fstat { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: color-mix(in srgb, currentColor 11%, transparent); }
+.git-file .file-revert { margin: 0; }
+.git-file:focus-within { background: var(--hover); }
+.changes .commit-box { display: grid; align-content: start; gap: 9px; padding: 10px var(--gutter) 16px; max-height: 48dvh; border-top: 1px solid var(--line); background: var(--surface); }
+.commit-box .field-head { flex-wrap: wrap; gap: 5px; }
+.commit-box .git-toggle, .git-destination { display: none; }
+.commit-box .git-generate { margin-right: -7px; }
+.commit-box > textarea { min-height: 66px; padding: 11px 12px; background: var(--bg-side); border-radius: 10px; }
+.git-identity { min-width: 0; }
+.git-identity summary { width: fit-content; max-width: 100%; min-height: 26px; gap: 6px; }
+.git-identity summary.warn { color: var(--warn); }
+.git-identity .id-card { margin-top: 6px; }
+.commit-box .commit-opts { align-items: center; gap: 6px 16px; margin-bottom: 3px; }
+.commit-box .git-submit { background: var(--accent-text); color: var(--a1); height: 40px; border-radius: 10px; font-weight: 620; }
+.commit-box .git-submit:hover:not(:disabled) { background: var(--accent-text); filter: brightness(1.08); }
+@container workspace (max-width: 370px) {
+  .changes { --gutter: 13px; }
+  .git-open { gap: 7px; }
+  .git-open .diffstat { gap: 4px; font-size: 11px; }
+}
+@container workspace (min-width: 740px) {
+  .changes { --gutter: 24px; }
+  .changes.has-commit { grid-template-columns: minmax(0, 1fr) clamp(330px, 36%, 500px); grid-template-rows: minmax(0, 1fr); }
+  .changes .commit-box { border-top: 0; border-left: 1px solid var(--line); max-height: none; padding-top: 18px; gap: 15px; }
+  .git-destination { display: grid; gap: 6px; min-width: 0; border-bottom: 1px solid var(--line); padding-bottom: 17px; }
+  .git-destination strong { font-size: 18px; font-weight: 600; letter-spacing: -.025em; }
+  .git-destination span { display: flex; gap: 6px; align-items: center; color: var(--text-dim); min-width: 0; }
+  .git-destination code { overflow-wrap: anywhere; }
+  .commit-box > textarea { min-height: 168px; }
+  .git-list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-block: 14px; }
+  .git-summary { margin: 0; gap: 15px; }
+  .git-search { flex: 1 1 180px; max-width: 300px; }
+}
+@media (max-height: 700px) {
+  @container workspace (width < 740px) {
+    .commit-box .git-toggle { display: inline-flex; }
+    .commit-box:not(.composing) > :not(.field-head), .commit-box:not(.composing) .git-generate { display: none; }
+    .changes .commit-box.composing { max-height: 68dvh; }
+    .commit-box.composing .git-toggle { order: -1; margin-right: auto; }
+  }
+  @container workspace (min-width: 740px) {
+    .git-destination { display: none; }
+    .changes .commit-box { gap: 7px; padding-block: 8px; }
+    .commit-box > textarea { min-height: 64px; }
+  }
+}
+@media (max-height: 540px) {
+  .changes .git-list-head { position: static; }
+}
 .branch-btn { height: 24px; padding: 0 6px; max-width: 60%; flex: none; color: var(--text); }
 .branch-btn .mono { overflow: hidden; text-overflow: ellipsis; }
-.branch-list { padding: 0; max-height: min(50vh, 380px); }
+.branch-find { display: flex; position: relative; align-items: center; }
+.branch-find .i { position: absolute; left: 13px; color: var(--text-dim); }
+.branch-find input:not([type=checkbox]) { padding-left: 39px; }
+.dialog .branch-list { display: grid; gap: 3px; max-height: min(44dvh, 380px); }
+.branch-list:empty { display: none; }
 .branch-row { display: flex; align-items: center; gap: 4px; }
 .branch-row > .palette-item { flex: 1; min-width: 0; }
 .branch-row > .palette-item .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -40,11 +203,8 @@
 .mr-link > span:not(.i) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mr-box { display: grid; gap: 8px; }
 .mr-box .row { flex-wrap: wrap; }
-.file-list { border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
-.file-list-head { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; background: var(--surface-2); border-bottom: 1px solid var(--line); font-size: var(--fs-sm); }
 .check { display: inline-flex; align-items: center; gap: 9px; font-weight: 550; cursor: pointer; }
 .file { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 0 12px; font-size: var(--fs-sm); cursor: pointer; border-top: 1px solid var(--line); min-width: 0; }
-.file-list-head + .file { border-top: 0; }
 .file:hover { background: var(--surface-2); }
 .file.selected { background: var(--accent-soft); }
 .file-revert { flex: none; margin-right: -6px; opacity: 0; }
@@ -64,16 +224,19 @@
 /* a changed file's diff, opened from the Changes tab */
 dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, calc(100dvh - 32px)); }
 .diff-dialog { display: flex; flex-direction: column; height: 100%; outline: none; }
-.diff-dialog-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface-2); flex: none; min-width: 0; }
-.diff-dialog-path { font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; direction: rtl; text-align: left; }
+.diff-dialog-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px 14px 22px; border-bottom: 1px solid var(--popup-edge); background: var(--popup); flex: none; min-width: 0; }
+.diff-dialog-body { background: var(--surface); }
+.diff-dialog-head > .i { color: var(--accent-text); }
+.diff-dialog-path { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; font-size: var(--fs-sm); }
+.diff-dialog-path > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diff-dialog-path strong { font-weight: 610; }
+.diff-dialog-path > span { color: var(--text-dim); font: var(--fs-xs)/1.5 var(--mono); }
+.diff-dialog-head > .fstat { display: grid; place-items: center; width: 24px; height: 24px; background: var(--surface-3); border-radius: 7px; }
 .diff-nav { display: flex; align-items: center; gap: 2px; flex: none; font-variant-numeric: tabular-nums; }
 .diff-dialog-body { flex: 1; min-height: 0; overflow: auto; }
 .diff-dialog-body .diff-scroll { max-height: none; overflow: visible; }
 .diff-dialog-body .lines { font-size: 12.5px; }
 .diff-dialog-body .pane-loading { padding: 16px; }
-.diff-dialog-path.cmd { direction: ltr; }
-.cmd-body { display: grid; align-content: start; gap: 10px; padding: 14px 16px; }
-.cmd-body .output { max-height: none; overflow: visible; }
 .lines { width: 100%; border-collapse: collapse; font: 12px/1.65 var(--mono); }
 .lines td { white-space: pre; padding: 0 10px 0 8px; vertical-align: top; }
 .lines td.no { width: 1%; min-width: 34px; color: var(--text-faint); text-align: right; user-select: none; padding: 0 6px; font-size: 11px; }
@@ -89,7 +252,6 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .lines tr.del td.no, .lines td.no.del { color: var(--err); }
 .lines td.blank { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--surface-3) 5px 6px); }
 .lines.split td.no:nth-child(3) { border-left: 1px solid var(--line); }
-.commit-box { display: grid; gap: 8px; }
 .field-head { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-sm); font-weight: 550; }
 /* who commits and where the push goes (Changes tab) */
 .id-card { display: grid; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); min-width: 0; }
@@ -122,8 +284,19 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .id-form-fields label { display: grid; gap: 4px; font-size: 12px; color: var(--text-dim); min-width: 0; }
 .mr-cred { display: flex; align-items: center; gap: 7px; min-width: 0; padding-top: 2px; }
 .mr-cred > .i.tiny { margin-right: 2px; }
-.commit-box textarea { font: 13px var(--mono); }
-.info { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px 14px; margin: 0; font-size: var(--fs-sm); }
+.commit-box > textarea { font: 13px var(--mono); max-height: 26dvh; }
+@media (pointer: coarse) {
+  .commit-box > textarea, .git-search input:not([type=checkbox]) { font-size: 16px; }
+}
+.info { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px 18px; margin: 0; padding: 8px 9px 10px; font-size: var(--fs-sm); }
+#workspace-schedules .pane-stack { padding: 3px 6px 6px; grid-template-columns: minmax(0, 1fr); }
+#workspace-schedules .form-card { padding: 0; border: 0; }
+#workspace-schedules .form-card .row.wrap { align-items: flex-end; }
+#workspace-schedules .form-card .row.wrap > .field { flex-basis: 210px; }
+#workspace-schedules .form-card textarea { min-height: 74px; }
+#workspace-schedules .form-card .btn.primary { width: 100%; min-height: 38px; }
+#workspace-schedules .sched { padding: 12px; background: var(--bg-side); }
+#workspace-schedules .field-hint { overflow-wrap: anywhere; }
 .info dt { color: var(--text-faint); }
 .info dd { margin: 0; overflow-wrap: anywhere; }
 .info dd.mono { font-size: 12.5px; }
@@ -142,13 +315,11 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .lines tbody.unpicked tr.hunk td { opacity: 1; }
 .hunk-pick { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 /* stashes and agent checkpoints */
-.stash-dialog { display: flex; flex-direction: column; height: 100%; min-height: 0; box-sizing: border-box; }
-.stash-dialog > .dialog-head { gap: 8px; }
 .stash-new > input { flex: 1; min-width: 0; }
 .stash-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .stash-list > * { flex: none; }
 .stash { border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; min-width: 0; }
-.stash-row { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 4px; background: var(--surface-2); min-width: 0; }
+.stash-row { display: flex; align-items: center; gap: 6px; padding: 8px; background: var(--surface); min-width: 0; }
 .stash-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 6px; border: 0; background: none; color: inherit; text-align: left; border-radius: var(--r-sm); }
 .stash-title:hover { background: var(--hover); }
 .stash-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); font-weight: 550; }
@@ -158,7 +329,17 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .stash-diff { border-top: 1px solid var(--line); }
 .stash-diff .diff-scroll { max-height: 50vh; }
 .stash-diff .pane-loading, .cp-none { padding: 10px 12px; }
-@media (max-width: 640px) { .stash-title > .dim { display: none; } }
+@media (max-width: 640px) {
+  .stash-row { flex-wrap: wrap; justify-content: flex-end; }
+  .stash-title { flex: 1 0 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; }
+  .stash-msg { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .stash-title > .dim { grid-column: 2; font-size: var(--fs-xs); }
+}
+@media (max-width: 460px) {
+  .stash-new { flex-direction: column; align-items: stretch; }
+  .stash-new > input { flex: none; }
+  .stash-new > .btn { height: 40px; }
+}
 /* the chat's Merge Request on the forge */
 .pr-status { display: grid; gap: 8px; min-width: 0; }
 .pr-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -182,13 +363,20 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .insp-resize:focus-visible { outline: none; }
 .resizing, .resizing * { cursor: col-resize !important; user-select: none; }
 
-/* Agents: the open chat's tree. The chat a person started sits on a card; its agents hang under it on elbow lines,
-   one row each: title over what it runs on, where it stands on the right. */
-.agents { display: flex; flex-direction: column; gap: var(--s3); }
-.agents-note { margin: 0; font-size: var(--fs-sm); color: var(--text-faint); }
-.agents-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: var(--fs-sm); color: var(--text-faint); }
-.agents-count { color: var(--text); font-weight: 600; }
-.agents-tally { font-variant-numeric: tabular-nums; }
+/* Keep the current chat distinct without outlining every level of the agent tree. */
+.agents { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.agents-note { margin: 0; padding: 4px 8px; font-size: var(--fs-sm); color: var(--text-dim); }
+.agents-tally { color: var(--text-dim); font-size: var(--fs-xs); font-weight: 500; font-variant-numeric: tabular-nums; }
+.agents-tally.done { color: var(--ok); }
+.agent-details summary { display: flex; gap: 9px; align-items: center; min-height: 36px; cursor: pointer; padding: 0 9px; border-radius: 8px; font-size: var(--fs-sm); color: var(--text-dim); list-style: none; }
+.agent-details summary::-webkit-details-marker { display: none; }
+.agent-details .section-chevron { margin-left: auto; }
+.agent-details[open] summary { margin-bottom: 8px; }
+@container workspace (max-width: 460px) {
+  .agent-row .agent-when, .agent-state.done .agent-state-label > span:not(.i) { display: none; }
+  .agent-row:not(.root) .agent-state-label > span:not(.i) { max-width: 85px; }
+  .agents .agent-kids { margin-left: 14px; }
+}
 .agents-tally.waiting { color: var(--warn); }
 .agents-tally.running { color: var(--accent-text); }
 .agents-tally.failed { color: var(--err); }
@@ -196,27 +384,26 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .agent-kids { position: relative; margin-left: 15px; padding-left: 14px; }
 /* Each child: an elbow from the rail into its row; every child but the last carries the rail on down. */
 .agent-kids > .agent-node { position: relative; }
-.agent-kids > .agent-node::before { content: ''; position: absolute; left: -14px; top: 0; width: 16px; height: 16px;
+.agent-kids > .agent-node::before { content: ''; position: absolute; left: -14px; top: -2px; width: 16px; height: 28px;
   border: solid var(--line-strong); border-width: 0 0 1px 1px; border-bottom-left-radius: 7px; }
-.agent-kids > .agent-node:not(:last-child)::after { content: ''; position: absolute; left: -14px; top: 0; bottom: 0; border-left: 1px solid var(--line-strong); }
+.agent-kids > .agent-node:not(:last-child)::after { content: ''; position: absolute; left: -14px; top: 0; bottom: -2px; border-left: 1px solid var(--line-strong); }
 
-.agent-row { position: relative; display: flex; align-items: flex-start; min-width: 0; margin: 1px 0; border-radius: var(--r-md); color: var(--text-dim); font-size: var(--fs-sm); }
-.agent-row:hover { background-color: var(--hover); }
-.agent-row.root { margin-bottom: 4px; background: var(--surface); box-shadow: var(--shadow-sm), 0 0 0 1px var(--line); color: var(--text); }
-.agent-row.active:not(.root) { background-color: var(--surface); box-shadow: 0 0 0 1px var(--line); color: var(--text); }
-.agent-row.root.active { box-shadow: var(--shadow-sm), 0 0 0 1px var(--accent-line); }
-.agent-fold { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin: 4px 0 0 4px; padding: 0; border: 0; border-radius: var(--r-sm);
-  background: none; color: var(--text-faint); cursor: pointer; }
+.agent-row { position: relative; display: flex; align-items: center; min-width: 0; min-height: 40px; margin: 2px 0; border-radius: var(--r-md); color: var(--text-dim); font-size: var(--fs-sm); }
+.agent-row:hover { background: var(--hover); }
+.agent-row.active { background: color-mix(in srgb, var(--accent-text) 10%, var(--surface)); }
+.agent-row.active .agent-title, .agent-row.active .agent-fold { color: var(--accent-text); }
+.agent-fold { flex: none; display: grid; place-items: center; width: 28px; height: 30px; margin-left: 2px; padding: 0; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--text-dim); cursor: pointer; }
 span.agent-fold { cursor: default; }
 button.agent-fold:hover { background: var(--hover); color: var(--text); }
 .agent-link { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 6px 8px 6px 4px; color: inherit; text-decoration: none; }
 .agent-link:hover { text-decoration: none; }
 .agent-main { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .agent-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
-.agent-row.root .agent-title { font-weight: 600; }
+.agent-row.root .agent-title { font-weight: 570; }
 .agent-row.unread .agent-title { font-weight: 650; }
 .agent-row.unread .agent-title::after { content: ''; display: inline-block; width: 6px; height: 6px; margin-left: 6px; vertical-align: middle; border-radius: 50%; background: var(--accent); }
-.agent-meta { display: flex; align-items: center; gap: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--text-faint); }
+.agent-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--text-faint); }
 .agent-state { flex: none; align-self: center; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-size: var(--fs-xs); }
 .agent-state-label { display: inline-flex; align-items: center; gap: 4px; font-weight: 550; color: var(--text-faint); }
 .agent-state.running .agent-state-label { color: var(--accent-text); }

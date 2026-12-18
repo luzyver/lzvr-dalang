@@ -1,12 +1,14 @@
-// The inspector beside an open chat: Changes, Agents, Schedules and Info tabs. A column on wide screens, a drawer on narrower
-// ones and a bottom sheet on phones.
+// Independent workspace sections, plus a wide diff review and the full Git controls.
+import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
-import { Icon } from './ui.js';
-import { findConv, setInspectorWidth, toggleInspector, ui } from './store.js';
-import { chat } from './chat-view.js';
-import { ChangesPane } from './git.js';
-import { SchedulesPane } from './schedules.js';
-import { AgentsPane, descendants, rootOf } from './agent-tree.js';
+import { AsyncButton, Icon, Spinner } from './ui.js';
+import { findConv, guarded, setInspectorWidth, toggleInspector, toggleSection, ui } from './store.js';
+import { chat, refreshGit } from './chat-view.js';
+import { ChangesPane, fileStatus, splitPath, useChanges } from './git.js';
+import { DiffView } from './diff.js';
+import { plural } from './format.js';
+import { SchedulesPane, schedulesByChat } from './schedules.js';
+import { AgentSummary, AgentsPane, descendants, rootOf } from './agent-tree.js';
 
 function InfoPane({ id }) {
   const c = chat.conv.value;
@@ -28,7 +30,6 @@ function InfoPane({ id }) {
   return html`<dl class="info">${rows.map(([k, v]) => html`<dt>${k}</dt><dd class=${cx(/Folder|Session|Chat id|Branch/.test(k) && 'mono')}>${v}</dd>`)}</dl>`;
 }
 
-const TABS = [['changes', 'Changes'], ['agents', 'Agents'], ['schedules', 'Schedules'], ['info', 'Info']];
 
 /** The inspector's left edge: drag it, or focus it and use the arrow keys, to make the column wider or narrower. */
 function ResizeHandle() {
@@ -48,42 +49,160 @@ function ResizeHandle() {
     el.addEventListener('pointercancel', up, { once: true });
   };
   const key = (e) => {
-    const step = e.shiftKey ? 96 : 24;
-    if (e.key === 'ArrowLeft') setInspectorWidth(ui.inspectorWidth.value + step);
-    else if (e.key === 'ArrowRight') setInspectorWidth(ui.inspectorWidth.value - step);
-    else return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
+    // A saved width may have been capped by CSS after the window shrank.
+    const width = e.currentTarget.parentElement.getBoundingClientRect().width;
+    const step = e.shiftKey ? 96 : 24;
+    setInspectorWidth(width + (e.key === 'ArrowLeft' ? step : -step));
   };
   return html`<div class="insp-resize" role="separator" aria-orientation="vertical" aria-label="Resize inspector" title="Drag to resize"
-    tabindex="0" aria-valuenow=${ui.inspectorWidth.value} onPointerDown=${drag} onKeyDown=${key} onDblClick=${() => setInspectorWidth(480)}></div>`;
+    tabindex="0" aria-valuenow=${ui.inspectorWidth.value} onPointerDown=${drag} onKeyDown=${key} onDblClick=${() => setInspectorWidth(340)}></div>`;
+}
+
+function Section({ name, label, icon, count, summary, detail, children }) {
+  const open = ui.sections.value.has(name);
+  const head = useRef(null);
+  const wasOpen = useRef(open);
+  const reveal = ui.reveal.value;
+  useLayoutEffect(() => {
+    const justOpened = open && !wasOpen.current;
+    wasOpen.current = open;
+    if (justOpened && !reveal) head.current.parentElement.scrollIntoView({ block: 'nearest' });
+    if (reveal?.name !== name) return;
+    head.current.focus({ preventScroll: true });
+    head.current.scrollIntoView({ block: 'start' });
+    ui.reveal.value = null;
+  }, [open, reveal]);
+  return html`<section class="workspace-section">
+    <button class="section-toggle" ref=${head} aria-expanded=${open} aria-controls=${`workspace-${name}`}
+      onClick=${() => toggleSection(name, !open)}>
+      <span class="section-icon"><${Icon} name=${icon} /></span>
+      <span class="section-label">
+        <span>${label}${open && count > 0 && html`<span class="tab-count">${count}</span>`}</span>
+        ${!open && summary && html`<small>${summary}</small>`}
+      </span>
+      ${detail}
+      <${Icon} name="chevron-right" class="section-chevron" />
+    </button>
+    <div class="section-content" id=${`workspace-${name}`} hidden=${!open}>${children}</div>
+  </section>`;
+}
+
+const Stats = ({ stats }) => stats && html`<span class="diffstat">
+  ${stats.add > 0 && html`<b class="add">+${stats.add}</b>`}
+  ${stats.del > 0 && html`<b class="del">−${stats.del}</b>`}
+</span>`;
+
+const FILE_ICONS = { A: 'file-plus', D: 'file-minus', M: 'file-pen', R: 'file', U: 'triangle-alert' };
+
+function FileSummary({ changes, selected, onPick, files = changes.files }) {
+  const active = useRef(null);
+  useLayoutEffect(() => { active.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
+  return html`<div class="change-files">
+    ${files.map(f => {
+      const [dir, name] = splitPath(f.path);
+      const [letter, status] = fileStatus(f.status);
+      return html`<button class=${cx('change-entry', selected === f.path && 'selected')} key=${f.path}
+        ref=${selected === f.path ? active : null} aria-label=${`${f.path}, ${status}`}
+        title=${f.from ? `${f.from} → ${f.path}` : f.path} onClick=${() => onPick(f.path)}>
+        <${Icon} class=${cx('file-kind', letter === 'A' && 'add', (letter === 'D' || letter === 'U') && 'del')} name=${FILE_ICONS[letter]} />
+        <span class="file-label"><span>${name}</span>${dir && html`<small>${dir.slice(0, -1)}</small>`}</span>
+        <${Stats} stats=${changes.stats.get(f.path)} />
+      </button>`;
+    })}
+  </div>`;
+}
+
+const PREVIEW_LIMIT = 4;
+
+function ChangesSummary({ changes, review }) {
+  const [expanded, setExpanded] = useState(false);
+  const { files, s } = changes;
+  if (!s) return html`<${Spinner} />`;
+  if (!s.repo || !files.length) return html`<div class="workspace-note">
+    <${Icon} name=${s.repo ? 'circle-check' : 'folder'} />${s.repo ? 'No uncommitted changes' : 'Not a Git repository'}
+  </div>`;
+  return html`<${FileSummary} changes=${changes} files=${expanded ? files : files.slice(0, PREVIEW_LIMIT)} onPick=${review} />
+    <div class="change-actions">
+      ${files.length > PREVIEW_LIMIT && html`<button class="files-more" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>
+        ${expanded ? 'Show less' : `Show ${files.length - PREVIEW_LIMIT} more`}</button>`}
+      <button class="review-link" onClick=${() => review(files[0].path)}>
+        Review changes<${Icon} name="chevron-right" class="tiny" />
+      </button>
+    </div>`;
+}
+
+function Review({ changes, path, onPick }) {
+  useEffect(() => { if (path) changes.loadDiff(path); }, [path]);
+  if (!path) return html`<p class="dim">No uncommitted changes.</p>`;
+  const diff = changes.diffs[path];
+  return html`<div class="review-body">
+    <${FileSummary} changes=${changes} selected=${path} onPick=${onPick} />
+    <div class="review-code" key=${path}>
+      <code title=${path}>${path}</code>
+      ${diff == null ? html`<div class="pane-loading"><${Spinner} /> Loading diff…</div>` : html`<${DiffView} path=${path} diff=${diff} />`}
+    </div>
+  </div>`;
 }
 
 export function Inspector({ id }) {
-  const tab = ui.inspectorTab.value;
-  const count = chat.git.value?.files?.length || 0;
+  const changes = useChanges(id);
+  const { s, files, totals } = changes;
   const root = rootOf(id);
   const agents = root ? descendants(root.conv.id) : [];
-  const busy = agents.some((a) => a.status === 'running');
   const max = ui.inspectorMax.value;
-  return html`<aside class="inspector" aria-label="Inspector">
+  const mode = ui.review.value;
+  const [selected, setSelected] = useState(null);
+  const path = files.some(f => f.path === selected) ? selected : files[0]?.path;
+  const review = (file) => { setSelected(file); ui.review.value = 'diff'; };
+  const git = () => { ui.review.value = 'git'; };
+  const back = () => { ui.review.value = null; };
+  const [visitedGit, setVisitedGit] = useState(false);
+  const [visitedSchedules, setVisitedSchedules] = useState(false);
+  const schedules = ui.sections.value.has('schedules');
+  const scheduleCount = schedulesByChat.value.get(id) || 0;
+  const conv = chat.conv.value;
+  const chatSummary = [conv?.backend === 'claude' ? 'Claude Code' : 'Codex', conv?.model || findConv(id)?.project?.name].filter(Boolean).join(' · ');
+  const gitNotice = s?.operation ? 'Resolve ' + s.operation : s?.upstream?.behind ? `${s.upstream.behind} behind` : '';
+  // Mount forms on demand and keep unsaved messages when returning to the overview.
+  useEffect(() => { if (mode === 'git') setVisitedGit(true); }, [mode]);
+  useEffect(() => { if (schedules) setVisitedSchedules(true); }, [schedules]);
+  return html`<aside class=${cx('inspector', mode && 'review-mode')} aria-label="Inspector">
     ${!max && html`<${ResizeHandle} />`}
     <div class="insp-head">
-      <div class="tabs" role="tablist">
-        ${TABS.map(([k, label]) => html`<button key=${k} role="tab" aria-selected=${tab === k} class=${cx('tab', tab === k && 'active')} onClick=${() => { ui.inspectorTab.value = k; }}>
-          ${label}${k === 'changes' && count > 0 && html`<span class="tab-count">${count}</span>`}
-          ${k === 'agents' && agents.length > 0 && html`<span class=${cx('tab-count', busy && 'busy')}>${agents.length}</span>`}</button>`)}
-      </div>
+      ${mode && html`<button class="icon-btn" aria-label="Back to workspace" title="Back to workspace" onClick=${back}><${Icon} name="chevron-left" /></button>`}
+      <strong>${mode === 'diff' ? 'Changes' : mode === 'git' ? 'Git' : 'Workspace'}</strong>
       <div class="insp-actions">
+        ${mode === 'diff' && html`<button class="btn primary sm" onClick=${git}><${Icon} name="git-commit-horizontal" />Git & commit</button>`}
+        ${!mode && html`<${AsyncButton} class="icon-btn" title="Refresh changes" icon="refresh-cw" onClick=${guarded(() => refreshGit(id))} />`}
         <button class="icon-btn insp-max-btn" aria-label=${max ? 'Restore inspector' : 'Maximize inspector'} title=${max ? 'Restore' : 'Maximize'} aria-pressed=${max}
           onClick=${() => { ui.inspectorMax.value = !max; }}><${Icon} name=${max ? 'minimize-2' : 'maximize-2'} /></button>
         <button class="icon-btn" aria-label="Close inspector" title="Close" onClick=${() => toggleInspector(false)}><${Icon} name="x" /></button>
       </div>
     </div>
-    <div class="insp-body">
-      ${tab === 'changes' && html`<${ChangesPane} id=${id} />`}
-      ${tab === 'agents' && html`<${AgentsPane} id=${id} />`}
-      ${tab === 'schedules' && html`<${SchedulesPane} id=${id} />`}
-      ${tab === 'info' && html`<${InfoPane} id=${id} />`}
+    <div class="insp-body workspace-body" hidden=${!!mode}>
+      <${Section} name="changes" label="Changes" icon="git-compare" count=${files.length}
+        summary=${!s ? 'Loading…' : !s.repo ? 'Not a Git repository' : files.length ? `${plural(files.length, 'file')} changed` : 'Working tree clean'}
+        detail=${html`<${Stats} stats=${totals} />`}>
+        <${ChangesSummary} key=${id} changes=${changes} review=${review} />
+      <//>
+      <${Section} name="agents" label="Agents" icon="bot" count=${agents.length}
+        summary=${agents.length ? plural(agents.length, 'sub-agent') : 'Main chat only'} detail=${html`<${AgentSummary} agents=${agents} />`}>
+        <${AgentsPane} id=${id} agents=${agents} root=${root} />
+      <//>
+      <${Section} name="schedules" label="Schedules" icon="clock" count=${scheduleCount}
+        summary=${scheduleCount ? plural(scheduleCount, 'scheduled prompt') : 'Schedule a prompt'}>
+        ${(schedules || visitedSchedules) && html`<${SchedulesPane} id=${id} />`}
+      <//>
+      <${Section} name="info" label="Chat info" icon="info" summary=${chatSummary}><${InfoPane} id=${id} /><//>
     </div>
+    ${!mode && s?.repo && html`<button class="workspace-branch" title="Git controls and commit" onClick=${git}>
+      <${Icon} name="git-branch" /><span>${s.branch || 'detached HEAD'}</span>
+      ${gitNotice && html`<small class="warn">${gitNotice}</small>`}
+      <${Icon} name="chevron-right" class="tiny" />
+    </button>`}
+    ${mode === 'diff' && html`<${Review} changes=${changes} path=${path} onPick=${setSelected} />`}
+    ${(mode === 'git' || visitedGit) && html`<div class="insp-body git-body" hidden=${mode !== 'git'}><${ChangesPane} id=${id} changes=${changes} /></div>`}
   </aside>`;
 }

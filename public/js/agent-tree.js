@@ -62,14 +62,14 @@ function AgentNode({ c, depth, current, rootProject, folded, toggle }) {
       ${children.length
         ? html`<button class="agent-fold" aria-label=${open ? `Fold ${title}` : `Unfold ${title}`} onClick=${() => toggle(c.id)}>
             <${Icon} name=${open ? 'chevron-down' : 'chevron-right'} class="tiny" /></button>`
-        : html`<span class="agent-fold" aria-hidden="true"><span class=${cx('dot', c.status, state.key === 'waiting' && 'waiting')}></span></span>`}
+        : html`<span class="agent-fold" aria-hidden="true"><${Icon} name=${!depth ? 'message-square' : c.role === 'reviewer' ? 'shield-check' : 'bot'} class="tiny" /></span>`}
       <a class="agent-link" href=${`#c=${c.id}`} aria-current=${active ? 'page' : undefined} onClick=${(e) => { e.preventDefault(); openChat(c.id); }}>
         <span class="agent-main">
-          <span class="agent-title" title=${title}>${title}</span>
+          <span class="agent-title" title=${`${title} · ${meta}`}>${title}</span>
           <span class="agent-meta">${meta}${c.worktree && html` <${Icon} name="git-branch" class="tiny" />`}</span>
         </span>
         <span class=${cx('agent-state', state.key)} title=${unread ? `${state.label}, not read yet` : state.label}>
-          <span class="agent-state-label"><${Icon} name=${state.icon} class="tiny" spin=${state.spin} />${state.label}</span>
+          <span class="agent-state-label" aria-label=${state.label}><${Icon} name=${state.icon} class="tiny" spin=${state.spin} /><span>${state.label}</span></span>
           ${state.key !== 'running' && c.last_at && html`<span class="agent-when">${ago(c.last_at)}</span>`}
         </span>
       </a>
@@ -82,31 +82,33 @@ function AgentNode({ c, depth, current, rootProject, folded, toggle }) {
   </li>`;
 }
 
-/** "3 agents" and how many are working, waiting, failed and done, the ones that need a look first. */
-function Summary({ agents }) {
-  const n = { waiting: 0, running: 0, failed: 0, stopped: 0, done: 0 };
-  for (const a of agents) { const k = stateOf(a).key; if (k in n) n[k]++; }
-  const parts = [['waiting', 'need approval'], ['running', 'working'], ['failed', 'failed'], ['stopped', 'stopped'], ['done', 'done']].filter(([k]) => n[k]);
-  return html`<div class="agents-head">
-    <span class="agents-count">${agents.length} agent${agents.length > 1 ? 's' : ''}</span>
-    ${parts.map(([k, word]) => html`<span class=${cx('agents-tally', k)}>${n[k]} ${word}</span>`)}
-  </div>`;
+/** Surface the most urgent state in the section header, even when its tree is folded. */
+export function AgentSummary({ agents }) {
+  const counts = new Map();
+  for (const a of agents) {
+    const { key } = stateOf(a);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  for (const [key, word] of [['waiting', 'waiting'], ['failed', 'failed'], ['running', 'working'], ['stopped', 'stopped'], ['done', 'done']]) {
+    const n = counts.get(key);
+    if (n) return html`<span class=${cx('agents-tally', key)}>${key === 'done' && n === agents.length ? 'All done' : `${n} ${word}`}</span>`;
+  }
+  return null;
 }
 
-/** The inspector's Agents tab: the open chat's tree, from the chat a person started down, the open one marked; then its turns. */
-export function AgentsPane({ id }) {
+export function AgentsPane({ id, root, agents }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [folded, setFolded] = useState(() => new Set());
   const toggle = (cid) => setFolded((f) => { const next = new Set(f); if (!next.delete(cid)) next.add(cid); return next; });
-  const root = rootOf(id);
-  if (!root) return html`<p class="agents-note">No agents.</p>`;
-  const agents = descendants(root.conv.id);
+  if (!root) return null;
   return html`<div class="agents">
-    ${agents.length
-      ? html`<${Summary} agents=${agents} />`
-      : html`<p class="agents-note">No sub-agents or reviewers in this chat yet. They show up here when its agent starts one or the automatic review runs.</p>`}
+    ${!agents.length && html`<p class="agents-note">No sub-agents or reviewers in this chat yet.</p>`}
     <ul class="agent-tree" role="tree" aria-label="Agents of this chat">
       <${AgentNode} c=${root.conv} depth=${0} current=${id} rootProject=${root.project.id} folded=${folded} toggle=${toggle} />
     </ul>
-    <${TurnsSection} key=${root.conv.id} root=${root.conv} agents=${agents} />
+    <details class="agent-details" onToggle=${e => setHistoryOpen(e.currentTarget.open)}>
+      <summary><${Icon} name="history" />Turn history<${Icon} name="chevron-right" class="section-chevron" /></summary>
+      ${historyOpen && html`<${TurnsSection} key=${root.conv.id} root=${root.conv} agents=${agents} />`}
+    </details>
   </div>`;
 }

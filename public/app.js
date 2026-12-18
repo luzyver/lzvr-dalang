@@ -6,7 +6,7 @@ import { useEffect, useState } from './vendor/preact-hooks.js';
 import { html, cx } from './js/lib.js';
 import { ConfirmDialog, Toasts } from './js/ui.js';
 import { openChat, route, toast, ui } from './js/store.js';
-import './js/theme.js';
+import { initTheme } from './js/theme.js';
 import { WorkspaceConsent } from './js/workspace-connect.js';
 import { bootSession, session, workspaceConsentId } from './js/session.js';
 import { finishMcpSignIn } from './js/clickup-connect.js';
@@ -20,6 +20,8 @@ import { SshHostsView } from './js/ssh-hosts.js';
 import { Home } from './js/home.js';
 import { CommandPalette } from './js/palette.js';
 import { SettingsNav, SettingsView } from './js/settings.js';
+
+initTheme();
 
 // Below this breakpoint the project sidebar is a drawer. Settings keeps its index inline.
 const drawer = matchMedia('(max-width: 900px)');
@@ -37,10 +39,11 @@ function Shell() {
   const docked = settings && !narrow && !ui.sidebarHidden.value;
   const prior = settings ? r.previous : r;
   const chat = prior.view === 'chat' ? prior : null;
-  const inspector = !settings && chat && ui.inspectorOpen.value;
+  const focused = !settings && chat && !narrow && ui.chatFocus.value;
+  const inspector = !settings && chat && !focused && ui.inspectorOpen.value;
   const close = () => { ui.sidebarOpen.value = false; ui.inspectorOpen.value = false; };
-  return html`<div class=${cx('app', ui.sidebarHidden.value && 'no-side', !inspector && 'no-insp', inspector && ui.inspectorMax.value && 'insp-max', ui.sidebarOpen.value && 'side-open')}
-    style=${{ '--insp-w': `${ui.inspectorWidth.value}px` }}>
+  return html`<div class=${cx('app', !settings && 'with-rail', focused && 'focus-chat', inspector && ui.review.value === 'diff' && !ui.inspectorMax.value && 'review-dock', ui.sidebarHidden.value && 'no-side', !inspector && 'no-insp', inspector && ui.inspectorMax.value && 'insp-max', ui.sidebarOpen.value && 'side-open')}
+    style=${{ '--preferred-insp-w': `${ui.inspectorWidth.value}px` }}>
     <${Sidebar} settingsNav=${docked && html`<${SettingsNav} route=${r} />`} />
     ${chat && html`<${ChatView} key=${chat.id} id=${chat.id} focusEvent=${chat.focusEvent} hidden=${settings} />`}
     ${settings ? html`<${SettingsView} route=${r} docked=${docked} />`
@@ -49,7 +52,7 @@ function Shell() {
         : r.view === 'approvals' ? html`<${ApprovalsView} />`
         : r.view === 'ssh' ? html`<${SshHostsView} />`
           : html`<${Home} />`}
-    ${chat && html`<${Inspector} id=${chat.id} />`}
+    ${chat && html`<${Inspector} key=${`workspace-${chat.id}`} id=${chat.id} />`}
     <div class="scrim" onClick=${close}></div>
     <${CommandPalette} />
     <${AddProjectModal} />

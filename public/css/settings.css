@@ -1,5 +1,4 @@
 /* Settings shares the workspace sidebar on desktop. Its content always fills the main column. */
-.user-row .icon-btn[aria-current=page] { color: var(--accent-text); background: var(--accent-soft); }
 .settings-page { container: settings / inline-size; }
 .settings-title, .settings-path { display: flex; align-items: center; gap: 10px; }
 .settings-title { font-weight: 600; }

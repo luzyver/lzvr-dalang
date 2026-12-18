@@ -32,16 +32,14 @@ function MemoryCard({ m, base, reload }) {
     await api(`${base}/${m.id}`, { method: 'DELETE' });
     await reload();
   });
-  return html`<div class="sched">
+  return html`<div class="memory-entry">
     ${text == null
-      ? html`<div class="sched-prompt">${m.text}</div>`
-      : html`<textarea rows="3" value=${text} onInput=${(e) => setText(e.currentTarget.value)} autofocus></textarea>`}
-    <div class="sched-meta"><span>${dateTime(m.updated_at)}</span>${origin(m) && html`<span>${origin(m)}</span>`}</div>
-    <div class="row">
+      ? html`<div class="memory-text">${m.text}</div>`
+      : html`<textarea aria-label="Edit memory" rows="3" value=${text} onInput=${(e) => setText(e.currentTarget.value)} autofocus></textarea>`}
+    <div class="row wrap memory-meta"><span>${dateTime(m.updated_at)}${origin(m) && ` · ${origin(m)}`}</span>
       ${text == null
         ? html`<button class="btn ghost sm" onClick=${() => setText(m.text)}><${Icon} name="pencil" />Edit</button>`
         : html`<${AsyncButton} class="btn primary sm" onClick=${save}>Save<//><button class="btn ghost sm" onClick=${() => setText(null)}>Cancel</button>`}
-      <div class="spacer"></div>
       <button class="btn ghost danger sm" onClick=${remove}><${Icon} name="trash-2" />Forget</button>
     </div>
   </div>`;
@@ -49,72 +47,79 @@ function MemoryCard({ m, base, reload }) {
 
 const KINDS = {
   project: {
-    note: 'Facts every chat of this project is shown, whoever runs it. They stay when the chat they came from is deleted. '
-      + 'Agents keep them from finished turns and when told to; fix or forget what is wrong.',
+    note: 'Shared with everyone in this project. Memories remain after the original chat is deleted.',
     placeholder: 'Something every chat here should know', added: 'Kept in the project memory',
   },
   mine: {
-    note: 'Your own preferences, shown to every turn you send, in any project. Only you see them. Agents keep what you ask '
-      + 'of them for later ("always...", "never..."); fix or forget what is wrong.',
+    note: 'Only you can see these preferences. They apply to your chats across all projects.',
     placeholder: 'e.g. Answer in Indonesian; never add a Co-Authored-By line', added: 'Kept in your memory',
   },
 };
 
 function MemoryDialog({ project, onClose }) {
   const [kind, setKind] = useState('project');
+  const [drafts, setDrafts] = useState({});
+  return html`<div class="dialog-body memory-dialog">
+    <div class="dialog-head"><h2><${Icon} name="brain" />Memory</h2>
+      <button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
+    <${Seg} label="Whose memory" value=${kind} onChange=${setKind}
+      options=${[['project', project.name, 'folder'], ['mine', 'Mine', 'user']]} />
+    <p class="dim small">${KINDS[kind].note}</p>
+    <${MemoryList} key=${kind} kind=${kind} project=${project} draft=${drafts[kind] || ''}
+      setDraft=${(value) => setDrafts((old) => ({ ...old, [kind]: value }))} />
+  </div>`;
+}
+
+function MemoryList({ project, kind, draft, setDraft }) {
   const base = kind === 'mine' ? '/api/me/memories' : `/api/projects/${project.id}/memories`;
   const k = KINDS[kind];
   const [list, setList] = useState(null);
   const [q, setQ] = useState('');
-  const [draft, setDraft] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState('');
   const asked = useRef(0); // the newest search, so an older answer that comes late is dropped
   const load = async (query = q) => {
     const n = ++asked.current;
+    setError('');
     try {
       const r = await api(`${base}${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ''}`);
       if (n === asked.current) setList(r);
-    } catch (e) { toast(e.message, 'err'); }
+    } catch (e) { if (n === asked.current) setError(e.message); }
   };
   useEffect(() => { const t = setTimeout(() => load(q), q ? 250 : 0); return () => clearTimeout(t); }, [q, base]);
   const add = guarded(async () => {
     if (!draft.trim()) throw new Error('Write what to remember');
     await api(base, { method: 'POST', body: { text: draft } });
     setDraft('');
+    setAdding(false);
     toast(k.added);
     await load();
   });
-  return html`<div class="dialog-body stash-dialog">
-    <div class="dialog-head"><h2>Memory</h2>
-      <${Seg} small label="Whose memory" value=${kind} onChange=${(v) => { setList(null); setKind(v); }}
-        options=${[['project', project.name], ['mine', 'Mine']]} />
-      <button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
-    <p class="dim small">${k.note}</p>
-    <div class="row">
-      <input value=${draft} onInput=${(e) => setDraft(e.currentTarget.value)} placeholder=${k.placeholder}
-        onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} />
-      <${AsyncButton} class="btn primary sm" icon="plus" onClick=${add}>Add<//>
+  return html`<div class="memory-tools">
+      <label class="branch-find"><${Icon} name="search" /><input inputmode="search" value=${q} onInput=${(e) => setQ(e.currentTarget.value)} placeholder="Search memories" aria-label="Search memories" /></label>
+      <button class="btn primary" aria-expanded=${adding} onClick=${() => setAdding(!adding)}><${Icon} name="plus" />Add memory</button>
     </div>
-    <input type="search" value=${q} onInput=${(e) => setQ(e.currentTarget.value)} placeholder="Search the memory" aria-label="Search the memory" />
-    <div class="stash-list">
-      ${list == null ? html`<div class="dim small"><${Spinner} /> Loading…</div>`
-        : !list.length ? html`<${Empty} icon="lightbulb" title=${q ? 'Nothing matches' : 'Nothing kept yet'}>
-            ${q ? 'Try other words.' : 'Facts from finished turns show up here, or add one above.'}<//>`
-        : html`<span class="dim small">${list.length} ${list.length === 1 ? 'memory' : 'memories'}</span>
+    ${adding && html`<div class="memory-add">
+      <textarea aria-label="New memory" rows="3" value=${draft} onInput=${(e) => setDraft(e.currentTarget.value)} placeholder=${k.placeholder} autofocus></textarea>
+      <div class="row end"><button class="btn ghost" onClick=${() => { setAdding(false); setDraft(''); }}>Cancel</button>
+        <${AsyncButton} class="btn primary" disabled=${!draft.trim()} onClick=${add}>Save memory<//></div>
+    </div>`}
+    <div class="memory-list">
+      ${error ? html`<div role="alert" class="form-error">${error} <button class="btn sm" onClick=${() => load()}>Retry</button></div>`
+        : list == null ? html`<div class="pane-loading"><${Spinner} /> Loading…</div>`
+        : !list.length ? html`<${Empty} icon="lightbulb" title=${q ? 'No matching memories' : 'No memories yet'}>
+            ${q ? 'Try a different search.' : 'Add a memory to give future chats useful context.'}<//>`
+        : html`<strong class="memory-count">${list.length} ${list.length === 1 ? 'memory' : 'memories'}</strong>
           ${list.map((m) => html`<${MemoryCard} key=${`${kind}:${m.id}:${m.updated_at}`} m=${m} base=${base} reload=${() => load()} />`)}`}
-    </div>
-  </div>`;
+    </div>`;
 }
 
-/** The chat header's button: the project's memory and the caller's own in a dialog. */
-export function MemoryButton({ project }) {
-  const [open, setOpen] = useState(false);
+/** Project and personal memory, opened from the chat tools menu. */
+export function MemoryModal({ project, open, onClose }) {
   if (!project) return null;
-  return html`
-    <button class="icon-btn" aria-label="Memory" title="Memory: what chats of this project, and your own turns, are shown" onClick=${() => setOpen(true)}>
-      <${Icon} name="lightbulb" /></button>
-    <${Modal} open=${open} label="Memory" class="history-modal" onClose=${() => setOpen(false)}>
-      <${MemoryDialog} project=${project} onClose=${() => setOpen(false)} />
-    <//>`;
+  return html`<${Modal} open=${open} label="Memory" class="dialog memory-modal" onClose=${onClose}>
+    <${MemoryDialog} key=${project.id} project=${project} onClose=${onClose} />
+  <//>`;
 }
 
 /** One backend's extraction model: the chat's own by default. */

@@ -1,14 +1,15 @@
-// The Changes tab: what git sees in the folder the chat's agent works in. Pick files (or some hunks of a file), read
+// The Git panel: what git sees in the folder the chat's agent works in. Pick files (or some hunks of a file), read
 // their diffs, commit (or amend) and push, undo the last commit, revert, discard, stash, fetch, pull and push, sync with
 // the remote or the base branch and settle conflicts, switch or create a branch, browse the history, undo an agent
 // turn from its checkpoints, and open, follow and merge a Merge Request for the chat's branch.
-import { useEffect, useState } from '../vendor/preact-hooks.js';
+import { useEffect, useMemo, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Empty, Icon, Modal, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Empty, Field, Icon, Menu, MenuItem, Modal, Seg, Spinner } from './ui.js';
+import { filterFiles, lineTotals, pickVisible } from './git-selection.js';
 import { guarded, loadProjects, toast } from './store.js';
 import { chat, refreshGit } from './chat-view.js';
-import { DiffView, diffStats, parseDiff } from './diff.js';
+import { DiffPath, DiffView, diffStats, parseDiff } from './diff.js';
 import { copyText } from './code.js';
 import { History } from './history.js';
 import { plural } from './format.js';
@@ -21,7 +22,7 @@ import { MrBase, MrPick, targetFree } from './mr-base.js';
 /** How the push after a commit or Merge Request went. */
 const pushNote = (p) => (!p ? '' : p.error ? ` · push failed: ${p.error}` : p.pushed ? ` · pushed to ${p.pushed}` : ' · not pushed (no remote)');
 
-const STATUS = (s) => (isConflict({ status: s }) ? ['U', 'conflict'] : s === '??' || s[0] === 'A' ? ['A', 'added'] : s.includes('D') ? ['D', 'deleted']
+export const fileStatus = (s) => (isConflict({ status: s }) ? ['U', 'conflict'] : s === '??' || s[0] === 'A' ? ['A', 'added'] : s.includes('D') ? ['D', 'deleted']
   : s.includes('R') ? ['R', 'renamed'] : ['M', 'modified']);
 
 /** Files whose hunks can be committed one by one: changed files git already tracks (new, renamed and conflicted ones go whole). */
@@ -29,7 +30,7 @@ const hunkable = (f) => f.status !== '??' && f.status[0] !== 'A' && !f.from && !
 
 const PUSH_KEY = 'dalang.git.pushAfterCommit';
 
-const splitPath = (p) => {
+export const splitPath = (p) => {
   const i = p.lastIndexOf('/');
   return i === -1 ? ['', p] : [p.slice(0, i + 1), p.slice(i + 1)];
 };
@@ -49,21 +50,25 @@ export function diffFingerprint(text) {
  * diffs of files no longer listed are dropped. `load(path)` fetches one on demand.
  */
 function useDiffs(id, files, version) {
-  const [diffs, setDiffs] = useState({});
+  const [cache, setCache] = useState({});
   const fetchOne = (path) => {
-    setDiffs((d) => (path in d ? d : { ...d, [path]: null }));
+    setCache((d) => (Object.hasOwn(d, path) ? d : { ...d, [path]: null }));
+    const save = (diff) => {
+      const entry = { diff, stats: diffStats(diff) };
+      setCache((d) => ({ ...d, [path]: entry }));
+    };
     api(`/api/conversations/${id}/git/diff?path=${encodeURIComponent(path)}`)
-      .then((r) => setDiffs((d) => ({ ...d, [path]: r.diff })), () => setDiffs((d) => ({ ...d, [path]: '' })));
+      .then((r) => save(r.diff), () => save(''));
   };
-  useEffect(() => setDiffs({}), [id]);
+  useEffect(() => setCache({}), [id]);
   useEffect(() => {
     const listed = new Set(files.map((f) => f.path));
-    setDiffs((d) => Object.fromEntries(Object.entries(d).filter(([p]) => listed.has(p))));
+    setCache((d) => Object.fromEntries(Object.entries(d).filter(([p]) => listed.has(p))));
     // The first ones, and any other already opened.
-    const paths = new Set([...files.slice(0, MAX_DIFFS).map((f) => f.path), ...Object.keys(diffs).filter((p) => listed.has(p))]);
+    const paths = new Set([...files.slice(0, MAX_DIFFS).map((f) => f.path), ...Object.keys(cache).filter((p) => listed.has(p))]);
     paths.forEach(fetchOne);
   }, [id, version]);
-  return [diffs, (path) => { if (!(path in diffs)) fetchOne(path); }];
+  return [cache, (path) => { if (!Object.hasOwn(cache, path)) fetchOne(path); }];
 }
 
 /**
@@ -103,21 +108,25 @@ function Branches({ id, current, onClose, onDone }) {
   const match = (b) => b.toLowerCase().includes(name.toLowerCase());
   const known = list && [...list.local, ...list.remote].includes(name);
   const item = (b, remote) => html`<div key=${(remote ? 'r:' : 'l:') + b} class="branch-row">
-    <button class="palette-item" disabled=${b === current} onClick=${go(b)}>
-      <${Icon} name=${b === current ? 'check' : 'git-branch'} /><span class="mono">${b}</span>${remote && html`<span class="dim small">remote</span>`}</button>
+    <button class="palette-item" title=${b} disabled=${b === current} onClick=${go(b)}>
+      <${Icon} name=${b === current ? 'check' : 'git-branch'} /><span class="mono">${b}</span>${b === current && html`<span class="small">Current</span>`}</button>
     ${!remote && b !== current && html`<button class="icon-btn sm danger" aria-label=${`Delete ${b}`} title="Delete this local branch" onClick=${remove(b)}><${Icon} name="trash-2" /></button>`}
   </div>`;
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Branches</h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
-    <input class="mono" value=${q} onInput=${(e) => setQ(e.currentTarget.value)} autofocus placeholder="Find a branch, or name a new one" />
+    <div class="dialog-head"><h2><${Icon} name="git-branch" /><span>Branches</span></h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
+    <label class="branch-find"><${Icon} name="search" /><input value=${q} onInput=${(e) => setQ(e.currentTarget.value)} autofocus
+      aria-label="Find or create a branch" placeholder="Find a branch, or name a new one" /></label>
     ${name && list && !known && html`<${AsyncButton} class="btn primary sm" icon="plus" onClick=${go(name, true)}>Create branch ${name} from ${current || 'HEAD'}<//>`}
     ${error && html`<div class="form-error">${error}</div>`}
     <div class="palette-list branch-list">
       ${!list ? html`<div class="dim small"><${Spinner} /> Loading…</div>` : html`
-        ${list.local.filter(match).map((b) => item(b, false))}
-        ${list.remote.filter(match).map((b) => item(b, true))}`}
+        ${[['Local', list.local], ['Remote', list.remote]].map(([label, names]) => {
+          const matches = names.filter(match);
+          return matches.length > 0 && html`<div class="branch-group">${label} <span>${matches.length}</span></div>
+            ${matches.map(b => item(b, names === list.remote))}`;
+        })}`}
     </div>
-    <div class="dim small">Uncommitted changes come along to the other branch; git refuses the switch if they would be overwritten.</div>
+    <div class="dim small">Your changes move with you. Git blocks the switch if it would overwrite them.</div>
   </div>`;
 }
 
@@ -140,11 +149,12 @@ function RenameBranch({ id, current, onClose, onDone }) {
     } catch (err) { setError(err.message); }
   };
   return html`<form class="dialog-body" onSubmit=${save}>
-    <div class="dialog-head"><h2>Rename branch</h2><button type="button" class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
-    <input class="mono" value=${name} onInput=${(e) => setName(e.currentTarget.value)} autofocus placeholder="feat/my-change" />
+    <div class="dialog-head"><h2><${Icon} name="git-branch" /><span>Rename branch</span></h2><button type="button" class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
+    <${Field} label="Branch name"><input class="mono" value=${name} onInput=${(e) => setName(e.currentTarget.value)} autofocus aria-label="Branch name" placeholder="feat/my-change" /><//>
     ${error && html`<div class="form-error">${error}</div>`}
-    <div class="row"><${AsyncButton} class="btn primary sm" icon="check" onClick=${save}>Rename<//></div>
-    <div class="dim small">If the branch is already on the remote, it is pushed under the new name and the old one is deleted there.</div>
+    <div class="dim small">If the branch is on the remote, Git pushes the new name and deletes the old one there.</div>
+    <div class="row end"><button type="button" class="btn" onClick=${onClose}>Cancel</button>
+      <${AsyncButton} class="btn primary" icon="check" disabled=${!name.trim() || name.trim() === current} onClick=${save}>Rename<//></div>
   </form>`;
 }
 
@@ -213,6 +223,7 @@ function RepoAuthor({ id, c, onSaved, onClose }) {
 function CommitCredentials({ id, c, onCheck, onSaved }) {
   const [editing, setEditing] = useState(false);
   useEffect(() => setEditing(false), [id]);
+  if (c === false) return html`<div class="small warn">Could not read Git credentials.</div>`;
   if (!c) return html`<div class="id-card id-loading"><div class="id-row"><${Spinner} /><span class="dim small">Reading git config…</span></div></div>`;
   const a = c.author;
   const push = c.check?.push;
@@ -332,7 +343,7 @@ function MergeRequest({ id, s, creds, onCheck, onDone }) {
  */
 function DiffDialog({ files, current, diffs, mode, setMode, onPick, onRevert, onClose, picks, onPickHunk }) {
   const i = files.indexOf(current);
-  const [letter, word] = STATUS(current.status);
+  const [letter, word] = fileStatus(current.status);
   const d = diffs[current.path];
   const st = d ? diffStats(d) : null;
   const step = (by) => { const f = files[i + by]; if (f) onPick(f.path); };
@@ -344,7 +355,7 @@ function DiffDialog({ files, current, diffs, mode, setMode, onPick, onRevert, on
   return html`<div class="diff-dialog" tabindex="-1" onKeyDown=${onKeyDown}>
     <div class="diff-dialog-head">
       <span class=${cx('fstat', letter.toLowerCase())} title=${word}>${letter}</span>
-      <code class="diff-dialog-path" title=${current.from ? `${current.from} → ${current.path}` : current.path}>${current.from ? `${current.from} → ` : ''}${current.path}</code>
+      <${DiffPath} path=${current.path} from=${current.from} />
       ${st && html`<span class="diffstat">${st.add > 0 && html`<b class="add">+${st.add}</b>`}${st.del > 0 && html`<b class="del">−${st.del}</b>`}</span>`}
       <div class="spacer"></div>
       <${Seg} small label="Diff layout" value=${mode} onChange=${setMode} options=${[['unified', 'Unified'], ['split', 'Split']]} />
@@ -374,16 +385,35 @@ function EditMessage({ id, head, onClose, onDone }) {
     await onDone(`Reworded as ${r.commit}${r.push ? pushNote(r.push) : ''}`);
   });
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Reword the last commit</h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
-    <textarea class="mono" rows="6" value=${message} onInput=${(e) => setMessage(e.currentTarget.value)} autofocus></textarea>
+    <div class="dialog-head"><h2><${Icon} name="git-commit-horizontal" /><span>Reword the last commit</span></h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
+    ${head.pushed && html`<div class="dialog-warning"><${Icon} name="triangle-alert" />This commit is already on the remote. Saving will require a force push.</div>`}
+    <textarea aria-label="Commit message" class="mono" rows="6" value=${message} onInput=${(e) => setMessage(e.currentTarget.value)} autofocus></textarea>
     <div class="row end"><button class="btn" onClick=${onClose}>Cancel</button>
       <${AsyncButton} class="btn primary" icon="check" disabled=${!message.trim()} onClick=${save}>Save<//></div>
   </div>`;
 }
 
-export function ChangesPane({ id }) {
+export function useChanges(id) {
   const s = chat.git.value;
-  const files = s?.files || [];
+  const [cache, loadDiff] = useDiffs(id, s?.files || [], s);
+  // The file list, review and commit panel share one fetch and one line count per diff.
+  const summary = useMemo(() => {
+    const files = s?.files || [];
+    const diffs = Object.create(null);
+    const stats = new Map();
+    for (const { path } of files) {
+      const entry = cache[path];
+      diffs[path] = entry?.diff ?? null;
+      if (!entry?.stats) continue;
+      stats.set(path, entry.stats);
+    }
+    return { files, diffs, stats, totals: lineTotals(files, stats) };
+  }, [cache, s]);
+  return { s, loadDiff, ...summary };
+}
+
+export function ChangesPane({ id, changes }) {
+  const { s, files, diffs, loadDiff, stats } = changes;
   const [unpicked, setUnpicked] = useState(new Set());
   // path → { picks: Set of hunk indexes, fp: fingerprint of the diff they were picked in }, for files only partly picked
   const [hunks, setHunks] = useState({});
@@ -392,11 +422,14 @@ export function ChangesPane({ id }) {
   const [message, setMessage] = useState('');
   const [amend, setAmend] = useState(false);
   const [pushAfter, setPushAfter] = useState(() => localStorage.getItem(PUSH_KEY) !== '0');
-  const [dialog, setDialog] = useState(null); // 'branches' | 'rename' | 'history' | 'stash' | 'checkpoints' | 'reword'
-  const [diffs, loadDiff] = useDiffs(id, files, s);
+  const [dialog, setDialog] = useState(null);
+  const [query, setQuery] = useState('');
+  const [composing, setComposing] = useState(false);
   const [creds, checkCreds, setCreds] = useCredentials(id, s?.branch);
 
   useEffect(() => { setUnpicked(new Set()); setHunks({}); setSelected(null); setMessage(''); setAmend(false); setDialog(null); }, [id]);
+  useEffect(() => setQuery(''), [id, s?.branch, !!files.length]);
+  useEffect(() => setComposing(false), [id, s?.branch]);
   // Hunk picks are for the diff they were made in: once a file's diff reads differently (or it is gone), its picks go.
   useEffect(() => {
     const stale = Object.keys(hunks).filter((p) => diffs[p] !== null && (diffs[p] === undefined || diffFingerprint(diffs[p]) !== hunks[p].fp));
@@ -481,6 +514,7 @@ export function ChangesPane({ id }) {
     });
     setMessage('');
     setAmend(false);
+    setComposing(false);
     await after(`${amend ? 'Amended as' : 'Committed'} ${r.commit}${r.push ? pushNote(r.push) : ''}`);
   });
   // Take the last commit back; its changes stay, uncommitted. A pushed one is asked about twice, as the remote moves too.
@@ -511,112 +545,159 @@ export function ChangesPane({ id }) {
     await after('Changes discarded');
   });
 
-  const totals = files.reduce((t, f) => {
-    const d = diffs[f.path];
-    if (d) { const st = diffStats(d); t.add += st.add; t.del += st.del; }
-    return t;
-  }, { add: 0, del: 0 });
-  const allPicked = picked.length === files.length && !Object.keys(hunks).length;
+  const visible = filterFiles(files, query);
+  const totals = visible === files ? changes.totals : lineTotals(visible, stats);
+  const visiblePicked = visible.filter(f => !unpicked.has(f.path)).length;
+  const hiddenPicked = picked.length - visiblePicked;
+  const fullyPicked = visible.length > 0 && visiblePicked === visible.length && !visible.some(f => hunks[f.path]);
+  const toggleVisible = () => {
+    const next = pickVisible(visible, unpicked, hunks, !fullyPicked);
+    setUnpicked(next.unpicked);
+    setHunks(next.hunks);
+  };
   const u = s.upstream;
-  // Commits to push: ahead of the upstream, or a branch with commits that was never pushed.
-  const toPush = !s.operation && s.hasRemote && s.branch && s.head ? (u ? u.ahead : -1) : 0;
-  const what = amend ? 'Amend' : allPicked ? 'Commit' : picked.length === files.length ? 'Commit picked' : `Commit ${picked.length}`;
+  const canPush = !s.operation && s.hasRemote && s.branch && s.head && (!u || u.ahead > 0);
+  const sync = !s.hasRemote ? 'Local only' : !u ? 'No upstream'
+    : [u.ahead && `${u.ahead} ahead`, u.behind && `${u.behind} behind`].filter(Boolean).join(' · ') || 'Up to date';
+  const willPush = s.hasRemote && (pushAfter || (amend && s.head?.pushed));
+  const showCommit = (files.length > 0 || amend) && !s.operation;
+  const authWarning = creds && (!creds.author || creds.check?.push?.ok === false || creds.https?.scheme === 'http'
+    || (creds.transport === 'ssh' && !creds.ssh.sshCommand && !creds.ssh.keys.length)
+    || (creds.transport === 'https' && !creds.https.helper));
 
-  return html`<div class="changes">
-    <div class="head-row">
-      <div class="head-branch dim small">
-        ${s.worktree
-          ? html`<button class="btn ghost sm branch-btn" title="Rename this chat's branch" onClick=${() => setDialog('rename')}>
-              <${Icon} name="git-branch" class="tiny" /><span class="mono">${s.branch}</span><${Icon} name="file-pen" class="tiny" /></button>`
-          : html`<button class="btn ghost sm branch-btn" title="Switch or create a branch" onClick=${() => setDialog('branches')}>
-              <${Icon} name="git-branch" class="tiny" /><span class="mono">${s.branch || 'detached HEAD'}</span><${Icon} name="chevron-down" class="tiny" /></button>`}
-        <button class="icon-btn sm" aria-label="History" title="History: the commits of every branch, compare branches" onClick=${() => setDialog('history')}><${Icon} name="history" /></button>
-        <button class="icon-btn sm" aria-label="Stashes" title="Stashes: put changes aside, bring them back" onClick=${() => setDialog('stash')}><${Icon} name="archive" /></button>
-        <button class="icon-btn sm" aria-label="Agent checkpoints" title="Agent checkpoints: what each turn changed, undo a turn" onClick=${() => setDialog('checkpoints')}><${Icon} name="rotate-ccw" /></button>
-      </div>
-      <div class="head-actions">
-        <${AsyncButton} class="icon-btn sm" icon="refresh-cw" title="Fetch from the remote and refresh" onClick=${refresh} />
-        <${AsyncButton} class="icon-btn sm" icon="arrow-down-to-line" title=${u?.behind ? `Pull ${plural(u.behind, 'commit')} from ${u.name} (fast-forward)` : 'Pull: fast-forward this branch from the remote'} onClick=${pull}>
-          ${u?.behind > 0 && html`<span class="count">${u.behind}</span>`}<//>
-        ${toPush !== 0 && html`<${AsyncButton} class="icon-btn sm" icon="arrow-up-from-line" title=${toPush > 0 ? `Push ${plural(toPush, 'commit')} to ${u.name}` : 'Publish this branch on the remote'} onClick=${push}>
-          ${toPush > 0 && html`<span class="count">${toPush}</span>`}<//>`}
-      </div>
-    </div>
-    <div class="head-commit dim small" title=${s.head ? `${s.head.hash} ${s.head.subject}` : ''}>
-      ${s.head ? html`<span class="ellip"><span class="mono">${s.head.hash}</span> ${s.head.subject}</span>
-        ${!s.operation && s.branch && !s.head.merge && html`<span class="head-commit-actions">
-          <button class="icon-btn sm" aria-label="Reword the last commit" title="Reword the last commit" onClick=${() => setDialog('reword')}><${Icon} name="pencil" /></button>
-          <${AsyncButton} class="icon-btn sm" icon="undo-2" title="Undo the last commit (its changes stay, uncommitted)" onClick=${undo} />
-        </span>`}` : 'No commits yet'}
-    </div>
-    <${Modal} open=${dialog === 'history'} label="History" class="history-modal" onClose=${close}>
-      <${History} id=${id} onClose=${close} onDone=${after} />
-    <//>
-    <${Modal} open=${dialog === 'branches'} label="Branches" class="dialog" onClose=${close}>
-      <${Branches} id=${id} current=${s.branch} onClose=${close} onDone=${after} />
-    <//>
-    <${Modal} open=${dialog === 'rename'} label="Rename branch" class="dialog" onClose=${close}>
-      <${RenameBranch} id=${id} current=${s.branch} onClose=${close} onDone=${after} />
-    <//>
-    <${Modal} open=${dialog === 'stash'} label="Stashes" class="history-modal" onClose=${close}>
-      <${Stashes} id=${id} changes=${files.length} onClose=${close} onDone=${after} />
-    <//>
-    <${Modal} open=${dialog === 'checkpoints'} label="Agent checkpoints" class="history-modal" onClose=${close}>
-      <${Checkpoints} id=${id} onClose=${close} onDone=${after} />
-    <//>
-    <${Modal} open=${dialog === 'reword'} label="Reword the last commit" class="dialog" onClose=${close}>
-      ${s.head && html`<${EditMessage} id=${id} head=${s.head} onClose=${close} onDone=${after} />`}
-    <//>
-    <${SyncBanners} id=${id} s=${s} after=${after} />
-    ${s.mr && html`<${MergeRequest} key=${s.mr.branch} id=${id} s=${s} creds=${creds} onCheck=${checkCreds} onDone=${after} />`}
-    ${!s.mr && s.mrPick && html`<${MrPick} id=${id} pick=${s.mrPick} onDone=${after} />`}
-    ${!files.length ? html`<${Empty} icon="circle-check" title="No uncommitted changes">Everything in this folder is committed.<//>` : html`
-      <section class="file-list">
-        <div class="file-list-head">
-          <label class="check"><input type="checkbox" checked=${picked.length === files.length} indeterminate=${!allPicked && picked.length > 0}
-            onChange=${() => { setHunks({}); setUnpicked(picked.length === files.length ? new Set(files.map((f) => f.path)) : new Set()); }} /><span>${plural(files.length, 'file')}</span></label>
-          <span class="diffstat">${totals.add > 0 && html`<b class="add">+${totals.add}</b>`}${totals.del > 0 && html`<b class="del">−${totals.del}</b>`}</span>
+  return html`<div class=${cx('changes', showCommit && 'has-commit')}>
+    <div class="git-scroll">
+      <header class="git-overview">
+        <div class="git-toolbar">
+          <button class="btn ghost branch-btn" title=${s.worktree ? "Rename this chat's branch" : 'Switch or create a branch'}
+            onClick=${() => setDialog(s.worktree ? 'rename' : 'branches')}>
+            <${Icon} name="git-branch" /><span class="mono" title=${s.branch}>${s.branch || 'detached HEAD'}</span>
+            <${Icon} name=${s.worktree ? 'file-pen' : 'chevron-down'} class="tiny" />
+          </button>
+          <div class="spacer"></div>
+          <${AsyncButton} class="icon-btn" icon="refresh-cw" title="Fetch from the remote and refresh" onClick=${refresh} />
+          <button class="icon-btn" aria-label="History" title="History and branch comparison" onClick=${() => setDialog('history')}><${Icon} name="history" /></button>
+          <${Menu} label="More Git actions">
+            <${MenuItem} icon="archive" onClick=${() => setDialog('stash')}>Stashes<//>
+            <${MenuItem} icon="rotate-ccw" onClick=${() => setDialog('checkpoints')}>Agent checkpoints<//>
+            ${!s.operation && s.branch && s.head && !s.head.merge && html`
+              <div class="menu-sep"></div>
+              <${MenuItem} icon="pencil" onClick=${() => setDialog('reword')}>Reword last commit<//>
+              <${MenuItem} icon="undo-2" onClick=${undo}>Undo last commit<//>`}
+            ${!!files.length && !s.operation && html`<div class="menu-sep"></div>
+              <${MenuItem} icon="trash-2" danger onClick=${discard}>Discard all changes<//>`}
+          <//>
         </div>
-        ${files.map((f) => {
-          const [letter, word] = STATUS(f.status);
-          const [dir, name] = splitPath(f.path);
-          const d = diffs[f.path];
-          const st = d ? diffStats(d) : null;
-          const part = hunks[f.path];
-          return html`<div key=${f.path} class=${cx('file', f.path === current?.path && 'selected')} onClick=${() => setSelected(f.path)}>
-            <input type="checkbox" title=${part ? `${plural(part.picks.size, 'hunk')} of ${hunkCount(f.path)} picked (open the diff to change)` : 'Include in the commit'}
-              checked=${!unpicked.has(f.path)} indeterminate=${!!part} onClick=${(e) => e.stopPropagation()} onChange=${() => togglePick(f.path)} />
-            <span class=${cx('fstat', letter.toLowerCase())} title=${word}>${letter}</span>
-            <span class="fpath" title=${f.from ? `${f.from} → ${f.path}` : f.path}><span class="dim">${dir}</span>${name}</span>
-            ${st && html`<span class="diffstat">${st.add > 0 && html`<b class="add">+${st.add}</b>`}${st.del > 0 && html`<b class="del">−${st.del}</b>`}</span>`}
-            ${isConflict(f) && html`<${ConflictMenu} id=${id} f=${f} after=${after} />`}
-            ${!s.operation && html`<button class="icon-btn sm danger file-revert" aria-label=${`Discard ${f.path}`} title=${f.status === '??' ? 'Delete this new file' : 'Discard the changes to this file'}
-              onClick=${(e) => { e.stopPropagation(); revert(f)(); }}><${Icon} name="undo-2" /></button>`}
-          </div>`;
-        })}
-      </section>
-      <${Modal} open=${!!current} label="Diff" class="diff-modal" onClose=${() => setSelected(null)}>
-        ${current && html`<${DiffDialog} files=${files} current=${current} diffs=${diffs} mode=${mode} setMode=${setMode}
-          onPick=${setSelected} onRevert=${revert(current)} onClose=${() => setSelected(null)}
-          picks=${hunkable(current) && hunkCount(current.path) > 1 && !s.operation ? picksFor(current) : undefined} onPickHunk=${pickHunk(current)} />`}
-      <//>`}
-    ${(files.length > 0 || amend) && !s.operation && html`<section class="commit-box">
-      <div class="field-head"><span>Commit message</span>
-        <${AsyncButton} class="btn ghost sm" icon="sparkles" busyText="Generating…" title="Let the agent write a message for the selected files" onClick=${generate}>Generate<//></div>
-      <textarea rows="2" value=${message} placeholder="feat: …" onInput=${(e) => setMessage(e.currentTarget.value)}></textarea>
-      <${CommitCredentials} id=${id} c=${creds} onCheck=${checkCreds} onSaved=${setCreds} />
+        <div class="git-sync">
+          <span class=${cx('git-tracking', u && !u.ahead && !u.behind && 'synced')} title=${u?.name}><${Icon} name=${u && !u.ahead && !u.behind ? 'circle-check' : 'git-compare'} class="tiny" />${sync}</span>
+          ${s.hasRemote && !s.operation && html`<${AsyncButton} class="btn ghost sm" icon="arrow-down-to-line" title="Pull from the remote (fast-forward only)" onClick=${pull}>Pull<//>`}
+          ${canPush && html`<${AsyncButton} class="btn ghost sm" icon="arrow-up-from-line" title=${u ? `Push to ${u.name}` : 'Publish this branch on the remote'} onClick=${push}>${u ? 'Push' : 'Publish'}<//>`}
+        </div>
+        ${s.head ? html`<button class="git-latest" onClick=${() => setDialog('history')} title=${`${s.head.hash} ${s.head.subject}`}>
+          <${Icon} name="git-commit-horizontal" /><code>${s.head.hash}</code><span>${s.head.subject}</span></button>` : html`<div class="dim small">No commits yet</div>`}
+      </header>
+      <${Modal} open=${dialog === 'history'} label="History" class="history-modal" onClose=${close}>
+        <${History} id=${id} onClose=${close} onDone=${after} />
+      <//>
+      <${Modal} open=${dialog === 'branches'} label="Branches" class="dialog" onClose=${close}>
+        <${Branches} id=${id} current=${s.branch} onClose=${close} onDone=${after} />
+      <//>
+      <${Modal} open=${dialog === 'rename'} label="Rename branch" class="dialog" onClose=${close}>
+        <${RenameBranch} id=${id} current=${s.branch} onClose=${close} onDone=${after} />
+      <//>
+      <${Modal} open=${dialog === 'stash'} label="Stashes" class="git-stash-modal" onClose=${close}>
+        <${Stashes} id=${id} branch=${s.branch} changes=${files.length} onClose=${close} onDone=${after} />
+      <//>
+      <${Modal} open=${dialog === 'checkpoints'} label="Agent checkpoints" class="git-stash-modal" onClose=${close}>
+        <${Checkpoints} id=${id} onClose=${close} onDone=${after} />
+      <//>
+      <${Modal} open=${dialog === 'reword'} label="Reword the last commit" class="dialog" onClose=${close}>
+        ${s.head && html`<${EditMessage} id=${id} head=${s.head} onClose=${close} onDone=${after} />`}
+      <//>
+      <div class="git-details">
+        <${SyncBanners} id=${id} s=${s} after=${after} />
+        ${s.mr && html`<details class="git-proposal" key=${s.mr.branch} open=${!!s.mr.pr || !!s.mr.baseMissing}>
+          <summary><${Icon} name="git-pull-request" />Merge request
+            <span class="spacer"></span><code>${s.mr.base || 'Choose target'}</code><${Icon} name="chevron-down" class="tiny" />
+          </summary>
+          <${MergeRequest} id=${id} s=${s} creds=${creds} onCheck=${checkCreds} onDone=${after} />
+        </details>`}
+        ${!s.mr && s.mrPick && html`<${MrPick} id=${id} pick=${s.mrPick} onDone=${after} />`}
+      </div>
+      ${!files.length ? html`<${Empty} icon="circle-check" title="No uncommitted changes">Everything in this folder is committed.<//>` : html`
+        <section class="git-files" aria-label="Changed files">
+          <div class="git-list-head">
+            <div class="git-summary">
+              <label class="check"><input type="checkbox" aria-label="Select all visible files" checked=${fullyPicked}
+                indeterminate=${!fullyPicked && visiblePicked > 0} disabled=${!visible.length} onChange=${toggleVisible} />
+                Changes <span class="tab-count">${visible === files ? files.length : `${visible.length} / ${files.length}`}</span></label>
+              <span class="diffstat" title=${`Line changes across ${totals.loaded} of ${visible.length} visible files`}>
+                ${totals.loaded < visible.length && html`<span class="dim">Partial</span>`}
+                ${totals.add > 0 && html`<b class="add">+${totals.add}</b>`}${totals.del > 0 && html`<b class="del">−${totals.del}</b>`}
+              </span>
+            </div>
+            <div class="git-search">
+              <${Icon} name="search" /><input aria-label="Filter changed files" value=${query} placeholder="Filter by file or folder"
+                onInput=${e => setQuery(e.currentTarget.value)} onKeyDown=${e => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }} />
+              ${query && html`<button class="icon-btn sm" aria-label="Clear filter" onClick=${() => setQuery('')}><${Icon} name="x" /></button>`}
+            </div>
+          </div>
+          ${!visible.length && html`<div class="git-no-match">No matching files<button class="btn ghost sm" onClick=${() => setQuery('')}>Clear filter</button></div>`}
+          ${visible.map((f) => {
+            const [letter, word] = fileStatus(f.status);
+            const [dir, name] = splitPath(f.path);
+            const st = stats.get(f.path);
+            const part = hunks[f.path];
+            return html`<div key=${f.path} class=${cx('file', 'git-file', f.path === current?.path && 'selected')}>
+              <label class="git-pick"><input type="checkbox" aria-label=${`Include ${f.path} in commit`}
+                title=${part ? `${plural(part.picks.size, 'hunk')} of ${hunkCount(f.path)} picked (open the diff to change)` : 'Include in the commit'}
+                checked=${!unpicked.has(f.path)} indeterminate=${!!part} onChange=${() => togglePick(f.path)} /></label>
+              <button class="git-open" aria-label=${`View diff for ${f.path}`} title=${f.from ? `${f.from} → ${f.path}` : f.path} onClick=${() => setSelected(f.path)}>
+                <span class=${cx('fstat', letter.toLowerCase())} title=${word}>${letter}</span>
+                <span class="file-label"><span>${name}</span>${(dir || f.from) && html`<small>${f.from ? `${f.from} → ${dir || './'}` : dir.slice(0, -1)}</small>`}</span>
+                ${st && html`<span class="diffstat">${st.add > 0 && html`<b class="add">+${st.add}</b>`}${st.del > 0 && html`<b class="del">−${st.del}</b>`}</span>`}
+              </button>
+              ${isConflict(f) && html`<${ConflictMenu} id=${id} f=${f} after=${after} />`}
+              ${!s.operation && html`<button class="icon-btn sm danger file-revert" aria-label=${`Discard ${f.path}`} title=${f.status === '??' ? 'Delete this new file' : 'Discard the changes to this file'}
+                onClick=${revert(f)}><${Icon} name="undo-2" /></button>`}
+            </div>`;
+          })}
+        </section>
+        <${Modal} open=${!!current} label="Diff" class="diff-modal" onClose=${() => setSelected(null)}>
+          ${current && html`<${DiffDialog} files=${visible} current=${current} diffs=${diffs} mode=${mode} setMode=${setMode}
+            onPick=${setSelected} onRevert=${revert(current)} onClose=${() => setSelected(null)}
+            picks=${hunkable(current) && hunkCount(current.path) > 1 && !s.operation ? picksFor(current) : undefined} onPickHunk=${pickHunk(current)} />`}
+        <//>`}
+    </div>
+    ${showCommit && html`<section class=${cx('commit-box', composing && 'composing')} aria-label="Commit changes">
+      <div class="git-destination">
+        <strong>Commit changes</strong>
+        <span><${Icon} name="git-branch" /><code>${s.branch || 'detached HEAD'}</code></span>
+      </div>
+      <div class="field-head">
+        <span aria-live="polite">${picked.length} selected${hiddenPicked > 0 && html`<span class="warn"> · ${hiddenPicked} hidden</span>`}</span>
+        <button class="btn sm git-toggle" aria-expanded=${composing} onClick=${() => setComposing(!composing)}>
+          <${Icon} name=${composing ? 'chevron-down' : 'git-commit-horizontal'} />${composing ? 'Minimize' : 'Write commit'}
+        </button>
+        <${AsyncButton} class="btn ghost sm git-generate" icon="sparkles" busyText="Generating…" disabled=${!picked.length}
+          title="Let the agent write a message for the selected files" onClick=${generate}>Generate<//>
+      </div>
+      <textarea rows="2" aria-label="Commit message" value=${message} placeholder="Describe your changes…" onInput=${(e) => setMessage(e.currentTarget.value)}></textarea>
+      <details class="git-identity">
+        <summary class=${cx(authWarning && 'warn')}><${Icon} name=${authWarning ? 'triangle-alert' : 'user'} />
+          <span>${creds === false ? 'Credentials unavailable' : !creds ? 'Reading git config…' : creds.author?.name || 'Set commit author'}</span>
+          ${authWarning && creds.author && html`<span>Check credentials</span>`}<${Icon} name="chevron-down" class="tiny" />
+        </summary>
+        <${CommitCredentials} id=${id} c=${creds} onCheck=${checkCreds} onSaved=${setCreds} />
+      </details>
       <div class="commit-opts">
         ${s.head && !s.head.merge && s.branch && html`<label class="check small" title="Put the picked files into the last commit instead of a new one, with this message">
           <input type="checkbox" checked=${amend} onChange=${(e) => toggleAmend(e.currentTarget.checked)} /><span>Amend last commit</span></label>`}
         ${s.hasRemote && html`<label class="check small" title="Push to the remote right after committing">
-          <input type="checkbox" checked=${pushAfter || (amend && s.head?.pushed)} disabled=${amend && s.head?.pushed} onChange=${(e) => togglePush(e.currentTarget.checked)} /><span>Push</span></label>`}
+          <input type="checkbox" checked=${!!willPush} disabled=${amend && s.head?.pushed} onChange=${(e) => togglePush(e.currentTarget.checked)} /><span>Push</span></label>`}
       </div>
-      <div class="row">
-        <${AsyncButton} class="btn primary" icon="git-commit-horizontal" onClick=${commit} disabled=${!picked.length && !amend}>
-          ${what}${s.hasRemote && (pushAfter || (amend && s.head?.pushed)) ? ' & push' : ''}<//>
-        <div class="spacer"></div>
-        ${files.length > 0 && html`<button class="btn ghost danger sm" onClick=${discard}><${Icon} name="trash-2" />Discard all</button>`}
-      </div>
+      <${AsyncButton} class="btn primary git-submit" icon="git-commit-horizontal" onClick=${commit} disabled=${!picked.length && !amend}>
+        ${amend ? 'Amend' : 'Commit'}${willPush ? ' & push' : ''}<//>
     </section>`}
   </div>`;
 }

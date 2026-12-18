@@ -12,7 +12,7 @@ import { guarded, toast } from './store.js';
 import { theme } from './theme.js';
 import { copyText } from './code.js';
 import { blameGutter, blaming, createState, EditorView, loadLanguage, languageOf, openSearchPanel, symbolsOf, wrapOn, wrapping } from './code-mirror.js';
-import { CommitView } from './history.js';
+import { CommitList, CommitView } from './history.js';
 import { beginNew, FileTree, refreshGitMarks, refreshTree, reveal, tree } from './code-files.js';
 import { Keys, openPalette, Palette } from './code-palette.js';
 import { search, SearchView } from './code-search.js';
@@ -234,7 +234,7 @@ async function showBlame(doc, on = !doc.blame) {
   try {
     const b = await api(`/api/conversations/${ed.convId}/git/blame?path=${encodeURIComponent(doc.path)}`);
     doc.blame = true;
-    reconfigure(doc, blaming.reconfigure(blameGutter(b, (hash) => { ed.commit.value = { hash, path: doc.path }; })));
+    reconfigure(doc, blaming.reconfigure(blameGutter(b, (hash, line) => { ed.commit.value = { hash, path: doc.path, line }; })));
   } catch (e) {
     toast(e.status === 400 && /no such path|not a git|fatal/i.test(e.message) ? 'No blame: this file is not committed (or the folder is not a git repository)' : e.message, 'err');
   }
@@ -261,22 +261,23 @@ function GitDialogs() {
   const closeCommit = () => { ed.commit.value = null; };
   return html`
     <${Modal} open=${!!log && !commit} label="File history" class="history-modal" onClose=${() => { ed.fileLog.value = null; }}>
-      ${log && html`<div class="dialog-body history">
-        <div class="dialog-head"><h2>History of <span class="mono">${nameOf(log.path)}</span></h2>
+      ${log && html`<div class="dialog-body history history-list">
+        <div class="dialog-head"><h2><${Icon} name="history" /><span>History of <span class="mono">${nameOf(log.path)}</span></span></h2>
           <button class="icon-btn" aria-label="Close" onClick=${() => { ed.fileLog.value = null; }}><${Icon} name="x" /></button></div>
         ${!log.commits ? html`<div class="dim small"><${Spinner} /> Loading…</div>`
           : !log.commits.length ? html`<div class="dim small">No commits have changed this file yet.</div>`
-          : html`<div class="log">${log.commits.map((c) => html`<div key=${c.hash} class="log-row" title="Show what this commit changed"
+          : html`<${CommitList} commits=${log.commits} query=${log.query || ''} setQuery=${query => { ed.fileLog.value = { ...log, query }; }}
+            renderRow=${(c) => html`<div key=${c.hash} class="log-row" title="Show what this commit changed"
               onClick=${() => { ed.commit.value = { hash: c.hash, path: log.path }; }}>
-            <div class="log-main"><span class="log-subject" title=${c.subject}>${c.subject}</span>
+            <div class="log-main"><button type="button" class="log-subject" title=${c.subject}>${c.subject}</button>
               <span class="log-meta dim"><span class="mono">${c.hash.slice(0, 7)}</span><span>${c.author}</span>
                 <span>${new Date(c.date * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}</span></span></div>
-          </div>`)}</div>`}
+          </div>`} />`}
       </div>`}
     <//>
-    <${Modal} open=${!!commit} label="Commit" class="history-modal" onClose=${closeCommit}>
+    <${Modal} open=${!!commit} label=${commit?.line ? 'Git blame' : 'Commit'} class="history-modal" onClose=${closeCommit}>
       ${commit && html`<div class="dialog-body history commit-view">
-        <${CommitView} id=${ed.convId} hash=${commit.hash} path=${commit.path} remotes=${[]} onBack=${closeCommit} backLabel=${log ? 'File history' : 'Back'} />
+        <${CommitView} id=${ed.convId} hash=${commit.hash} path=${commit.path} line=${commit.line} remotes=${[]} onBack=${closeCommit} backLabel=${log ? 'File history' : 'Back'} />
       </div>`}
     <//>`;
 }
@@ -386,10 +387,11 @@ function Tabs() {
 function Crumbs({ doc }) {
   const parts = doc.path.split('/');
   return html`<div class="editor-crumbs">
-    ${parts.map((p, i) => html`${i > 0 && html`<${Icon} name="chevron-right" class="tiny" />`}<span class=${cx(i === parts.length - 1 && 'last')}>${p}</span>`)}
-    <div class="spacer"></div>
-    ${doc.kind === 'text' && html`<button class=${cx('crumb-btn', doc.blame && 'on')} aria-pressed=${!!doc.blame}
-      title="Blame: who last changed each line (click a line for its commit)" onClick=${() => showBlame(doc)}><${Icon} name="eye" /><span>Blame</span></button>`}
+    <div class="crumb-path" title=${doc.path}>
+      ${parts.map((p, i) => html`${i > 0 && html`<${Icon} name="chevron-right" class="tiny" />`}<span class=${cx(i === parts.length - 1 && 'last')}>${p}</span>`)}
+    </div>
+    ${doc.kind === 'text' && html`<button class=${cx('crumb-btn blame-toggle', doc.blame && 'on')} aria-pressed=${!!doc.blame}
+      title="Blame: click a line in the gutter or press Alt+Enter in the editor to view its commit" onClick=${() => showBlame(doc)}><${Icon} name="git-commit-horizontal" /><span>Blame</span></button>`}
     <button class="crumb-btn" title="The commits that changed this file" onClick=${() => fileHistory(doc)}><${Icon} name="history" /><span>History</span></button>
     ${doc.kind === 'text' && html`<button class=${cx('crumb-btn', wrapOn.value && 'on')} aria-pressed=${wrapOn.value}
       title=${`Word wrap: ${wrapOn.value ? 'on' : 'off'} (Alt+Z)`} onClick=${() => setWrap(!wrapOn.value)}><${Icon} name="wrap-text" /><span>Wrap</span></button>`}

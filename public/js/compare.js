@@ -60,25 +60,29 @@ export function Compare({ id, remotes, onBack, onOpen }) {
     </div>
     <datalist id="compare-refs">${refs.map((x) => html`<option value=${x} />`)}</datalist>
     <form class="row compare-form" onSubmit=${(e) => { e.preventDefault(); run(); }}>
-      <input class="mono" list="compare-refs" value=${base} onInput=${(e) => setBase(e.currentTarget.value)} placeholder="into (base)" aria-label="Base" />
-      <button type="button" class="icon-btn sm" aria-label="Swap" title="Swap" onClick=${() => { setBase(head); setHead(base); }}><${Icon} name="chevron-left" /></button>
-      <input class="mono" list="compare-refs" value=${head} onInput=${(e) => setHead(e.currentTarget.value)} placeholder="from (head)" aria-label="Head" />
+      <label>Base<input class="mono" list="compare-refs" value=${base} onInput=${(e) => setBase(e.currentTarget.value)} placeholder="Target branch, tag or commit" aria-label="Base" /></label>
+      <button type="button" class="icon-btn sm" aria-label="Swap" title="Swap" onClick=${() => { setBase(head); setHead(base); }}><${Icon} name="git-compare" /></button>
+      <label>Head<input class="mono" list="compare-refs" value=${head} onInput=${(e) => setHead(e.currentTarget.value)} placeholder="Source branch, tag or commit" aria-label="Head" /></label>
       <${AsyncButton} class="btn primary sm" icon="git-compare" disabled=${!base.trim() || !head.trim()} onClick=${run}>Compare<//>
     </form>
     ${error && html`<div class="form-error">${error}</div>`}
     ${r && html`<div class="dim small">${r.commits.length ? `${plural(r.commits.length, 'commit')} on ${r.head} that ${r.base} lacks` : `${r.head} has nothing ${r.base} lacks`}${
       r.behind ? ` · ${r.base} has ${plural(r.behind, 'commit')} ${r.head} lacks` : ''} · ${plural(r.files.length, 'file')} changed</div>
       ${r.commits.length > 0 && html`<div class="log compare-log">${r.commits.map((c) => html`<div key=${c.hash} class="log-row" title="Show what this commit changed" onClick=${() => onOpen(c.hash)}>
-        <div class="log-main"><span class="log-subject">${c.subject}</span>
+        <div class="log-main"><button type="button" class="log-subject" title=${c.subject}>${c.subject}</button>
           <span class="log-meta dim"><span class="mono">${c.hash.slice(0, 7)}</span><span>${c.author}</span></span></div>
       </div>`)}</div>`}
-      ${r.files.length > 0 && html`<div class="commit-split">
+      ${r.files.length > 0 && html`<div class="commit-split commit-changes">
+        <select class="commit-picker" aria-label="Changed file" value=${selected} onChange=${(e) => pick(e.currentTarget.value)}>
+          ${r.files.map((f) => html`<option key=${f.path} value=${f.path}>${f.status} · ${f.path}</option>`)}
+        </select>
         <div class="commit-files">${r.files.map((f) => {
           const i = f.path.lastIndexOf('/');
           const st = diffs[f.path] ? diffStats(diffs[f.path]) : null;
-          return html`<button key=${f.path} class=${cx('file', f.path === selected && 'selected')} onClick=${() => pick(f.path)}>
+          return html`<button key=${f.path} class=${cx('file', f.path === selected && 'selected')} aria-pressed=${f.path === selected} onClick=${() => pick(f.path)}>
             <span class=${cx('fstat', LETTER[f.status] || 'm')}>${f.status}</span>
-            <span class="fpath" title=${f.path}><span class="dim">${f.path.slice(0, i + 1)}</span>${f.path.slice(i + 1)}</span>
+            <span class="commit-filename" title=${f.path}><strong>${f.path.slice(i + 1)}</strong>
+              ${i >= 0 && html`<span>${f.path.slice(0, i)}</span>`}</span>
             ${st && html`<span class="diffstat">${st.add > 0 && html`<b class="add">+${st.add}</b>`}${st.del > 0 && html`<b class="del">−${st.del}</b>`}</span>`}
           </button>`;
         })}</div>
