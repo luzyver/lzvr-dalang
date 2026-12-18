@@ -55,12 +55,12 @@ function AddAccount({ backend, label, onDone, relogin }) {
   });
   const pending = login?.status === 'pending';
   return html`<section class=${relogin ? 'login-inline' : 'form-card'}>
-    ${!relogin && html`<strong>Add an account</strong>`}
+    ${!relogin && html`<h2>Add an account</h2>`}
     <span class="dim small">${backend === 'claude'
       ? `Runs "claude auth login" on the server. A browser window opens on that machine; sign in with the account you want to ${relogin ? 'use' : 'add'} (or open the link below). If the page shows a code instead of finishing, paste it here.`
       : `Runs "codex login --device-auth" on the server. Open the link, enter the code and approve with the account you want to ${relogin ? 'use' : 'add'}.`}</span>
-    <div class="row">
-      ${!relogin && html`<input value=${name} onInput=${(e) => setName(e.currentTarget.value)} placeholder="account name (a-z, 0-9, - or _)" aria-label="Account name" disabled=${pending} />`}
+    <div class="row wrap account-login">
+      ${!relogin && html`<${Field} label="Account name"><input value=${name} onInput=${(e) => setName(e.currentTarget.value)} placeholder="a-z, 0-9, - or _" disabled=${pending} /><//>`}
       ${pending ? html`<button class="btn danger" onClick=${cancel}>Cancel</button>` : html`<${AsyncButton} class="btn primary" icon="key-round" onClick=${start}>${relogin ? 'Sign in again' : 'Start login'}<//>`}
     </div>
     ${login && html`<div class="login-flow">
@@ -100,23 +100,27 @@ export function AccountsSection({ backend }) {
   const unblock = guarded(async () => { await api('/api/accounts/unblock', { method: 'POST' }); await load(); });
 
   return html`
-    <p class="dim">With two or more accounts, a usage limit moves the same turn to the next account and resumes the session.</p>
-    ${list == null ? html`<div class="pane-loading"><${Spinner} /></div>`
-      : !list.length ? html`<${Empty} icon="key-round" title=${`No ${label} accounts yet`}>Add one below to start running chats.<//>`
-        : list.map((a) => {
-          const state = !a.enabled ? ['off', 'dim'] : a.loggedIn === false ? ['not logged in', 'err'] : a.blockedUntil ? ['at limit', 'warn'] : ['ready', 'ok'];
-          return html`<section class="account" key=${a.name}>
-            <div class="account-head">
-              <${Switch} checked=${a.enabled} title="Use this account for new turns" onChange=${enable(a)} />
-              <strong>${a.name}</strong>
-              <span class=${cx('pill', state[1])}>${state[0]}</span>
-              <div class="spacer"></div>
-              ${a.blockedUntil && html`<${AsyncButton} class="btn sm" onClick=${unblock}>Unblock<//>`}
-              <button class="icon-btn sm danger" aria-label=${`Remove ${a.name}`} title="Remove" onClick=${remove(a)}><${Icon} name="trash-2" /></button>
-            </div>
-            <${Limits} l=${a.limits} />
-            ${a.loggedIn === false && html`<${AddAccount} backend=${backend} label=${label} onDone=${load} relogin=${a.name} />`}
-          </section>`;
-        })}
-    <${AddAccount} backend=${backend} label=${label} onDone=${load} />`;
+    <div class="accounts-layout">
+      <div class="account-list">
+        <h2>${label} accounts</h2>
+        ${list == null ? html`<div class="pane-loading"><${Spinner} /></div>`
+          : !list.length ? html`<${Empty} icon="key-round" title=${`No ${label} accounts yet`}>Add an account to start running chats.<//>`
+            : list.map((a) => {
+              const state = !a.enabled ? ['off', 'dim'] : a.loggedIn === false ? ['not logged in', 'err'] : a.blockedUntil ? ['at limit', 'warn'] : ['ready', 'ok'];
+              return html`<section class="account" key=${a.name}>
+                <div class="account-head">
+                  <${Switch} checked=${a.enabled} title="Use this account for new turns" onChange=${enable(a)} />
+                  <strong>${a.name}</strong>
+                  <span class=${cx('pill', state[1])}>${state[0]}</span>
+                  <div class="spacer"></div>
+                  ${a.blockedUntil && html`<${AsyncButton} class="btn sm" onClick=${unblock}>Unblock<//>`}
+                  <button class="icon-btn sm danger" aria-label=${`Remove ${a.name}`} title="Remove" onClick=${remove(a)}><${Icon} name="trash-2" /></button>
+                </div>
+                <${Limits} l=${a.limits} />
+                ${a.loggedIn === false && html`<${AddAccount} backend=${backend} label=${label} onDone=${load} relogin=${a.name} />`}
+              </section>`;
+            })}
+      </div>
+    <${AddAccount} backend=${backend} label=${label} onDone=${load} />
+    </div>`;
 }

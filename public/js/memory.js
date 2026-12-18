@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Empty, Field, Icon, Modal, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Empty, Field, Icon, Modal, Seg, Spinner, Switch } from './ui.js';
 import { guarded, toast } from './store.js';
 import { dateTime } from './format.js';
 
@@ -143,29 +143,36 @@ export function MemorySection() {
   if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
   const model = (b) => (v) => setP({ ...p, models: { ...p.models, [b]: v } });
   return html`
-    <p class="dim">Every project keeps a memory of facts from its chats (decisions, preferences, conventions, how things are
-      built and run). Each chat of the project is shown it, on Codex and Claude Code alike, and it stays when the chat it came
-      from is deleted. Each person also has their own memory of preferences, shown to the turns they send in any project
-      and seen by them alone. People see and change both from a chat's <${Icon} name="lightbulb" /> button; agents with the
-      memory_* tools.</p>
-    <section class="form-card">
-      <strong>Keep facts from every finished turn</strong>
-      <span class="dim small">After each finished turn of a person's chat (not sub-agents: their parent's turn counts), one small
-        read-only request picks what is worth keeping from what was asked and the final answer. It counts against the
-        account's usage. Off: only what agents and people save on purpose is kept.</span>
-      <label class="row"><input type="checkbox" checked=${p.auto} onChange=${(e) => setP({ ...p, auto: e.currentTarget.checked })} />
-        <span>On</span></label>
-      <label class="row"><input type="checkbox" checked=${p.user} disabled=${!p.auto} onChange=${(e) => setP({ ...p, user: e.currentTarget.checked })} />
-        <span>Also keep the preferences people give for later ("always...", "never...") in their own memory
-          <span class="dim small">(only from what they wrote themselves, never guessed)</span></span></label>
-      <div class="row wrap">
+    <p class="dim">Project facts are shared across chats in a project. Personal preferences stay private and follow you across projects.</p>
+    <section class="form-section">
+      <header><h2>Automatic memory</h2><p>Each main chat turn uses one extra read-only request when enabled. This counts toward account usage.</p></header>
+      <div class="form-controls">
+      <div class="setting-row">
+        <div><strong>Save project facts</strong>
+          <div class="dim small">Keep useful facts after each turn. Turn off to save only explicit entries.</div></div>
+        <${Switch} title="Save project facts" checked=${p.auto} onChange=${(auto) => setP({ ...p, auto })} />
+      </div>
+      <div class="setting-row">
+        <div><strong>Remember personal preferences</strong>
+          <div class="dim small">Save only preferences people explicitly ask to keep for later.</div></div>
+        <${Switch} title="Remember personal preferences" checked=${p.user} disabled=${!p.auto} onChange=${(user) => setP({ ...p, user })} />
+      </div>
+      </div>
+    </section>
+    ${p.auto && html`<section class="form-section">
+      <header><h2>Extraction model</h2><p>A small model is enough to identify useful facts and preferences.</p></header>
+      <div class="field-pair memory-fields">
         <${ModelFor} backend="codex" title="Codex model" value=${p.models.codex ?? ''} onChange=${model('codex')} />
         <${ModelFor} backend="claude" title="Claude Code model" value=${p.models.claude ?? ''} onChange=${model('claude')} />
         <${Field} label="Reasoning effort"><select value=${p.effort} onChange=${(e) => setP({ ...p, effort: e.currentTarget.value })}>
           <option value="">The chat's own</option>${EFFORTS.map((v) => html`<option value=${v}>${v}</option>`)}</select><//>
       </div>
-      <span class="dim small">A small model is enough.</span>
+    </section>`}
       ${p.serverOff && html`<div class="form-error" role="alert">The server runs with AUTO_MEMORY=0, so nothing is kept from turns whatever is set here.</div>`}
-      <div class="row"><${AsyncButton} class="btn primary sm" onClick=${save}>Save<//></div>
-    </section>`;
+    <div class="form-actions"><${AsyncButton} class="btn primary" onClick=${save}>Save changes<//></div>
+    <details class="memory-scope">
+      <summary>How to manage saved memories</summary>
+      <p>Deleting a chat keeps its memories. Open Memory in the chat header to review, edit or delete them. Agents can also manage them with memory tools.</p>
+      <p>Codex and Claude Code share project facts. Only the main chat extracts memories from your messages and final replies. Sub-agents do not run a separate extraction.</p>
+    </details>`;
 }

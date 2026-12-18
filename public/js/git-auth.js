@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, confirmDialog, Empty, Icon, Menu, MenuItem, Seg, Spinner } from './ui.js';
-import { guarded, toast } from './store.js';
+import { guarded, openSettings, toast } from './store.js';
 import { copyText } from './code.js';
 
 const FORGE = {
@@ -47,9 +47,8 @@ function Identity({ identity, server, onSaved }) {
     <${Lead}>${server
       ? html`The default author of your commits. You can set a different author for a repository in the Git panel.
         Stored as the server's <span class="mono">git config --global user.name / user.email</span>.`
-      : html`The author Git uses for commits from the panel or your prompts. You can override it for a project in
-        the Git panel. Git needs an author to create commits.`}<//>
-    <div class="id-card">
+      : html`Set the default name and email for commits. You can choose a different author for each project in the Git panel.`}<//>
+    <div class="id-card identity-layout">
       <div class="id-row">
         <span class=${cx('id-avatar', !identity.name && 'warn')}>${identity.name ? initials(identity.name) : html`<${Icon} name="circle-alert" />`}</span>
         <div class="id-main">
@@ -58,6 +57,7 @@ function Identity({ identity, server, onSaved }) {
         </div>
       </div>
       <div class="id-form">
+        <h2>Commit author</h2>
         <div class="id-form-fields">
           <label><span>Name</span><input value=${name} onInput=${(e) => setName(e.currentTarget.value)} placeholder="Your Name" /></label>
           <label><span>Email</span><input type="email" value=${email} onInput=${(e) => setEmail(e.currentTarget.value)} placeholder="you@example.com" /></label>
@@ -137,11 +137,11 @@ function Ssh({ keys, aliases, server, onChange }) {
   });
   return html`
     <${Lead}>For remotes like <span class="mono">git@host:owner/repo.git</span>. ${server
-      ? html`Keys live in the server's <span class="mono">~/.ssh</span>;`
-      : html`These keys and aliases are yours alone: pushes for you never use the server's <span class="mono">~/.ssh</span>.`}
-      Add a public key to your account on the GitHub/GitLab tab or by hand.<//>
+      ? html`Keys live in the server's <span class="mono">~/.ssh</span>.`
+      : html`Only your own keys and aliases are used.`} Add the public key from the GitHub or GitLab tab, or upload it manually.<//>
 
-    <div class="git-group-head"><strong>Keys</strong>
+    <section class="form-section ssh-layout">
+    <div class="git-group-head"><h2>Keys</h2>
       ${adding !== 'key' && html`<button class="btn ghost sm" onClick=${() => setAdding('key')}><${Icon} name="plus" />New key</button>`}</div>
     <div class="id-card">
       ${!keys.length && adding !== 'key' && html`<div class="id-row"><span class="dim small">No SSH key yet.</span></div>`}
@@ -156,7 +156,9 @@ function Ssh({ keys, aliases, server, onChange }) {
       ${adding === 'key' && html`<${NewKey} keys=${keys} onDone=${done} onCancel=${() => setAdding(null)} />`}
     </div>
 
-    <div class="git-group-head"><strong>Aliases</strong>
+    </section>
+    <section class="form-section ssh-layout">
+    <div class="git-group-head"><h2>Aliases</h2>
       ${adding !== 'alias' && keys.length > 0 && html`<button class="btn ghost sm" onClick=${() => setAdding('alias')}><${Icon} name="plus" />New alias</button>`}</div>
     <div class="id-card">
       ${!aliases.length && adding !== 'alias' && html`<div class="id-row"><span class="dim small">${keys.length
@@ -175,7 +177,9 @@ function Ssh({ keys, aliases, server, onChange }) {
       ${adding === 'alias' && html`<${NewAlias} keys=${keys} onDone=${done} onCancel=${() => setAdding(null)} />`}
     </div>
 
-    <div class="git-group-head"><strong>Test a host</strong></div>
+    </section>
+    <section class="form-section ssh-layout">
+    <header><h2>Test a host</h2><p>Runs <span class="mono">ssh -T git@host</span>. First-time hosts are added to known_hosts.</p></header>
     <div class="id-card">
       <div class="id-row">
         <input class="mono grow" list="ssh-hosts" value=${host} onInput=${(e) => setHost(e.currentTarget.value)} placeholder="github.com" aria-label="Host to test" />
@@ -185,7 +189,7 @@ function Ssh({ keys, aliases, server, onChange }) {
       </div>
       ${results[host.trim()] && html`<pre class="ssh-out">${results[host.trim()].output}</pre>`}
     </div>
-    <p class="dim small">Runs <span class="mono">ssh -T git@host</span>; a host seen for the first time is added to known_hosts.</p>`;
+    </section>`;
 }
 
 // ---- GitHub / GitLab ---------------------------------------------------------------------------------------------------
@@ -290,9 +294,12 @@ function ForgeTab({ forge, keys, helpers, server, onHelpers }) {
       in docs/setup.md), or point ${forge === 'github' ? 'GH_BIN' : 'GLAB_BIN'} at it, then restart Dalang.<//>`;
   }
   const none = !status.accounts.length;
-  return html`${lead}
-    <div class="git-group-head"><strong>Accounts</strong>
+  return html`<section class="form-section forge-layout">
+    <header><h2>${f.label} accounts</h2>${lead}
+    <div class="git-group-head">
       ${!none && !adding && html`<button class="btn ghost sm" onClick=${() => setAdding(true)}><${Icon} name="plus" />Add account</button>`}</div>
+    </header>
+    <div class="form-controls">
     <div class="id-card">
       ${status.accounts.map((a) => html`<div class="id-row" key=${`${a.host}/${a.user}`}>
         <span class=${cx('id-avatar', !a.ok && 'warn')}>${initials(a.user)}</span>
@@ -311,12 +318,14 @@ function ForgeTab({ forge, keys, helpers, server, onHelpers }) {
       </div>`)}
       ${(none || adding) && html`<${SignIn} forge=${forge} onDone=${done} onCancel=${none ? null : () => setAdding(false)} />`}
     </div>
-    ${status.output && html`<details class="login-log"><summary>${f.cli} auth status</summary><pre>${status.output}</pre></details>`}`;
+    ${status.output && html`<details class="login-log"><summary>${f.cli} auth status</summary><pre>${status.output}</pre></details>`}
+    </div>
+  </section>`;
 }
 
-export function GitSection() {
+export function GitSection({ tab = 'identity' }) {
   const [s, setS] = useState(null);
-  const [tab, setTab] = useState('identity');
+  const setTab = (next) => openSettings('git', next);
   const load = () => api('/api/settings/git').then(setS).catch((e) => toast(e.message, 'err'));
   useEffect(() => { load(); }, []);
   if (s == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
@@ -325,8 +334,8 @@ export function GitSection() {
     <div class=${cx('git-scope', server ? 'server' : 'user')}>
       <${Icon} name=${server ? 'monitor' : 'user'} />
       <span>${server
-        ? html`<strong>The server's setup.</strong> Your chats and pushes use it. Other users each set up their own here.`
-        : html`<strong>Your own setup.</strong> Your commits, pushes and Merge Requests (and your prompts' agents) use only this, never the server's.`}</span>
+        ? html`<strong>Server identity.</strong> Your chats and pushes use the server’s setup. Other users configure their own.`
+        : html`<strong>Personal identity.</strong> You and your agents use your own credentials for commits, pushes and merge requests.`}</span>
     </div>
     <${Seg} label="Git settings" value=${tab} options=${TABS} onChange=${setTab} />
     ${tab === 'identity' && html`<${Identity} identity=${s.identity} server=${server} onSaved=${(identity) => setS({ ...s, identity })} />`}

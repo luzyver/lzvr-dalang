@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, Field, Icon, Seg, Spinner, Switch } from './ui.js';
+import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
 import { closeSettings, guarded, isOwner, me, openSettings, toast, toggleSidebar, ui } from './store.js';
 import { Appearance } from './appearance.js';
 import { defaultChanges, settingsGroups } from './settings-nav.js';
@@ -17,14 +17,19 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 function Device() {
   return html`
-    <div class="setting-row">
-      <div><strong>Notifications</strong><div class="dim small">A push notification when a turn finishes, fails or needs input, on this device.</div></div>
-      <${AsyncButton} class="btn" icon="bell" onClick=${guarded(async () => { await enableNotifications(); toast('Notifications on'); })}>Enable<//>
-    </div>
-    <div class="setting-row">
-      <div><strong>Sign out</strong><div class="dim small">Signed in as ${me.value?.name}.</div></div>
-      <button class="btn danger" onClick=${signOut}><${Icon} name="log-out" />Sign out</button>
-    </div>`;
+    <p class="dim">Manage notifications and your session on this device.</p>
+    <section class="preference-list">
+      <div class="setting-row">
+        <${Icon} name="bell" />
+        <div><strong>Notifications</strong><div class="dim small">Get notified when a turn finishes, fails or needs your input.</div></div>
+        <${AsyncButton} class="btn" onClick=${guarded(async () => { await enableNotifications(); toast('Notifications on'); })}>Enable<//>
+      </div>
+      <div class="setting-row">
+        <${Icon} name="user" />
+        <div><strong>Current session</strong><div class="dim small">Signed in as ${me.value?.name}</div></div>
+        <button class="btn danger" onClick=${signOut}><${Icon} name="log-out" />Sign out</button>
+      </div>
+    </section>`;
 }
 
 const BACKENDS = [['codex', 'Codex'], ['claude', 'Claude Code']];
@@ -70,12 +75,13 @@ function Defaults() {
 
   return html`
     <p class="dim">These defaults apply when a chat has no model or reasoning effort of its own.</p>
+    <div class="provider-pair">
     ${BACKENDS.map(([backend, title]) => {
       const { model, effort } = draft[backend];
       const change = (field) => (e) => setDraft({ ...draft, [backend]: { ...draft[backend], [field]: e.currentTarget.value } });
       const list = models[backend] || [];
       return html`<section class="model-defaults" key=${backend} aria-label=${title}>
-        <h2>${title}</h2>
+        <h2><${Icon} name=${backend === 'codex' ? 'terminal' : 'bot'} />${title}</h2>
         <div class="model-fields">
           <${Field} label="Model"><select disabled=${busy} value=${model} onChange=${change('model')}>
             <option value="">${title} default</option>
@@ -89,7 +95,9 @@ function Defaults() {
         </div>
       </section>`;
     })}
-    <div class="row end model-actions">
+    </div>
+    <div class="row end form-actions model-actions">
+      ${changes.length > 0 && html`<span class="dim small" role="status">${changes.length} unsaved ${changes.length === 1 ? 'change' : 'changes'}</span>`}
       <button class="btn" disabled=${busy || !changes.length} onClick=${() => setDraft(saved)}>Discard</button>
       <${AsyncButton} class="btn primary" disabled=${!changes.length} onClick=${save}>Save changes<//>
     </div>`;
@@ -102,6 +110,18 @@ function SettingToggle({ title, description, checked, onChange, disabled }) {
   </div>`;
 }
 
+function LimitInput({ label, hint, value, max, onChange }) {
+  const change = (next) => onChange(Math.max(0, Math.min(max, Math.trunc(next) || 0)));
+  return html`<div class="limit-row">
+    <div><strong>${label}</strong><div class="dim small">${hint}</div></div>
+    <div class="number-stepper">
+      <button aria-label=${`Decrease ${label.toLowerCase()}`} disabled=${value <= 0} onClick=${() => change(value - 1)}>−</button>
+      <input type="number" aria-label=${label} min="0" max=${max} value=${value} onInput=${(e) => change(e.currentTarget.value)} />
+      <button aria-label=${`Increase ${label.toLowerCase()}`} disabled=${value >= max} onClick=${() => change(value + 1)}>+</button>
+    </div>
+  </div>`;
+}
+
 function SubagentLimits() {
   const [p, setP] = useState(null);
   useEffect(() => { api('/api/settings/subagents').then(setP).catch((e) => toast(e.message, 'err')); }, []);
@@ -110,18 +130,22 @@ function SubagentLimits() {
     toast('Sub-agent settings saved');
   });
   if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
-  const num = (k, max) => (e) => setP({ ...p, [k]: Math.max(0, Math.min(max, Number(e.currentTarget.value) || 0)) });
-  return html`<section class="form-card">
-    <strong>Delegation limits</strong>
-    <span class="dim small">Sub-agents can use the same model and effort as their parent or a lower one. They report back to the chat that started them.</span>
-    <div class="row wrap">
-      <${Field} label="Sub-agents per chat" hint="0 turns sub-agents off"><input type="number" min="0" max="50" value=${p.maxChildren} onInput=${num('maxChildren', 50)} /><//>
-      <${Field} label="Levels deep" hint="1: only a person's chat starts them"><input type="number" min="0" max="5" value=${p.maxDepth} onInput=${num('maxDepth', 5)} /><//>
-    </div>
-    <${SettingToggle} title="Send work automatically" checked=${p.autoSend} onChange=${(autoSend) => setP({ ...p, autoSend })}
-      description="Let agents assign work within the same project. When off, each prompt waits in Approvals." />
-    <div class="row"><${AsyncButton} class="btn primary" onClick=${save}>Save changes<//></div>
-  </section>`;
+  return html`<p class="dim">Choose how much work a chat can delegate to other agents.</p>
+    <section class="form-section">
+      <header><h2>Delegation limits</h2><p>Sub-agents report back to their parent and can use the same model and effort or a lower one.</p></header>
+      <div class="form-controls">
+        <${LimitInput} label="Sub-agents per chat" max=${50} value=${p.maxChildren} hint="Set to 0 to disable sub-agents. Maximum 50."
+          onChange=${(maxChildren) => setP({ ...p, maxChildren })} />
+        <${LimitInput} label="Delegation depth" max=${5} value=${p.maxDepth} hint="At level 1, only your chat can delegate. Maximum 5."
+          onChange=${(maxDepth) => setP({ ...p, maxDepth })} />
+      </div>
+    </section>
+    <section class="form-section">
+      <header><h2>Approvals</h2><p>Applies to work within the same project.</p></header>
+      <${SettingToggle} title="Send work automatically" checked=${p.autoSend} onChange=${(autoSend) => setP({ ...p, autoSend })}
+        description="When off, each prompt waits in Approvals." />
+    </section>
+    <div class="form-actions"><${AsyncButton} class="btn primary" onClick=${save}>Save changes<//></div>`;
 }
 
 /** A PUT replaces the whole policy. Keep all its switches on the saved values until it succeeds. */
@@ -144,22 +168,24 @@ function useSavedPolicy(path) {
 function AgentGit() {
   const { policy: p, saving, save } = useSavedPolicy('/api/settings/agent-git');
   if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
-  return html`<section class="form-card">
-    <strong>Agent permissions</strong>
-    <span class="dim small">These permissions apply from the next turn. You can always commit and push from the Git panel.</span>
+  return html`<p class="dim">Control what agents can do in Git. You can always commit and push from the Git panel.</p>
+    <section class="form-section">
+      <header><h2>Agent permissions</h2><p>Changes save automatically and apply from the next turn.</p></header>
+      <div class="form-controls">
     <${SettingToggle} title="Allow commits" checked=${p.commit} disabled=${saving} onChange=${(commit) => save({ ...p, commit })}
       description="Agents can create commits using the same message rules as the Git panel." />
     <${SettingToggle} title="Allow pushes" checked=${p.push} disabled=${saving} onChange=${(push) => save({ ...p, push })}
       description="Agents can push commits to a remote repository." />
-  </section>`;
+      </div>
+    </section>`;
 }
 
 /** Impeccable's design detector: after an agent edits a UI file, its findings go into the agent's context. */
 function DesignHook() {
   const { policy: p, saving, save } = useSavedPolicy('/api/settings/design-hook');
   if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
-  return html`<section class="form-card">
-    <strong>Design detector</strong>
+  return html`<section class="form-section">
+    <header><h2>Design detector</h2><p>Changes save automatically.</p></header>
     <${SettingToggle} title="Check UI edits" checked=${p.enabled} disabled=${saving} onChange=${(enabled) => save({ enabled })}
       description="Impeccable checks UI files after edits and again at the end of a turn. Projects with their own hook use that instead." />
   </section>`;
@@ -185,16 +211,19 @@ function ReviewerSettings() {
     toast('Reviewer settings saved');
   });
   if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
-  return html`<section class="form-card">
-    <strong>Automatic review</strong>
+  return html`<section class="form-section review-options">
+    <header><h2>Automatic review</h2><p>Reviews use your account quota. Choose who checks the changes and how often.</p></header>
+    <div class="form-controls">
     <${SettingToggle} title="Review code changes" checked=${p.enabled} onChange=${(enabled) => setP({ ...p, enabled })}
-      description="A second agent checks changes in read-only mode and reports issues to the chat. Reviews count toward account limits." />
+      description="A read-only agent reports issues back to the chat." />
     ${p.enabled && html`
-      <div class="row wrap">
-        <${Field} label="Agent" hint="Same as chat: the reviewed chat's agent and its defaults">
+      <div class="field-pair">
+        <${Field} label="Agent">
           <select value=${p.backend} onChange=${(e) => setP({ ...p, backend: e.currentTarget.value, model: '' })}>
             <option value="">Same as chat</option><option value="codex">Codex</option><option value="claude">Claude Code</option>
           </select><//>
+        <${Field} label="Rounds per request"><input type="number" min="1" max="10" value=${p.maxRounds}
+          onInput=${(e) => setP({ ...p, maxRounds: Math.max(1, Math.min(10, Number(e.currentTarget.value) || 1)) })} /><//>
         ${p.backend && html`
           <${Field} label="Model"><select value=${p.model} onChange=${(e) => setP({ ...p, model: e.currentTarget.value })}>
             <option value="">Default</option>${models.map((m) => html`<option value=${m.slug}>${m.name} (${m.slug})</option>`)}
@@ -203,51 +232,90 @@ function ReviewerSettings() {
           <${Field} label="Effort"><select value=${p.effort} onChange=${(e) => setP({ ...p, effort: e.currentTarget.value })}>
             <option value="">Default</option>${EFFORTS.map((x) => html`<option value=${x}>${x}</option>`)}
           </select><//>`}
-        <${Field} label="Rounds per request" hint="Reviews of one request at most"><input type="number" min="1" max="10" value=${p.maxRounds}
-          onInput=${(e) => setP({ ...p, maxRounds: Math.max(1, Math.min(10, Number(e.currentTarget.value) || 1)) })} /><//>
+
       </div>
-      <${Field} label="Reviewer guide"><textarea class="prompt-edit" rows="6" aria-label="Reviewer guide" value=${p.guide} onInput=${(e) => setP({ ...p, guide: e.currentTarget.value })}></textarea><//>
-      <div class="row">
-        <button class="btn ghost sm" onClick=${() => setP({ ...p, guide: p.defaultGuide })} disabled=${p.guide === p.defaultGuide}>Reset guide to default</button>
-        ${p.guide.trim() !== p.defaultGuide.trim() && html`<span class="dim small">Customised</span>`}
-      </div>`}
-    <div class="row"><${AsyncButton} class="btn primary sm" onClick=${save}>Save<//></div>
-  </section>`;
+    `}
+    </div>
+  </section>
+  ${p.enabled && html`<section class="form-section">
+    <header><h2>Reviewer guide</h2><p>Tell the reviewer what to check and how to report issues.</p></header>
+    <div class="form-controls">
+      <textarea class="prompt-edit" rows="6" aria-label="Reviewer guide" value=${p.guide} onInput=${(e) => setP({ ...p, guide: e.currentTarget.value })}></textarea>
+    </div>
+  </section>`}
+  <div class="form-actions">
+    ${p.enabled && html`<button class="btn ghost sm reset-guide" onClick=${() => setP({ ...p, guide: p.defaultGuide })} disabled=${p.guide === p.defaultGuide}>Reset guide to default</button>`}
+    <${AsyncButton} class="btn primary" onClick=${save}>Save changes<//>
+  </div>`;
 }
 
 /** Custom skills: instructions written here, run in any chat by typing `/custom <name>` at the start of a prompt. */
 function CustomSkills() {
   const [list, setList] = useState(null);
+  const [editing, setEditing] = useState(0);
+  const nameInput = useRef(null);
+  const focusNew = useRef(false);
+  useLayoutEffect(() => {
+    if (focusNew.current) nameInput.current?.focus();
+    focusNew.current = false;
+  }, [editing, list?.length]);
   useEffect(() => { api('/api/settings/custom-skills').then(setList).catch((e) => toast(e.message, 'err')); }, []);
   const save = guarded(async () => {
     // Said here in plain words: the server would refuse the same with a schema error.
     const names = list.map((s) => s.name.toLowerCase());
     const bad = list.find((s) => !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(s.name));
-    if (bad) throw new Error(bad.name ? `"${bad.name}" is not a valid name: use letters, digits, "-" and "_"` : 'Every skill needs a name');
+    if (bad) {
+      setEditing(list.indexOf(bad));
+      throw new Error(bad.name ? `"${bad.name}" is not a valid name: use letters, digits, "-" and "_"` : 'Every skill needs a name');
+    }
     if (new Set(names).size !== names.length) throw new Error('Two skills have the same name');
     const empty = list.find((s) => !s.content.trim());
-    if (empty) throw new Error(`"${empty.name}" has no instructions`);
+    if (empty) {
+      setEditing(list.indexOf(empty));
+      throw new Error(`"${empty.name}" has no instructions`);
+    }
     await api('/api/settings/custom-skills', { method: 'PUT', body: { skills: list } });
     toast('Custom skills saved');
   });
   if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
   const edit = (i, patch) => setList(list.map((s, j) => (j === i ? { ...s, ...patch } : s)));
-  return html`<section class="form-card">
-    <span class="dim small">Write instructions once, then run them in any chat by starting a message with <code>/custom name</code>;
-      the rest of the message is the input. A name is letters, digits, "-" and "_".</span>
-    ${list.map((s, i) => html`<div class="form-card" key=${i}>
-      <div class="row wrap">
-        <${Field} label="Name"><input value=${s.name} placeholder="release-notes" onInput=${(e) => edit(i, { name: e.currentTarget.value.trim() })} /><//>
-        <${Field} label="Description"><input value=${s.description} onInput=${(e) => edit(i, { description: e.currentTarget.value })} /><//>
-        <button class="btn danger sm" onClick=${() => setList(list.filter((_, j) => j !== i))}>Remove</button>
-      </div>
-      <textarea class="prompt-edit" rows="6" aria-label="Instructions of ${s.name || 'skill'}" value=${s.content} onInput=${(e) => edit(i, { content: e.currentTarget.value })}></textarea>
-    </div>`)}
-    <div class="row">
-      <button class="btn ghost sm" onClick=${() => setList([...list, { name: '', description: '', content: '' }])}>Add skill</button>
-      <${AsyncButton} class="btn primary sm" onClick=${save}>Save<//>
+  const add = () => {
+    focusNew.current = true;
+    setEditing(list.length);
+    setList([...list, { name: '', description: '', content: '' }]);
+  };
+  const skill = list[editing];
+  return html`
+    <p class="dim">Start a message with <code>/custom name</code> to run a skill. The rest of your message becomes its input.</p>
+    <div class="resource-layout">
+      <section class="resource-list">
+        <div class="resource-heading"><h2>Skills (${list.length})</h2>
+          <button class="btn ghost sm" onClick=${add}><${Icon} name="plus" />Add skill</button>
+        </div>
+        ${!list.length && html`<p class="dim">Add a skill to reuse instructions across chats.</p>`}
+        <div class="skill-options">
+          ${list.map((s, i) => html`<button key=${i} class="skill-heading" aria-pressed=${editing === i} onClick=${() => setEditing(i)}>
+            <${Icon} name="sparkles" />
+            <span><strong>${s.name || 'New skill'}</strong>${s.description && html`<small>${s.description}</small>`}</span>
+            <${Icon} name="chevron-right" />
+          </button>`)}
+        </div>
+      </section>
+      ${skill && html`<section class="skill-editor" key=${editing}>
+        <div class="resource-heading"><h2>Skill editor</h2>
+          <button class="btn ghost danger sm" onClick=${() => {
+            setEditing(Math.max(0, Math.min(editing, list.length - 2)));
+            setList(list.filter((_, j) => j !== editing));
+          }}><${Icon} name="trash-2" />Remove skill</button>
+        </div>
+        <div class="field-pair">
+          <${Field} label="Name" hint="Letters, numbers, hyphens or underscores."><input ref=${nameInput} value=${skill.name} placeholder="release-notes" onInput=${(e) => edit(editing, { name: e.currentTarget.value.trim() })} /><//>
+          <${Field} label="Description"><input value=${skill.description} onInput=${(e) => edit(editing, { description: e.currentTarget.value })} /><//>
+        </div>
+        <${Field} label="Instructions"><textarea class="prompt-edit" rows="9" value=${skill.content} onInput=${(e) => edit(editing, { content: e.currentTarget.value })}></textarea><//>
+      </section>`}
     </div>
-  </section>`;
+    <div class="form-actions"><${AsyncButton} class="btn primary" onClick=${save}>Save changes<//></div>`;
 }
 
 /** PDF templates: a .docx uploaded here with placeholders to fill, used in any chat by mentioning `@template:name`. */
@@ -271,36 +339,48 @@ function Templates() {
     await load();
   });
   const remove = guarded(async (name) => {
+    if (!await confirmDialog({ title: `Remove "${name}"?`, message: 'Chats will no longer be able to use this template.', confirmText: 'Remove', danger: true })) return;
     await api(`/api/settings/templates/${encodeURIComponent(name)}`, { method: 'DELETE' });
     await load();
   });
   if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
-  return html`<section class="form-card">
-    <span class="dim small">Upload a Word file (.docx) with the fields to fill written as placeholders, such as <code>{{field}}</code> or <code>[Field]</code>. In a chat, mention
-      <code>@template:name</code> and give the data in the message: the agent fills the template and makes a PDF. Uploading a name again replaces it.</span>
-    ${list.map((t) => html`<div class="row wrap" key=${t.name}>
-      <code>${t.name}</code><span class="dim small">${t.description}</span>
-      <${AsyncButton} class="btn danger sm" onClick=${() => remove(t.name)}>Remove<//>
-    </div>`)}
-    <div class="form-card">
-      <div class="row wrap">
-        <${Field} label="Name"><input value=${draft.name} placeholder="surat-penawaran" onInput=${(e) => setDraft({ ...draft, name: e.currentTarget.value.trim() })} /><//>
-        <${Field} label="Description"><input value=${draft.description} onInput=${(e) => setDraft({ ...draft, description: e.currentTarget.value })} /><//>
-        <${Field} label="File (.docx)"><input type="file" accept=".docx" ref=${picker} onChange=${(e) => setDraft({ ...draft, file: e.currentTarget.files[0] || null })} /><//>
-      </div>
-      <div class="row"><${AsyncButton} class="btn primary sm" onClick=${upload}>Upload<//></div>
-    </div>
-  </section>`;
+  return html`
+    <p class="dim">Mention <code>@template:name</code> with your data in a chat to generate a PDF.</p>
+    <div class="resource-layout">
+      <section class="resource-list">
+        <div class="resource-heading"><h2>Templates (${list.length})</h2></div>
+        ${!list.length && html`<p class="dim">Your uploaded templates will appear here.</p>`}
+        ${list.map((t) => html`<div class="template-entry" key=${t.name}>
+          <${Icon} name="file" /><div><strong>${t.name}</strong><small>${t.description}</small></div>
+          <${AsyncButton} class="btn ghost danger sm" onClick=${() => remove(t.name)}>Remove<//>
+        </div>`)}
+      </section>
+      <section class="template-upload">
+        <h2>Upload a template</h2>
+        <label class="template-picker">
+          <${Icon} name="file" />
+          <strong>${draft.file?.name || 'Choose a Word document'}</strong>
+          <span class="dim small">.docx with placeholders like {{field}} or [Field]</span>
+          <input type="file" accept=".docx" aria-label="Word document (.docx)" ref=${picker} onChange=${(e) => setDraft({ ...draft, file: e.currentTarget.files[0] || null })} />
+        </label>
+        <div class="field-pair">
+          <${Field} label="Name" hint="Reusing a name replaces its template."><input value=${draft.name} placeholder="project-report" onInput=${(e) => setDraft({ ...draft, name: e.currentTarget.value.trim() })} /><//>
+          <${Field} label="Description"><input value=${draft.description} onInput=${(e) => setDraft({ ...draft, description: e.currentTarget.value })} /><//>
+        </div>
+        <div class="form-actions"><${AsyncButton} class="btn primary" onClick=${upload}>Upload template<//></div>
+      </section>
+    </div>`;
 }
 
 function AgentAccounts({ section }) {
-  return html`<${Seg} label="Account type" options=${BACKENDS} value=${section} onChange=${openSettings} />
+  return html`<p class="dim">When an account reaches its usage limit, the next available account resumes the turn.</p>
+    <${Seg} label="Account type" options=${BACKENDS} value=${section} onChange=${openSettings} />
     <${AccountsSection} key=${section} backend=${section} />`;
 }
 
 const sections = {
   appearance: Appearance, device: Device, defaults: Defaults, subagents: SubagentLimits,
-  review: () => html`<${ReviewerSettings} /><${DesignHook} />`,
+  review: () => html`<p class="dim">Choose how agents review code changes and check interface edits.</p><${ReviewerSettings} /><${DesignHook} />`,
   permissions: AgentGit, memory: MemorySection, skills: CustomSkills, templates: Templates, users: UsersSection,
   codex: AgentAccounts, git: GitSection, mcp: McpSection,
 };
@@ -316,7 +396,16 @@ export function SettingsNav({ route, index = false, setIndex }) {
   const search = useRef(null);
   const current = activeItem(route.section);
   const groups = settingsGroups(query, isOwner.value);
-  const navigate = (item) => openSettings(item.id, item.tab);
+  const navigate = (item) => openSettings(item.target || item.id, item.tab);
+  const move = (e) => {
+    if (e.isComposing || !['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+    const links = Array.from(e.currentTarget.querySelectorAll('.settings-link'));
+    if (!links.length) return;
+    e.preventDefault();
+    const controls = [search.current, ...links];
+    const next = controls.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1);
+    controls[(next + controls.length) % controls.length].focus();
+  };
   useLayoutEffect(() => { setQuery(''); }, [route]);
   useEffect(() => {
     const key = (e) => {
@@ -328,7 +417,7 @@ export function SettingsNav({ route, index = false, setIndex }) {
         requestAnimationFrame(() => search.current?.focus());
       }
       if (e.key === 'Escape') {
-        if (query) setQuery('');
+        if (query) { setQuery(''); search.current?.focus(); }
         else if (index) setIndex(false);
         else if (!e.target.closest('input, textarea, select, [contenteditable]') || e.target === search.current) closeSettings();
       }
@@ -337,7 +426,7 @@ export function SettingsNav({ route, index = false, setIndex }) {
     return () => document.removeEventListener('keydown', key);
   }, [index, query, setIndex]);
 
-  return html`<nav class="settings-nav" aria-label="Settings sections">
+  return html`<nav class="settings-nav" aria-label="Settings sections" onKeyDown=${move}>
     <label class="settings-search"><${Icon} name="search" />
       <input type="search" ref=${search} value=${query} placeholder="Search settings" aria-label="Search settings"
         onInput=${(e) => setQuery(e.currentTarget.value)}
@@ -347,11 +436,13 @@ export function SettingsNav({ route, index = false, setIndex }) {
     ${groups.map(({ name, items }) => html`<div class="settings-group" key=${name}>
       <h2>${name}</h2>
       ${items.map((item) => html`<button class="settings-link" key=${item.id}
-        aria-current=${item.id === current.id && (!item.tab || item.tab === route.tab) ? 'page' : undefined} onClick=${() => navigate(item)}>
-        <${Icon} name=${item.icon} />${item.title}
+        aria-current=${item.id === current.id && (!item.target || item.target === route.section) && (!item.tab || item.tab === route.tab) ? 'page' : undefined} onClick=${() => navigate(item)}>
+        <${Icon} name=${item.icon} /><span>${item.title}</span>
+        <${Icon} name="chevron-right" class="tiny nav-next" />
       </button>`)}
     </div>`)}
-    ${!groups.length && html`<p class="dim small" role="status">No settings found. Try a different search.</p>`}
+    ${!groups.length && html`<div class="settings-empty"><strong role="status">No matching settings</strong>
+      <button class="btn ghost sm" onClick=${() => { setQuery(''); search.current.focus(); }}>Clear search</button></div>`}
   </nav>`;
 }
 
@@ -369,14 +460,15 @@ export function SettingsView({ route, docked }) {
   return html`<main class=${cx('main settings-page', !docked && index && 'show-index')}>
     <header class="chat-head">
       <button class="icon-btn sidebar-toggle" aria-label="Show sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
-      ${(docked || index) && html`<span class="settings-title"><${Icon} name="settings" />Settings</span>`}
-      ${docked && html`<span class="settings-path"><${Icon} name="chevron-right" class="tiny" />${current.group}</span>`}
+      ${index && html`<span class="settings-title"><${Icon} name="settings" />Settings</span>`}
+      ${docked && html`<span class="settings-path">${current.group}<${Icon} name="chevron-right" class="tiny" />
+        <strong>${current.title}</strong></span>`}
       ${!docked && !index && html`<button class="btn ghost settings-index" onClick=${() => setIndex(true)}><${Icon} name="chevron-left" />Settings</button>`}
       <div class="spacer"></div>
-      <button class="btn ghost settings-back" onClick=${closeSettings}><${Icon} name="undo-2" />${backLabels[previous.view] || 'Back'}</button>
+      <button class="btn ghost settings-back" onClick=${closeSettings}><${Icon} name="undo-2" />${backLabels[previous.view] || 'Back'}<kbd>Esc</kbd></button>
     </header>
     ${!docked && html`<${SettingsNav} route=${route} index=${index} setIndex=${setIndex} />`}
-    <article class="settings-content" key=${current.id} aria-labelledby="settings-heading">
+    <article class="settings-content" data-section=${current.id} key=${current.id} aria-labelledby="settings-heading">
       <h1 id="settings-heading" ref=${heading} tabindex="-1">${current.title}</h1>
       <div class="settings-body"><${Body} section=${section} tab=${route.tab} /></div>
     </article>

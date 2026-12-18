@@ -339,8 +339,8 @@ export function Sidebar({ settingsNav }) {
     return () => clearInterval(t);
   }, []);
   const hide = html`<button class="icon-btn" aria-label="Hide sidebar" title="Hide sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>`;
-  if (settingsNav) return html`<aside class="sidebar" aria-label="Settings">
-    <div class="side-top"><a class="brand" href="#" onClick=${(e) => { e.preventDefault(); goHome(); }}><${Logo} /><span class="brand-name">Dalang</span></a>${hide}</div>
+  if (settingsNav) return html`<aside class="sidebar settings-sidebar" aria-label="Settings">
+    <div class="side-top"><span class="settings-title"><${Icon} name="settings" />Settings</span>${hide}</div>
     ${settingsNav}
   </aside>`;
   const title = by === 'status' ? 'Status' : by === 'archive' ? 'Archive' : project?.name || 'Projects';
