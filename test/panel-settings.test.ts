@@ -118,6 +118,22 @@ it('finds Workspace automation and restricts bot management results to the owner
   expect(results('MCP')).toMatchObject([{ id: 'mcp', title: 'MCP' }]);
 });
 
+it('finds settings by task and opens the matching account and Git tabs', async () => {
+  // @ts-expect-error The panel modules are plain JavaScript.
+  const { settingsGroups } = await import('../public/js/settings-nav.js');
+  const matches = (query: string) => settingsGroups(query).flatMap((g: any) => g.items);
+  expect(matches('Claude login')).toMatchObject([{ id: 'codex', target: 'claude' }]);
+  expect(matches('agent accounts')[0].target).toBeUndefined();
+  expect(matches('reviewer guide')[0].id).toBe('review');
+  expect(matches('notifications')[0].id).toBe('device');
+  expect(matches('remember preferences')[0].id).toBe('memory');
+  expect(matches('template upload')[0].id).toBe('templates');
+  expect(matches('commit author')[0]).toMatchObject({ id: 'git', tab: 'identity' });
+  for (const tab of ['github', 'gitlab', 'ssh']) {
+    expect(matches(tab)[0]).toMatchObject({ id: 'git', tab });
+  }
+});
+
 it('sends only the changed model and effort with their own backends', async () => {
   // @ts-expect-error The panel modules are plain JavaScript.
   const { defaultChanges } = await import('../public/js/settings-nav.js');

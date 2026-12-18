@@ -3,6 +3,7 @@ import { workspaceInboundRoutes } from './workspace-inbound.js';
 import { workspaceApprovalRoutes, WORKSPACE_PATH } from './workspace-approvals.js';
 import { isWorkspaceEndpoint, validWorkspaceRoutes } from './valid-workspace.js';
 import { ArchiveCleanup } from './archive-cleanup.js';
+import { decodeProjectIcon } from './project-icon.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
@@ -17,7 +18,7 @@ import { CUSTOM_SKILL_NAME, type CustomSkill } from './skills.js';
 import { isDocx, TEMPLATE_NAME, templateWorkDir } from './templates.js';
 import { clickupApprovalRoutes, forgetClickUpApprovals, isUnresolvedClickUpApproval, readClickUpApprovals } from './clickup-approvals.js';
 import { clickupClient, clickupRoutes, clickupSend, forgetClickUp } from './clickup-routes.js';
-import { memoryRoutes } from './memory.js';
+import { memoryRoutes, userKeyOf } from './memory.js';
 import type { Config } from './config.js';
 import type { Dispatcher } from './dispatcher.js';
 import { git as gitCmd, gitContext, GitError } from './git.js';
@@ -638,20 +639,45 @@ export function buildApp(
     return reply.code(201).send(created);
   });
 
-  // `access`: the level; `members`: the users it is shared with on top of that. One left out stays as it is.
-  app.patch<{ Params: { id: string }; Body: { access?: ProjectAccess; members?: string[] } }>('/api/projects/:id', {
+  app.get<{ Params: { id: string; version: string } }>('/api/projects/:id/icon/:version', (req, reply) => {
+    const project = store.getProject(req.params.id);
+    if (!project || project.icon !== req.params.version || !canOpen(req.user!, project)) return notFound(reply);
+    const image = store.projectIcon(project.id);
+    if (!image) return notFound(reply);
+    return reply.header('cache-control', 'private, no-store').send({ data: Buffer.from(image).toString('base64') });
+  });
+
+  // Omitted fields keep their current value. Explicitly reject path even when the validator strips extra keys.
+  type ProjectSettings = { name?: string; icon?: unknown; sandbox?: string; access?: ProjectAccess; members?: string[] };
+  app.patch<{ Params: { id: string }; Body: ProjectSettings }>('/api/projects/:id', {
     schema: { body: {
       type: 'object', minProperties: 1, additionalProperties: false,
-      properties: { access: { enum: [...PROJECT_ACCESS] }, members: MEMBERS },
+      properties: {
+        path: false, name: { type: 'string', minLength: 1, maxLength: 160, pattern: '^[^\\x00-\\x1F\\x7F]+$' },
+        icon: {}, // Validate the original value below. Coercing null to '' would delete the icon.
+        sandbox: { enum: [...SANDBOXES] }, access: { enum: [...PROJECT_ACCESS] }, members: MEMBERS,
+      },
     } },
   }, (req, reply) => {
     const project = store.getProject(req.params.id);
-    if (!project) return notFound(reply);
+    if (!project || !canOpen(req.user!, project)) return notFound(reply);
+    if (!Object.keys(req.body).length) return reply.code(400).send({ error: 'no project settings supplied' });
+    if (req.body.sandbox !== undefined && req.user!.id !== null) {
+      return reply.code(403).send({ error: 'Only the owner can change the project sandbox.' });
+    }
+    const name = req.body.name?.trim() ?? project.name;
+    if (!name) return reply.code(400).send({ error: 'Enter a project name.' });
     const members = req.body.members ? memberIds(req.body.members) : project.members;
     if (!members) return reply.code(400).send({ error: 'members must be ids of users' });
     const access = req.body.access ?? project.access;
     if (!mayGrant(req.user!, access, members)) return reply.code(403).send({ error: LOCKED_OUT });
-    store.setProjectAccess(project.id, access, members);
+    let image: Buffer | null | undefined;
+    if (req.body.icon === '') image = null;
+    else if (req.body.icon !== undefined) {
+      image = decodeProjectIcon(req.body.icon);
+      if (!image) return reply.code(400).send({ error: 'Choose a valid .ico file up to 512 KB.' });
+    }
+    store.updateProjectSettings({ id: project.id, name, sandbox: req.body.sandbox ?? project.sandbox, access, members }, image);
     return store.getProject(project.id);
   });
 
@@ -723,8 +749,11 @@ export function buildApp(
     return reply.code(204).send();
   });
 
-  app.get<{ Params: { id: string } }>('/api/projects/:id/conversations', (req, reply) =>
-    store.getProject(req.params.id) ? store.listConversations(req.params.id) : notFound(reply));
+  app.get<{ Params: { id: string } }>('/api/projects/:id/conversations', (req, reply) => {
+    if (!store.getProject(req.params.id)) return notFound(reply);
+    const pins = store.pinnedIds(req.params.id, userKeyOf(req.user!));
+    return store.listConversations(req.params.id).map(c => ({ ...c, pinned: pins.has(c.id) }));
+  });
 
   app.post<{ Params: { id: string }; Body: { worktree?: boolean } | undefined }>('/api/projects/:id/conversations', async (req, reply) => {
     const project = store.getProject(req.params.id);
@@ -744,19 +773,43 @@ export function buildApp(
 
   app.get<{ Querystring: { backend?: string } }>('/api/models', (req) => dispatcher.models(backendOf(req.query.backend)));
 
+  // An agent pinned when its parent was inaccessible now appears under that parent.
+  // Follow only the branches shown together in this person's sidebar.
+  const unpinVisible = (user: AuthUser, family: Conversation[]) => {
+    const allowed = openable(user);
+    const visible = new Set<string>();
+    for (const c of family) {
+      if (c !== family[0] && (!visible.has(c.parent) || !allowed.has(c.project_id))) continue;
+      visible.add(c.id);
+      store.setPinned(c.id, userKeyOf(user), false);
+    }
+  };
+
+  app.put<{ Params: { id: string }; Body: { pinned: boolean } }>('/api/conversations/:id/pin', {
+    schema: { body: { type: 'object', required: ['pinned'], additionalProperties: false,
+      properties: { pinned: { type: 'boolean' } } } },
+  }, (req, reply) => {
+    const conv = store.getConversation(req.params.id);
+    if (!conv) return notFound(reply);
+    if (req.body.pinned) store.setPinned(conv.id, userKeyOf(req.user!), true);
+    else store.atomically(() => unpinVisible(req.user!, [conv, ...store.listDescendants(conv.id)]));
+    return reply.code(204).send();
+  });
+
   app.put<{ Params: { id: string }; Body: { archived: boolean } }>('/api/conversations/:id/archive', {
     schema: { body: { type: 'object', required: ['archived'], additionalProperties: false,
       properties: { archived: { type: 'boolean' } } } },
   }, (req, reply) => {
     const conv = store.getConversation(req.params.id);
     if (!conv) return notFound(reply);
-    if (req.body.archived) {
-      const family = [conv, ...store.listDescendants(conv.id)];
-      if (archiveBlocked(family)) {
-        return reply.code(409).send({ error: 'This chat or one of its agents is running or has an unresolved approval.' });
-      }
+    const family = req.body.archived ? [conv, ...store.listDescendants(conv.id)] : null;
+    if (family && archiveBlocked(family)) {
+      return reply.code(409).send({ error: 'This chat or one of its agents is running or has an unresolved approval.' });
     }
-    store.setArchived(conv.id, req.body.archived);
+    store.atomically(() => {
+      store.setArchived(conv.id, req.body.archived);
+      if (family) unpinVisible(req.user!, family);
+    });
     return reply.code(204).send();
   });
 
@@ -963,7 +1016,7 @@ export function buildApp(
     const usage = store.tokenUsage(id);
     const events = [];
     for (const e of page.events) {
-      const payload = compactPayload(e.type, e.payload);
+      const payload = compactPayload(e.type, e.payload, 'history');
       if (payload === null) continue;
       try {
         const data = JSON.parse(payload);
@@ -1002,7 +1055,7 @@ export function buildApp(
     type Ev = { id: number; type: string; payload: string; created_at: string };
     const write = (e: Ev) => {
       const turnUsage = usage?.(e);
-      let payload = compact ? compactPayload(e.type, e.payload) : e.payload;
+      let payload = compact ? compactPayload(e.type, e.payload, 'stream') : e.payload;
       if (payload === null) return true; // nothing written, so nothing to wait for
       if (compact && e.type === 'turn.completed') {
         try { payload = JSON.stringify({ ...JSON.parse(payload), turn_usage: turnUsage ?? null }); } catch { /* retain the original payload */ }

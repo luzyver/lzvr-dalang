@@ -4,9 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Gateway and execution</title>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
 <style>
-    /* Porto's Ops Console palette and typography; the shared skill is unchanged. */
     :root {
       color-scheme: dark;
       --bg: #0C0D0F; --surface: #121417; --surface-2: #181B1F;
@@ -63,10 +61,10 @@
 <p>Requests enter a durable per-chat queue. The dispatcher prepares each turn, selects an account and runs a native CLI session.</p>
 </header>
 <nav aria-label="Architecture diagrams">
-<a href="architecture.html">Overview</a> · <a href="context-review.html">Context &amp; review</a> · <a href="tools-agents.html">Tools &amp; sub-agents</a>
+<a href="overview.html">Overview</a> · <a href="architecture.html">Execution</a> · <a href="context-review.html">Context &amp; review</a> · <a href="tools-agents.html">Tools &amp; sub-agents</a>
 </nav>
 <figure>
-<figcaption>Gateway and execution · current implementation · 31 October 2026</figcaption>
+<figcaption>Gateway and execution</figcaption>
 <div class="diagram-container" tabindex="0" role="region" aria-label="Scrollable architecture diagram">
 <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-title architecture-desc">
 <title id="architecture-title">Gateway and execution</title>
@@ -121,7 +119,7 @@
 <text class="dg-tag-text" x="402" y="103">ACCESS</text>
 <text class="dg-name" x="480" y="128">Gateway</text>
 <text class="dg-sub" x="480" y="148">Fastify · authentication</text>
-<text class="dg-sub" x="480" y="165">Roles · project access</text>
+<text class="dg-sub" x="480" y="165">User · project access</text>
 </g>
 <g class="dg-node is-external">
 <rect class="dg-mask" x="704" y="80" width="224" height="104" rx="6"/>
@@ -138,8 +136,8 @@
 <rect class="dg-tag" x="44" y="260" width="44" height="16" rx="2"/>
 <text class="dg-tag-text" x="66" y="271">STORE</text>
 <text class="dg-name" x="144" y="296">SQLite state</text>
-<text class="dg-sub" x="144" y="316">Chats · events · queues</text>
-<text class="dg-sub" x="144" y="333">Memories · approvals</text>
+<text class="dg-sub" x="144" y="316">Chats · pins · queues</text>
+<text class="dg-sub" x="144" y="333">Events · memory · approvals</text>
 </g>
 <g class="dg-node is-focal">
 <rect class="dg-mask" x="368" y="248" width="224" height="104" rx="6"/>
@@ -184,7 +182,7 @@
 <text class="dg-tag-text" x="738" y="439">FILES</text>
 <text class="dg-name" x="816" y="464">Project workspace</text>
 <text class="dg-sub" x="816" y="484">Optional git worktrees</text>
-<text class="dg-sub" x="816" y="501">Checkpoints · Changes</text>
+<text class="dg-sub" x="816" y="501">Checkpoints · Git</text>
 </g>
 <line class="dg-rule" x1="32" y1="544" x2="928" y2="544"/>
 <text class="dg-legend" x="32" y="566">Orange: coordination</text>

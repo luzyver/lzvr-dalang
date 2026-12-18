@@ -1,7 +1,8 @@
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
+import { AsyncButton, confirmDialog, Field, Icon, Seg, Switch } from './ui.js';
 import { guarded, isOwner, openSettings, projects, refreshWorkspaceApprovals, route, toast } from './store.js';
 import { copyText } from './code.js';
 import { DatabaseReadChoice, ProjectChoices } from './workspace-connect.js';
@@ -37,11 +38,12 @@ function ClickUpCard() {
     try { setResult({ ok: true, ...(await api('/api/settings/clickup/test', { method: 'POST' })) }); }
     catch (e) { setResult({ ok: false, error: e.message }); }
   };
-  if (s == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (s == null) return html`<${Skeleton} kind="form" rows=${3} label="Loading settings" />`;
   const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
-  return html`<section class="form-card">
-    <strong>ClickUp</strong>
-    <${Field} label="Personal API key" hint="From ClickUp → Settings → Apps. Used for chat, tasks, time tracking and Docs.">
+  return html`<section class="form-section">
+    <header><h2>API access</h2><p>Use your personal key for tasks, messages, time tracking and Docs.</p></header>
+    <div class="form-controls">
+    <${Field} label="Personal API key" hint="Find your key in ClickUp → Settings → Apps.">
       <input type="password" autocomplete="new-password" placeholder=${s.hasApiKey ? 'Key saved' : 'pk_…'} value=${apiKey} onInput=${(e) => setApiKey(e.currentTarget.value)} /><//>
     ${s.hasApiKey && html`<div class="row wrap">
       <${AsyncButton} class="btn sm" onClick=${test}>Test API key<//>
@@ -49,32 +51,41 @@ function ClickUpCard() {
         load(await api('/api/settings/clickup/key', { method: 'DELETE' }));
         setApiKey('');
       })}>Remove API key<//></div>`}
-    <span class="dim small">Connect the same ClickUp account to search Doc content and attach files directly to chat messages.</span>
+    ${result && (result.ok
+      ? html`<p class="small"><${Icon} name="circle-check" /> Connected as <strong>${result.user.username || result.user.email}</strong>,
+          workspace ${result.workspaces.map((w) => `${w.name || 'unnamed'} (${w.id})`).join(', ')}.
+          Time zone ${result.time_zone}.</p>`
+      : html`<div class="form-error" role="alert">${result.error}</div>`)}
+    </div>
+  </section>
+  <section class="form-section">
+    <header><h2>Workspace defaults</h2><p>Choose the workspace and time zone for your messages.</p></header>
+    <div class="field-pair">
+    <${Field} label="Default workspace ID" hint="Optional for a single workspace.">
+      <input class="mono" inputmode="numeric" value=${s.workspaceId} onInput=${set('workspaceId')} placeholder="the connected workspace" /><//>
+    <${Field} label="Time zone" hint="Leave blank to use your profile time zone.">
+      <input list="clickup-zones" value=${s.timeZone} onInput=${set('timeZone')} placeholder="Asia/Jakarta" /><//>
+    <datalist id="clickup-zones">${zones.map((z) => html`<option value=${z} />`)}</datalist>
+    </div>
+  </section>
+  <section class="form-section">
+    <header><h2>Write access</h2><p>This setting applies to all users.</p></header>
+    ${isOwner.value
+      ? html`<label class="check small"><input type="checkbox" checked=${s.send} onChange=${(e) => setS({ ...s, send: e.currentTarget.checked })} />
+          <span>Allow messages and edits to tasks, comments, time entries and Docs. Each action requires approval from the user who requested it.</span></label>`
+      : html`<span class="dim small">${s.send
+          ? 'Sending and changes are allowed by the owner: a chat can ask to send ClickUp messages and to change tasks, comments, time entries and Docs as you; each one waits for your approval.'
+          : 'Sending is not allowed by the owner: the tools only read.'}</span>`}
+  </section>
+  <div class="form-actions"><${AsyncButton} class="btn primary" onClick=${save}>Save changes<//></div>
+  <section class="form-section">
+    <header><h2>ClickUp MCP</h2><p>Connect the same account to search Docs and attach files to chat messages.</p></header>
     <div class="row wrap">
       ${s.connected
         ? html`<span class="small"><${Icon} name="circle-check" /> MCP connected</span>
             <button class="btn ghost danger sm" onClick=${disconnect}><${Icon} name="trash-2" />Disconnect</button>`
         : html`<${AsyncButton} class="btn primary sm" icon="external-link" onClick=${connect}>Connect ClickUp MCP<//>
             <span class="dim small">Opens ClickUp's sign-in, where you choose the workspace to allow.</span>`}
-    </div>
-    ${result && (result.ok
-      ? html`<p class="small"><${Icon} name="circle-check" /> Connected as <strong>${result.user.username || result.user.email}</strong>,
-          workspace ${result.workspaces.map((w) => `${w.name || 'unnamed'} (${w.id})`).join(', ')}.
-          Time zone ${result.time_zone}.</p>`
-      : html`<div class="form-error" role="alert">${result.error}</div>`)}
-    <${Field} label="Default workspace ID" hint="If your API key can access several workspaces, choose the one to use by default.">
-      <input class="mono" inputmode="numeric" value=${s.workspaceId} onInput=${set('workspaceId')} placeholder="the connected workspace" /><//>
-    <${Field} label="Time zone" hint="Message dates and times are given in it. Empty = your ClickUp profile's time zone.">
-      <input list="clickup-zones" value=${s.timeZone} onInput=${set('timeZone')} placeholder="Asia/Jakarta" /><//>
-    <datalist id="clickup-zones">${zones.map((z) => html`<option value=${z} />`)}</datalist>
-    ${isOwner.value
-      ? html`<label class="check small"><input type="checkbox" checked=${s.send} onChange=${(e) => setS({ ...s, send: e.currentTarget.checked })} />
-          Allow sending and changes, for every user: a chat can also ask to send ClickUp messages and to change tasks, comments, time entries and Docs as whoever sent its turn; each one waits for that person's own approval</label>`
-      : html`<span class="dim small">${s.send
-          ? 'Sending and changes are allowed by the owner: a chat can ask to send ClickUp messages and to change tasks, comments, time entries and Docs as you; each one waits for your approval.'
-          : 'Sending is not allowed by the owner: the tools only read.'}</span>`}
-    <div class="row wrap">
-      <${AsyncButton} class="btn primary sm" onClick=${save}>Save<//>
     </div>
   </section>`;
 }
@@ -113,9 +124,10 @@ function ServerForm({ s, template, taken, onSaved, onCancel }) {
     toast(`${name} saved`);
     onSaved(name);
   });
-  return html`<section class="form-card">
-    <strong>${s ? 'Connection' : template.name ? `Add ${template.label}` : 'Add a server'}</strong>
-    ${template?.note && html`<span class="dim small">${template.note}</span>`}
+  return html`<section class="form-section">
+    <header><h2>${s ? 'Connection' : template.name ? `Add ${template.label}` : 'Add a server'}</h2>
+      ${template?.note && html`<p>${template.note}</p>`}</header>
+    <div class="form-controls">
     ${!s && html`<${Field} label="Name" hint="Lowercase letters, digits, - and _. The agent sees its tools as mcp__name.">
       <input class="mono" value=${f.name} onInput=${set('name')} placeholder="context7" /><//>`}
     <${Seg} small label="Transport" value=${f.kind} options=${[['http', 'HTTP'], ['stdio', 'Command (stdio)']]} onChange=${(v) => setF({ ...f, kind: v })} />
@@ -135,6 +147,7 @@ function ServerForm({ s, template, taken, onSaved, onCancel }) {
     <div class="row wrap">
       <${AsyncButton} class="btn primary sm" onClick=${save}>Save<//>
       ${onCancel && html`<button class="btn ghost sm" onClick=${onCancel}>Cancel</button>`}
+    </div>
     </div>
   </section>`;
 }
@@ -168,11 +181,10 @@ function ServerTab({ s, onChange, onRemoved }) {
 function AddTab({ list, onSaved }) {
   const [template, setTemplate] = useState(null);
   if (template) return html`<${ServerForm} key=${template.label} template=${template} taken=${list.map((s) => s.name)} onSaved=${onSaved} onCancel=${() => setTemplate(null)} />`;
-  return html`<section class="form-card">
-    <strong>Add a server</strong>
-    <span class="dim small">Given to Codex and Claude Code turns from their next turn on, read-only projects included.
-      Their tools are approved up front, since a headless run cannot ask.</span>
-    <div class="row wrap">
+  return html`<section class="form-section">
+    <header><h2>Add a server</h2>
+      <p>Tools are pre-approved for Codex and Claude Code from the next turn, including in read-only projects.</p></header>
+    <div class="field-pair">
       ${TEMPLATES.filter((t) => !t.name || !list.some((s) => s.name === t.name)).map((t) => html`
         <button class="btn sm" title=${t.note} onClick=${() => setTemplate(t)}><${Icon} name="plus" />${t.label}</button>`)}
     </div>
@@ -207,6 +219,12 @@ function WorkspaceTokenForm({ status, onConnect }) {
     </div>`;
 }
 
+function jumpToWorkspace(id) {
+  const heading = document.getElementById(id);
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView({ block: 'start' });
+}
+
 function ValidWorkspaceCard({ onPersonal }) {
   const path = '/api/settings/valid-workspace';
   const [status, setStatus] = useState(null);
@@ -239,16 +257,23 @@ function ValidWorkspaceCard({ onPersonal }) {
     })) return;
     setStatus(await api(path, { method: 'PUT', body: { send } }));
   });
-  return html`<section class="form-card">
+  return html`<section class="form-section workspace-settings-group">
+    <header>
     <h2>Valid Workspace</h2>
-    <span class="dim small">Connect your own account at workspace.val.id. Only turns you send use this connection.</span>
+    <p>Connect your own account at workspace.val.id. Only turns you send use this connection.</p>
+    <nav class="row wrap workspace-links" aria-label="Workspace shortcuts">
+      ${isOwner.value && html`<button onClick=${() => jumpToWorkspace('workspace-bot')}>Dalang bot <${Icon} name="chevron-down" /></button>`}
+      <button onClick=${() => jumpToWorkspace('workspace-access')}>Project access <${Icon} name="chevron-down" /></button>
+    </nav>
+    </header>
+    <div class="form-controls">
     ${status && html`
       <div class="row wrap">
         <span role="status">${status.reauthorize ? 'Reconnect to restore your personal connection.' : status.connected
           ? `Connected via ${status.viaToken ? 'token' : 'OAuth'} · ${status.write ? 'Read and write' : 'Read only'}` : 'Not connected'}</span>
         ${status.connected && html`<${AsyncButton} class="btn ghost sm" onClick=${disconnect}>Disconnect<//>`}
       </div>
-      ${status.connected && !status.viaToken && html`<span class="dim small">Reconnecting or switching accounts clears your automation rules.</span>`}
+      ${status.connected && !status.viaToken && html`<span class="small workspace-warning"><${Icon} name="circle-alert" />Reconnecting or switching accounts clears your automation rules.</span>`}
       <div class="row"><${Seg} small label="Connection method" value=${method}
         options=${[['oauth', 'OAuth'], ['token', 'Token']]} onChange=${setMethod} /></div>
       ${method === 'token' ? html`<${WorkspaceTokenForm} key=${status.send} status=${status} onConnect=${connectToken} />`
@@ -263,6 +288,7 @@ function ValidWorkspaceCard({ onPersonal }) {
         <${AsyncButton} class="btn ghost sm" onClick=${toggle}>${status.send ? 'Disable write access for everyone' : 'Allow write access for everyone'}<//>
       </div>`}
     `}
+    </div>
   </section>`;
 }
 
@@ -289,9 +315,12 @@ function WorkspaceBotCard() {
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   });
-  return html`<section class="form-card" aria-label="Dalang bot">
-    <h2>Dalang bot</h2>
-    <span class="dim small">Only the owner can manage this token. Automated jobs run as the requester and the bot replies in the original thread.</span>
+  return html`<section class="form-section workspace-settings-group" aria-label="Dalang bot">
+    <header>
+    <h2 id="workspace-bot" tabindex="-1">Dalang bot</h2>
+    <p>Only the owner can manage this token. Automated jobs run as the requester and the bot replies in the original thread.</p>
+    </header>
+    <div class="form-controls">
     ${error && html`<span role="alert">${error}</span>`}
     ${status && html`
       <span role="status">${status.connected ? 'Bot token saved' : 'No bot token'}</span>
@@ -305,6 +334,7 @@ function WorkspaceBotCard() {
           ${status.connected && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${update('DELETE')}>Remove bot token<//>`}
         </div>`}
     `}
+    </div>
   </section>`;
 }
 
@@ -379,9 +409,12 @@ function WorkspaceRules({ active, disabled, personal }) {
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
   });
-  return html`<section class="form-card" aria-label="My automation rules">
+  return html`<section class="form-section workspace-settings-group" aria-label="My automation rules">
+    <header>
     <h2>My automation rules</h2>
-    <span class="dim small">Rules run verified project tasks without Dalang approval. Query sharing is off by default. A stream-specific rule takes priority, then a project-specific rule.</span>
+    <p>Rules run verified project tasks without Dalang approval. Query sharing is off by default. A stream-specific rule takes priority, then a project-specific rule.</p>
+    </header>
+    <div class="form-controls">
     ${error && html`<div class="form-error" role="alert">${error}</div>`}
     ${rules?.map(rule => {
       const linked = choices.find(p => p.id === rule.project);
@@ -423,6 +456,7 @@ function WorkspaceRules({ active, disabled, personal }) {
           <${AsyncButton} class="btn sm" disabled=${busy || disabled || (!allStreams && (!stream.trim() || stream.trim() === '*')) || (!allProjects && !project)} busyText="Verifying…" onClick=${change()}>Add rule<//>
         </div>`}
     ${disabled && html`<span class="small">Save or undo your project access changes to edit rules.</span>`}
+    </div>
   </section>`;
 }
 
@@ -467,17 +501,21 @@ function WorkspaceInboundCard({ personal }) {
       await refreshWorkspaceApprovals();
     } finally { setBusy(false); }
   });
-  return html`<section class="form-card">
-    <h2>Run Dalang from Workspace</h2>
+  return html`<section class="form-section workspace-settings-group">
+    <header>
+    <h2 id="workspace-access" tabindex="-1">Run Dalang from Workspace</h2>
+    <p>Choose which projects Workspace can reach. Project tasks wait in Approvals unless you enable automation.</p>
+    </header>
+    <div class="form-controls">
     ${!window.isSecureContext ? html`<span class="small" role="status">${hint}</span>`
       : error ? html`<div class="form-error" role="alert">${error}</div>`
-      : !active ? html`<${Spinner} />` : html`
+      : !active ? html`<${Skeleton} kind="form" rows=${1} label="Loading server settings" />` : html`
       <${Field} label="MCP server URL" hint=${active.oauth_url
         ? 'Add this URL in Workspace → Settings → Outside services. Sign in to Dalang and choose projects.'
         : 'Workspace needs OAuth. Set LZVR_ORIGIN to the public HTTPS origin and disable authentication bypass.'}>
         <input class="mono" readonly value=${active.oauth_url || location.origin + '/mcp/workspace'} /><//>
       ${active.kind && html`<strong>${active.kind === 'oauth' ? 'Workspace OAuth connected' : 'Manual token active'}</strong>`}
-      <span class="dim small">Project tasks wait in Approvals unless you enable automation. In Workspace → Outside services, set start_job to Change. Set query to Change only if you enable query sharing.</span>
+      <span class="dim small">In Workspace → Outside services, set start_job to Change. Set query to Change only if you enable query sharing.</span>
       ${active.kind !== 'oauth' && html`<span class="dim small">Manual tokens are for other MCP clients. The Workspace Assistant uses OAuth.</span>`}
       <${ProjectChoices} projects=${projects.value} selected=${selected} disabled=${busy}
         onChange=${ids => { setSelected(ids); setToken(''); }} />
@@ -495,6 +533,7 @@ function WorkspaceInboundCard({ personal }) {
         ${active.kind !== 'oauth' && html`<${AsyncButton} class="btn sm" disabled=${busy || !selected.length} onClick=${change('POST')}>${active.kind ? 'Replace token' : 'Create MCP token'}<//>`}
         ${active.kind && html`<${AsyncButton} class="btn ghost danger sm" disabled=${busy} onClick=${change('DELETE')}>Revoke connection<//>`}
       </div>`}
+    </div>
   </section>
   ${active?.kind && html`<${WorkspaceRules} key=${active.revision + String(personal)} active=${active} disabled=${busy || dirty} personal=${personal} />`}`;
 }
@@ -511,7 +550,7 @@ export function McpSection({ tab }) {
   };
   const load = () => api('/api/settings/mcp-servers').then(setList).catch((e) => toast(e.message, 'err'));
   useEffect(() => { if (owner) load(); }, [owner]);
-  if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (list == null) return html`<${Skeleton} kind="form" rows=${3} label="Loading settings" />`;
   const server = list.find((s) => s.name === tab);
   const current = tab === 'clickup' || tab === 'valid.workspace' || tab === 'add' || server ? tab : 'clickup';
   const tabs = [['clickup', 'ClickUp', true], ['valid.workspace', 'Valid Workspace', true]];

@@ -1,10 +1,13 @@
 // The command palette (Ctrl/⌘ K): jump to a chat, search what was said in every chat, or run an action.
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api, Unauthorized } from './api.js';
-import { Icon, Modal, Spinner } from './ui.js';
-import { convs, newChat, openChat, openSettings, openSqlEditor, openView, projects, route, toggleInspector, ui } from './store.js';
+import { Icon, Modal, PaletteHelp } from './ui.js';
+import { newChat, openChat, openSettings, openSqlEditor, openView, projects, route, toggleInspector, ui } from './store.js';
 import { theme } from './theme.js';
+import { ago, paletteChats } from './inbox.js';
+import { projectMark, projectGlyph } from './project-rail.js';
 import { signOut } from './session.js';
 
 /** `text` with every search word wrapped in <mark>, as vnodes. */
@@ -43,37 +46,46 @@ function actions() {
 
 function Palette() {
   const [q, setQ] = useState('');
-  const [active, setActive] = useState(0);
-  const [hits, setHits] = useState(null); // server matches inside messages, null while none were asked for
-  const [searching, setSearching] = useState(false);
+  const [scope, setScope] = useState('All');
+  const [selected, setSelected] = useState(null);
+  const [response, setResponse] = useState(null);
+  const input = useRef(null);
   const listRef = useRef(null);
   const query = q.trim().toLowerCase();
   const terms = query.split(/\s+/).filter(Boolean);
+  const includes = (group) => scope === 'All' || scope === group;
+  const lookup = includes('Messages') && query.length >= 2 ? query : '';
+  const result = lookup && response?.query === lookup ? response : null;
+  const searching = !!lookup && !result;
+  const reset = () => {
+    setSelected(null);
+    if (listRef.current) listRef.current.scrollTop = 0;
+    input.current?.focus();
+  };
 
   useEffect(() => {
-    setActive(0);
-    if (query.length < 2) { setHits(null); return undefined; }
-    setSearching(true);
+    if (!lookup) { setResponse(null); return undefined; }
     let live = true;
     const t = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(query)}`)
-        .then((r) => { if (live) setHits(r.filter((x) => x.kind !== 'title')); })
-        .catch((e) => { if (live && !(e instanceof Unauthorized)) setHits([]); })
-        .finally(() => { if (live) setSearching(false); });
+      api(`/api/search?q=${encodeURIComponent(lookup)}`)
+        .then((r) => { if (live) setResponse({ query: lookup, hits: r.filter((x) => x.kind !== 'title') }); })
+        .catch((e) => { if (live && !(e instanceof Unauthorized)) setResponse({ query: lookup, error: true }); });
     }, 220);
     return () => { live = false; clearTimeout(t); };
-  }, [query]);
+  }, [lookup]);
 
-  const allChats = projects.value.flatMap((p) => (convs.value.get(p.id) || []).map((c) => ({ p, c })));
   const matches = (s) => terms.every((t) => s.toLowerCase().includes(t));
-  const chats = (query ? allChats.filter(({ p, c }) => matches(`${p.name} ${c.title || 'New chat'}`)) : allChats).slice(0, query ? 20 : 8);
-  const acts = query ? actions().filter((a) => matches(a.label)) : actions().slice(0, 6);
+  const chats = includes('Chats') ? paletteChats(terms, query ? 20 : scope === 'All' ? 5 : 30) : [];
+  const acts = !includes('Actions') ? [] : !query && scope === 'All' ? actions().slice(0, 4) : actions().filter((a) => matches(a.label));
   const groups = [
-    ['Chats', chats.map(({ p, c }) => ({ key: `c${c.id}`, icon: c.worktree ? 'git-branch' : 'message-square', title: c.title || 'New chat', sub: p.name, dot: c.status, run: () => openChat(c.id) }))],
-    ['Messages', (hits || []).map((x, i) => ({ key: `h${i}`, icon: x.kind === 'prompt' ? 'user' : 'bot', title: x.title || 'New chat', sub: x.project, snippet: x.text, run: () => openChat(x.conversation_id, x.event_id) }))],
+    [query ? 'Chats' : 'Recent chats', chats.map(({ project, conv: c, at }) => ({ key: `c${c.id}`, project, at, title: c.title || 'New chat', dot: c.status,
+      icon: c.worktree ? 'git-branch' : c.parent ? 'bot' : null, run: () => openChat(c.id) }))],
+    ['Messages', (result?.hits || []).map((x) => ({ key: `h${x.conversation_id}-${x.event_id}`, icon: x.kind === 'prompt' ? 'user' : 'bot',
+      title: x.title || 'New chat', project: projects.value.find(p => p.id === x.project_id) || { id: x.project_id, name: x.project }, at: x.created_at, snippet: x.text, run: () => openChat(x.conversation_id, x.event_id) }))],
     ['Actions', acts.map((a) => ({ key: a.id, icon: a.icon, title: a.label, run: a.run }))],
   ].filter(([, items]) => items.length);
   const flat = groups.flatMap(([, items]) => items);
+  const active = Math.max(0, flat.findIndex((item) => item.key === selected));
   const pick = (it) => { ui.palette.value = false; it.run(); };
 
   useEffect(() => {
@@ -81,9 +93,10 @@ function Palette() {
   }, [active]);
 
   const onKey = (e) => {
+    if (e.isComposing) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      if (flat.length) setActive((a) => (a + (e.key === 'ArrowDown' ? 1 : -1) + flat.length) % flat.length);
+      if (flat.length) setSelected(flat[(active + (e.key === 'ArrowDown' ? 1 : -1) + flat.length) % flat.length].key);
     } else if (e.key === 'Enter' && flat[active]) {
       e.preventDefault();
       pick(flat[active]);
@@ -94,24 +107,39 @@ function Palette() {
   return html`<div class="palette-body">
     <div class="palette-input">
       <${Icon} name="search" />
-      <input autofocus value=${q} placeholder="Search chats and messages, or type a command…" aria-label="Search" onInput=${(e) => setQ(e.currentTarget.value)} onKeyDown=${onKey} />
-      ${searching ? html`<${Spinner} />` : html`<kbd>Esc</kbd>`}
+      <input ref=${input} autofocus value=${q} maxlength="200" placeholder=${scope === 'All' ? 'Search across projects…' : `Search ${scope.toLowerCase()}…`} aria-label="Search" role="combobox" aria-expanded="true"
+        aria-controls="search-options" aria-activedescendant=${flat[active] && `search-item-${active}`}
+        onInput=${(e) => { setQ(e.currentTarget.value); reset(); }} onKeyDown=${onKey} />
+      ${q && html`<button class="icon-btn" aria-label="Clear search" title="Clear search" onClick=${() => { setQ(''); reset(); }}><${Icon} name="circle-x" /></button>`}
+      <button class="icon-btn" aria-label="Close" onClick=${() => { ui.palette.value = false; }}><${Icon} name="x" /></button>
     </div>
-    <div class="palette-list" ref=${listRef} role="listbox">
-      ${groups.map(([label, items]) => html`<div class="group-label">${label}</div>
+    <div class="search-filters" role="group" aria-label="Search in">
+      ${['All', 'Chats', 'Messages', 'Actions'].map((name) => html`<button aria-pressed=${scope === name}
+        onClick=${() => { setScope(name); reset(); }}>${name}</button>`)}
+    </div>
+    <div class="palette-list" ref=${listRef} role="listbox" id="search-options" aria-label="Search results">
+      ${groups.map(([label, items]) => html`${scope === 'All' && html`<div class="group-label">${label}</div>`}
         ${items.map((it) => {
           n++;
           const i = n;
-          return html`<button key=${it.key} role="option" aria-selected=${i === active} class=${cx('palette-item', i === active && 'active')}
-            onMouseMove=${() => { if (i !== active) setActive(i); }} onClick=${() => pick(it)}>
-            ${it.dot ? html`<span class=${cx('dot', it.dot)}></span>` : html`<${Icon} name=${it.icon} />`}
+          return html`<button key=${it.key} role="option" id=${`search-item-${i}`} tabIndex="-1" aria-selected=${i === active} class=${cx('palette-item', i === active && 'active')}
+            onMouseMove=${() => { if (i !== active) setSelected(it.key); }} onClick=${() => pick(it)}>
+            ${it.project ? html`<span class=${projectMark(it.project.id)} aria-hidden="true">${projectGlyph(it.project)}</span>` : html`<${Icon} name=${it.icon} />`}
             <div class="palette-text"><strong>${marked(it.title, terms)}</strong>
-              ${(it.snippet || it.sub) && html`<span class="dim small">${it.sub}${it.snippet && html` · ${marked(it.snippet, terms)}`}</span>`}</div>
-            ${i === active && html`<kbd>↵</kbd>`}
+              ${it.project && html`<span class="search-context">
+                ${it.icon && html`<${Icon} name=${it.icon} class="tiny" />`}
+                <span>${marked(it.project.name, terms)}</span>
+                ${(it.dot === 'running' || it.dot === 'failed') && html`<span class=${cx('dot', it.dot)} title=${it.dot}></span>`}
+              </span>`}
+              ${it.snippet && html`<span class="search-snippet">${marked(it.snippet, terms)}</span>`}</div>
+            ${it.at && html`<span class="search-time">${ago(it.at)}</span>`}
           </button>`;
         })}`)}
-      ${!flat.length && html`<div class="palette-empty">${searching ? 'Searching…' : 'Nothing found.'}</div>`}
     </div>
+    ${searching && html`<${Skeleton} kind="compact" rows=${2} label="Searching messages" />`}
+    ${!searching && (!flat.length || result?.error) && html`<div class="palette-empty" role="status">${result?.error ? 'Message search failed. Try again.'
+      : scope === 'Messages' && !lookup ? 'Type at least two characters to search messages.' : 'No results. Try a different search.'}</div>`}
+    <${PaletteHelp} />
   </div>`;
 }
 
@@ -123,5 +151,5 @@ export function CommandPalette() {
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
   }, []);
-  return html`<${Modal} open=${ui.palette.value} label="Command palette" class="palette" onClose=${() => { ui.palette.value = false; }}><${Palette} /><//>`;
+  return html`<${Modal} open=${ui.palette.value} label="Command palette" class="palette search-dialog" onClose=${() => { ui.palette.value = false; }}><${Palette} /><//>`;
 }

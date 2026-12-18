@@ -14,7 +14,7 @@ def stamp(minutes=0):
 PROJECTS = [
     dict(id="shop", name="Shop API", path="/workspace/shop-api", backend="codex", sandbox="workspace-write", access="all"),
     dict(id="web", name="Storefront", path="/workspace/storefront", backend="claude", sandbox="workspace-write", access="all"),
-    dict(id="ops", name="Operations", path="/workspace/operations", backend="codex", sandbox="workspace-write", access="admin"),
+    dict(id="ops", name="Operations", path="/workspace/operations", backend="codex", sandbox="workspace-write", access="all"),
 ]
 
 
@@ -27,7 +27,7 @@ def conversation(id, project, title, minutes, status="completed", **extra):
 
 
 CHATS = [
-    conversation("pagination", "shop", "Add cursor pagination", 2, worktree=True, branch="feat/cursor-pagination"),
+    conversation("pagination", "shop", "Add cursor pagination", 2, pinned=True, worktree="/workspace/shop-api-pagination", branch="feat/cursor-pagination"),
     conversation("checkout", "shop", "Review checkout validation", 18),
     conversation("search", "web", "Improve product search", 4, "running"),
     conversation("a11y", "web", "Check keyboard navigation", 8),
@@ -95,7 +95,8 @@ FILES = {"src/routes/products.ts": SOURCE, "test/products.test.ts": TEST,
          "src/routes/health.ts": "export const health = () => ({ status: 'ok' });\n"}
 DIFFS = {"src/routes/products.ts": DIFF,
          "test/products.test.ts": "".join("+" + line for line in TEST.splitlines(True))}
-GIT = dict(repo=True, branch="feat/cursor-pagination", hasRemote=True, ahead=0, behind=0,
+GIT = dict(repo=True, branch="feat/cursor-pagination", hasRemote=True,
+           upstream=dict(name="origin/feat/cursor-pagination", ahead=0, behind=0),
            files=[dict(path=p, status=" M" if i == 0 else "??") for i, p in enumerate(DIFFS)],
            head=dict(hash="8f3a2c1", subject="feat: add product category filters", pushed=True))
 CREDENTIALS = dict(author=dict(name="Rani Demo", email="rani@example.com", scope="local"),
@@ -114,7 +115,7 @@ EVENTS = [
     event("item.completed", dict(item=dict(type="command_execution", command="npm test -- products", aggregated_output="12 tests passed", exit_code=0)), 50),
     event("item.completed", dict(item=dict(type="file_change", changes=[dict(path=p, kind="update" if i == 0 else "add", diff=d) for i, (p, d) in enumerate(DIFFS.items())])), 64),
     event("item.completed", dict(item=dict(type="command_execution", command="npm run typecheck && npm test", aggregated_output="Type check passed. 48 tests passed.", exit_code=0)), 85),
-    event("item.completed", dict(item=dict(type="agent_message", text="Cursor pagination is ready.\n\n- `GET /products` accepts `cursor` and `limit` while keeping the category filter.\n- Responses include `nextCursor`; the final page returns `null`.\n- Added coverage for empty results, invalid cursors, and page boundaries.\n\n**Validation:** type check and 48 tests passed.\n\nThe changes are ready for review.")), 100),
+    event("item.completed", dict(item=dict(type="agent_message", text="`GET /products` now accepts `cursor` and `limit` alongside the category filter. The last page returns `nextCursor: null`.\n\n**All 48 tests passed**, including empty results, invalid cursors and page boundaries.")), 100),
     event("turn.completed", dict(usage=dict(input_tokens=18420, output_tokens=1260)), 102),
     event("review.started", dict(round=1, files=len(DIFFS)), 103),
     event("review.passed", dict(round=1), 118),
@@ -150,7 +151,7 @@ RESULT = dict(readOnly=True, results=[dict(sql=QUERY, columns=[dict(name=n, type
 
 def preferences(theme="dark"):
     return {
-        "dalang-theme": theme, "dalang-palette": "iris", "dalang-group-by": '"status"',
+        "dalang-theme": theme, "dalang-palette": "iris", "dalang-group-by": '"project"',
         "dalang-inspector": "true", "dalang-inspector-width": "390",
         "dalang-seen": json.dumps({c["id"]: stamp(60) if c["id"] == "a11y" else c["last_at"] for c in CHATS}),
         "dalang-code-term": "false",
@@ -169,10 +170,14 @@ def response(path, query, method):
     if method != "GET":
         raise KeyError(f"Unexpected mutation: {method} {path}")
     fixed = {
-        "/api/auth/status": dict(bypass=True), "/api/me": dict(id="demo", name="Rani", role="admin"),
+        "/api/auth/status": dict(bypass=True), "/api/me": dict(id="demo", name="Rani", main=False),
         "/api/projects": PROJECTS, "/api/schedules": [], "/api/approvals": [],
+        "/api/clickup/approvals": [], "/api/valid-workspace/approvals": [],
         "/api/db/approvals": [],
-        "/api/ssh/approvals": [dict(id="approval-demo", conv="deploy")],
+        "/api/ssh/approvals": [
+            dict(id="approval-demo", conv="deploy", command="systemctl reload storefront",
+                 host="Staging", sudo=True, status="pending", timeoutMs=30000, created_at=stamp(3)),
+        ],
         "/api/db/connections": [CONNECTION], "/api/db/workspaces": [dict(id="demo", name="Shop workspace", conns=["catalogue"])],
         "/api/db/connections/catalogue/schema": SCHEMA,
         "/api/settings/default-model": dict(model="gpt-6.1"), "/api/settings/default-effort": dict(effort="medium"),

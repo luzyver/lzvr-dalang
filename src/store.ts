@@ -15,6 +15,8 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
   sandbox TEXT NOT NULL DEFAULT 'workspace-write', access TEXT NOT NULL DEFAULT 'all');
+CREATE TABLE IF NOT EXISTS project_icons (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -138,7 +140,7 @@ function workspaceSourceKey(target: WorkspaceJob['target']) {
 const WORKSPACE_JOB_TTL = 7 * 86400_000;
 
 /** `access`: who may open it (see canAccess). `members`: ids of the users it is shared with on top of that (see canOpen). */
-export interface Project { id: string; name: string; path: string; sandbox: string; access: ProjectAccess; members: string[] }
+export interface Project { id: string; name: string; path: string; icon: string; sandbox: string; access: ProjectAccess; members: string[] }
 type ProjectRow = Omit<Project, 'members'> & { members: string };
 const toProject = (r: ProjectRow): Project => ({ ...r, members: JSON.parse(r.members) as string[] });
 export interface TurnSelection { backend: Backend; model: string }
@@ -288,6 +290,15 @@ export class Store {
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
     this.db.exec(SCHEMA);
     this.atomically(() => {
+      if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_pins'").get()) {
+        this.db.exec(`CREATE TABLE conversation_pins (
+          conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+          user_key TEXT NOT NULL, PRIMARY KEY(conversation_id, user_key))`);
+        // The first startup sweep precedes sign-in. Give older browsers time to send their local pins.
+        if (this.db.prepare('SELECT 1 FROM conversations LIMIT 1').get()) {
+          this.setKv('pin_import_until', String(Date.now() + 86_400_000));
+        }
+      }
       // The old grant's project was a cascading FK. Rebuild both tables together, copying ciphertext unchanged.
       const legacy = this.db.prepare("SELECT 1 FROM pragma_table_info('workspace_grants') WHERE name='project'").get();
       if (legacy) {
@@ -347,6 +358,7 @@ export class Store {
     this.dropColumn('projects', 'backend'); // a project no longer has an agent of its own: each chat has one
     this.ensureColumn('projects', 'access', "TEXT NOT NULL DEFAULT 'all'");
     this.ensureColumn('projects', 'members', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('projects', 'icon', "TEXT NOT NULL DEFAULT ''"); // Empty uses initials.
     this.run("UPDATE projects SET access='all' WHERE access='dev'"); // 'dev' (owner, admins and devs) was the same as 'all'
     // Users no longer have a role (every one of them may do what admins could). A project that was for the owner and
     // the admins stays with exactly those people: it becomes one shared with them by name.
@@ -527,6 +539,7 @@ export class Store {
     // Only once a user really went: 'owner' (whose memories are kept under that key) has no row and must not lose them.
     const deleted = Number(this.run('DELETE FROM users WHERE id=?', id).changes) > 0;
     if (deleted) {
+      this.run('DELETE FROM conversation_pins WHERE user_key=?', id);
       this.run('DELETE FROM memories WHERE user_key=?', id); this.run('DELETE FROM push_subs WHERE user_key=?', id);
       for (const p of this.listProjects()) if (p.members.includes(id)) this.setProjectAccess(p.id, p.access, p.members.filter((m) => m !== id));
     }
@@ -868,7 +881,7 @@ export class Store {
   setReview(convId: string, r: ReviewState): void { this.setKv(`review:${convId}`, JSON.stringify(r)); }
 
   createProject(name: string, path: string, sandbox = 'workspace-write', access: ProjectAccess = 'all', members: string[] = []): Project {
-    const p = { id: randomUUID(), name, path, sandbox, access, members };
+    const p = { id: randomUUID(), name, path, icon: '', sandbox, access, members };
     this.run('INSERT INTO projects (id,name,path,sandbox,access,members) VALUES (?,?,?,?,?,?)', p.id, name, path, sandbox, access, JSON.stringify(members));
     return p;
   }
@@ -876,6 +889,20 @@ export class Store {
     const changed = Number(this.run('UPDATE projects SET access=?, members=? WHERE id=?', access, JSON.stringify(members), id).changes) > 0;
     if (changed) this.accessChanged();
     return changed;
+  }
+  projectIcon(id: string): Uint8Array | null {
+    return this.get<{ data: Uint8Array }>('SELECT data FROM project_icons WHERE project_id=?', id)?.data ?? null;
+  }
+  /** Keep image bytes out of the frequently polled project list. Only send a new version on replacement. */
+  updateProjectSettings({ id, name, sandbox, access, members }: Omit<Project, 'path' | 'icon'>, image?: Uint8Array | null): void {
+    this.atomically(() => {
+      const version = image === undefined ? null : image ? 'ico-' + randomUUID() : '';
+      this.run('UPDATE projects SET name=?, icon=COALESCE(?,icon), sandbox=?, access=?, members=? WHERE id=?',
+        name, version, sandbox, access, JSON.stringify(members), id);
+      if (image) this.run('INSERT OR REPLACE INTO project_icons(project_id,data) VALUES (?,?)', id, image);
+      else if (image === null) this.run('DELETE FROM project_icons WHERE project_id=?', id);
+    });
+    this.accessChanged();
   }
   listProjects(): Project[] { return this.all<ProjectRow>('SELECT * FROM projects ORDER BY name').map(toProject); }
   getProject(id: string): Project | null { const r = this.get<ProjectRow>('SELECT * FROM projects WHERE id=?', id); return r ? toProject(r) : null; }
@@ -901,17 +928,29 @@ export class Store {
   listConversations(projectId: string): Conversation[] {
     return this.all(`SELECT c.*, ${TITLE} AS title, ${LAST_AT} AS last_at, ${LAST_TURN} AS last_turn FROM conversations c WHERE project_id=? ORDER BY c.rowid`, projectId);
   }
+  pinnedIds(projectId: string, userKey: string): Set<string> {
+    const rows = this.all<{ id: string }>(`SELECT c.id FROM conversations c JOIN conversation_pins p
+      ON p.conversation_id=c.id WHERE c.project_id=? AND p.user_key=?`, projectId, userKey);
+    return new Set(rows.map(c => c.id));
+  }
+  setPinned(id: string, userKey: string, pinned: boolean): void {
+    this.run(pinned
+      ? 'INSERT OR IGNORE INTO conversation_pins(conversation_id,user_key) VALUES (?,?)'
+      : 'DELETE FROM conversation_pins WHERE conversation_id=? AND user_key=?', id, userKey);
+  }
   /** Roots visible in the archive across all projects, including chats whose parent was removed. */
   chatRootIds(): string[] {
     return this.all<{ id: string }>(`SELECT c.id FROM conversations c
       WHERE c.parent='' OR NOT EXISTS (SELECT 1 FROM conversations p WHERE p.id=c.parent)`).map(c => c.id);
   }
   /** Current family and latest turn state, read together before a retention decision. */
-  archiveFamily(id: string): Conversation[] {
+  archiveFamily(id: string): (Conversation & { has_pin: number })[] {
     return this.all(`WITH RECURSIVE family(id) AS (
       SELECT c.id FROM conversations c WHERE c.id=? AND NOT EXISTS (SELECT 1 FROM conversations p WHERE p.id=c.parent)
       UNION SELECT c.id FROM conversations c JOIN family f ON c.parent=f.id)
-      SELECT c.*, ${LAST_AT} AS last_at, ${LAST_TURN} AS last_turn FROM conversations c JOIN family f ON c.id=f.id
+      SELECT c.*, ${LAST_AT} AS last_at, ${LAST_TURN} AS last_turn,
+        EXISTS(SELECT 1 FROM conversation_pins p WHERE p.conversation_id=c.id) AS has_pin
+      FROM conversations c JOIN family f ON c.id=f.id
       ORDER BY c.id<>?, c.rowid`, id, id);
   }
   /** The sub-agents a chat's agent started (that still exist); its automatic reviewer does not count. */

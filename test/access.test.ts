@@ -27,7 +27,67 @@ async function world() {
   return { t, sari, budi, id, p, names };
 }
 
+// A 1×1 32-bit ICO with one DIB, one pixel and a padded AND mask.
+const ico = Buffer.from('00000100010001010000010020003000000016000000' +
+  '28000000010000000200000001002000' + '00'.repeat(24) + '1188ffff00000000', 'hex');
+
 describe('project access', () => {
+  it('updates project settings together without moving the folder or replacing its chats', async () => {
+    const { t, p, sari, budi, id } = await world();
+    const { id: pid, conv } = p.all!;
+    const original = t.store.getProject(pid)!;
+    const url = `/api/projects/${pid}`;
+    const settings = { name: 'Shop API', sandbox: 'read-only', access: 'owner', members: [id('sari')] };
+    const saved = await call(t, 'PATCH', url, AUTH, { ...settings, name: '  Shop API  ', icon: ico.toString('base64') });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({ ...settings, id: pid, path: original.path });
+    expect(t.store.getProject(pid)).toEqual(saved.json());
+    const iconUrl = `${url}/icon/${saved.json().icon}`;
+    expect(saved.json().icon).toMatch(/^ico-/);
+    expect((await call(t, 'GET', '/api/projects', AUTH)).body).not.toContain(ico.toString('base64'));
+    expect((await call(t, 'GET', iconUrl, sari)).json().data).toBe(ico.toString('base64'));
+    expect((await call(t, 'GET', iconUrl, budi)).statusCode).toBe(404);
+    expect((await call(t, 'GET', `${url}/conversations`, sari)).json()[0].id).toBe(conv);
+    expect((await call(t, 'GET', `${url}/conversations`, budi)).statusCode).toBe(404);
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const replacement = Buffer.concat([ico.subarray(0, 22), png]);
+    replacement.writeUInt32LE(png.length, 14);
+    const replaced = await call(t, 'PATCH', url, sari, { icon: replacement.toString('base64') });
+    expect(replaced.statusCode).toBe(200);
+    expect(replaced.json().icon).not.toBe(saved.json().icon);
+    expect((await call(t, 'GET', iconUrl, AUTH)).statusCode).toBe(404);
+    const newUrl = `${url}/icon/${replaced.json().icon}`;
+    await call(t, 'PATCH', url, sari, { name: settings.name });
+    expect((await call(t, 'GET', newUrl, sari)).json().data).toBe(replacement.toString('base64'));
+    expect((await call(t, 'PATCH', url, sari, { icon: '' })).json()).toEqual({ ...saved.json(), icon: '' });
+    expect((await call(t, 'GET', newUrl, AUTH)).statusCode).toBe(404);
+    expect(t.store.projectIcon(pid)).toBeNull();
+  });
+
+  it('rejects renamed, truncated and oversized icons without saving other fields', async () => {
+    const { t, p } = await world();
+    const pid = p.shared!.id;
+    const badOffset = Buffer.from(ico);
+    badOffset.writeUInt32LE(500, 18);
+    for (const invalid of [Buffer.from('<svg/>'), ico.subarray(0, 22), badOffset, Buffer.concat([ico, Buffer.alloc(512 * 1024)])]) {
+      const res = await call(t, 'PATCH', `/api/projects/${pid}`, AUTH, { icon: invalid.toString('base64'), name: 'Changed' });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(t.store.getProject(pid)).toMatchObject({ name: 'shared', icon: '' });
+  });
+
+  it('rejects invalid edits atomically, including path changes and sandbox changes by a non-owner', async () => {
+    const { t, p, sari } = await world();
+    const pid = p.shared!.id;
+    const before = t.store.getProject(pid);
+    const patch = (data: object, headers = AUTH) => call(t, 'PATCH', `/api/projects/${pid}`, headers, data);
+    for (const field of [{ path: 'elsewhere' }, { name: '   ' }, { name: 'a\nb' }, { icon: '../x' }, { icon: null }, { sandbox: 'none' }]) {
+      expect((await patch({ access: 'all', ...field })).statusCode).toBe(400);
+    }
+    expect((await patch({ name: 'New', sandbox: 'danger-full-access' }, sari)).statusCode).toBe(403);
+    expect(t.store.getProject(pid)).toEqual(before);
+  });
+
   it('defaults to all and lists each project only to who may open it', async () => {
     const { t, sari, budi, names } = await world();
     expect((await call(t, 'POST', '/api/projects', AUTH, { name: 'x', path: 'proj' })).json().access).toBe('all');

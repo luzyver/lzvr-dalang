@@ -12,3 +12,35 @@
 .app.insp-max.no-side { grid-template-columns: 0 0 minmax(0, 1fr); }
 .app.insp-max > .main { visibility: hidden; }
 .app.insp-max .inspector { border-left: 0; }
+
+.app.with-rail {
+  --rail: 68px; --side-w: 342px; --insp-w: var(--preferred-insp-w, 340px); background: var(--bg-side);
+}
+/* A wider column saved on a large display must still leave room for the conversation. */
+@media (min-width: 1281px) {
+  .app.with-rail { --insp-w: clamp(320px, var(--preferred-insp-w, 340px), 100vw - 760px); }
+}
+@media (min-width: 901px) {
+  .app.with-rail { --chat-inset: 12px; }
+  .app.with-rail.no-side { --side-w: var(--rail); grid-template-columns: var(--side-w) minmax(0, 1fr) var(--insp-w); }
+  .app.with-rail.no-side.no-insp { grid-template-columns: var(--rail) minmax(0, 1fr) 0; }
+  .app.with-rail.no-side.insp-max { grid-template-columns: var(--rail) 0 minmax(0, 1fr); }
+  .app.with-rail.no-side .sidebar { visibility: visible; }
+  .app.no-side .chat-index { display: none; }
+  .app.with-rail .chat-drop-zone {
+    margin-block: var(--chat-inset); border-radius: 18px; border: 1px solid var(--line); overflow: hidden;
+  }
+  /* Match the chat frame's top inset and border when Git sits beside it. */
+  .app.with-rail:not(.review-dock, .insp-max) .inspector.review-mode {
+    padding-top: var(--chat-inset); border-top: 1px solid transparent;
+  }
+  .app.with-rail.no-insp .chat-drop-zone, .app.with-rail.review-dock .chat-drop-zone { margin-right: 12px; }
+  .app.with-rail.focus-chat.no-insp { grid-template-columns: 12px minmax(0, 1fr) 0; }
+  .app.with-rail.focus-chat .sidebar, .focus-chat .chat-head .sidebar-toggle { display: none; }
+  .app.with-rail.review-dock {
+    grid-template-columns: var(--side-w) minmax(0, 1fr) 0;
+    grid-template-rows: minmax(0, 1fr) clamp(220px, 36dvh, 460px);
+  }
+  .app.review-dock .sidebar { grid-row: 1 / -1; }
+  .app.review-dock .inspector { grid-area: 2 / 2 / 3 / 4; min-height: 0; border-top: 1px solid var(--line); }
+}

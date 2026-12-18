@@ -246,6 +246,45 @@ describe('conversations and prompts', () => {
     expect(await list()).toContainEqual(expect.objectContaining({ id: conv.id, archived_at: null, restored_at: expect.any(String) }));
   });
 
+  it('saves pins per account and only unpins the person who manually archives', async () => {
+    const t = setupApp();
+    const { conv } = await makeConv(t);
+    const user = await mkUser(t, 'budi');
+    const other = { authorization: `Bearer ${user.token}` };
+    const url = `/api/conversations/${conv.id}`;
+    const pin = (headers: typeof AUTH, pinned: boolean) => t.app.inject({ method: 'PUT', url: url + '/pin', headers, payload: { pinned } });
+    const list = async (headers: typeof AUTH) => (await t.app.inject({ url: `/api/projects/${conv.project_id}/conversations`, headers })).json();
+    expect((await pin(AUTH, true)).statusCode).toBe(204);
+    expect((await pin(AUTH, true)).statusCode).toBe(204);
+    expect((await list(AUTH))[0].pinned).toBe(true);
+    expect((await list(other))[0].pinned).toBe(false);
+    expect((await pin(other, true)).statusCode).toBe(204);
+    expect((await t.app.inject({ method: 'PUT', url: url + '/archive', headers: AUTH, payload: { archived: true } })).statusCode).toBe(204);
+    expect((await list(AUTH))[0].pinned).toBe(false);
+    expect((await list(other))[0].pinned).toBe(true);
+    expect((await pin(other, false)).statusCode).toBe(204);
+    expect((await list(other))[0].pinned).toBe(false);
+    t.store.setProjectAccess(conv.project_id, 'owner', []);
+    expect((await pin(other, true)).statusCode).toBe(404);
+  });
+
+  it('unpins only the visible agents of the person unpinning the parent', async () => {
+    const t = setupApp();
+    const { conv } = await makeConv(t);
+    const other = await mkUser(t, 'budi');
+    const hidden = t.store.createProject('Private', 'private', 'read-only', 'owner');
+    const agent = t.store.createConversation(conv.project_id, 'codex', conv.id);
+    const privateAgent = t.store.createConversation(hidden.id, 'codex', conv.id);
+    for (const id of [agent.id, privateAgent.id]) t.store.setPinned(id, other.id, true);
+    t.store.setPinned(agent.id, 'owner', true);
+    const response = await t.app.inject({ method: 'PUT', url: `/api/conversations/${conv.id}/pin`,
+      headers: { authorization: `Bearer ${other.token}` }, payload: { pinned: false } });
+    expect(response.statusCode).toBe(204);
+    expect(t.store.pinnedIds(conv.project_id, other.id).size).toBe(0);
+    expect(t.store.pinnedIds(hidden.id, other.id).has(privateAgent.id)).toBe(true);
+    expect(t.store.pinnedIds(conv.project_id, 'owner').has(agent.id)).toBe(true);
+  });
+
   it('rejects a stale archive request while the chat family is running or awaiting approval', async () => {
     const t = setupApp();
     const { conv } = await makeConv(t);

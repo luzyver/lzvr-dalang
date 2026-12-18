@@ -16,7 +16,8 @@ from fixtures import NOW, preferences, response
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = ROOT / "public"
 ORIGIN = "http://screenshots.test"
-OUTPUTS = ("hero.png", "diff.png", "code-editor.png", "sql-editor.png", "light-mode.png", "mobile.png")
+OUTPUTS = ("hero.png", "git.png", "diff.png", "approvals.png", "code-editor.png",
+           "sql-editor.png", "light-mode.png", "mobile.png", "sign-in.png")
 
 
 def install_routes(context, failures):
@@ -85,27 +86,22 @@ def image_uri(path):
     return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
 
 
-def compose(browser, desktop, home, chat, output):
+def compose_mobile(browser, left, right, output):
     """Browser-rendered device frames around unchanged UI captures."""
-    context = browser.new_context(viewport=dict(width=1920, height=1160), device_scale_factor=1)
+    context = browser.new_context(viewport=dict(width=940, height=980), device_scale_factor=1)
     page = context.new_page()
     css = """
       * { box-sizing: border-box } body { margin: 0; background: radial-gradient(ellipse at 20% 10%, #39304e, transparent 65%), #17171d; }
-      .desktop { position: absolute; left: 66px; top: 72px; width: 1632px; border: 1px solid #ffffff24; border-radius: 14px; overflow: hidden; box-shadow: 0 30px 90px #0007; }
-      .bar { height: 40px; display: flex; align-items: center; gap: 7px; padding: 0 14px; background: #25252c; color: #a6a6b0; font: 12px Arial, sans-serif; }
-      .bar i { width: 8px; height: 8px; border-radius: 50%; background: #686874; }
-      .bar span { margin: auto; padding-right: 40px; }
       img { display: block; width: 100%; }
-      .phone { position: absolute; border: 7px solid #36363f; border-radius: 36px; overflow: hidden; box-shadow: 0 24px 80px #0008; background: #17171d; }
-      .hero-phone { width: 320px; right: 40px; bottom: 35px; }
+      .phone { position: absolute; width: 404px; top: 50px; border: 7px solid #36363f; border-radius: 36px;
+               overflow: hidden; box-shadow: 0 24px 80px #0008; background: #17171d; }
+      .left { left: 48px; }
+      .right { right: 48px; }
     """
-    page.set_content(f'<style>{css}</style><div class="desktop"><div class="bar"><i></i><i></i><i></i><span>app.example.com · Demo</span></div><img src="{image_uri(desktop)}"></div><div class="phone hero-phone"><img src="{image_uri(home)}"></div>')
+    page.set_content(f'<style>{css}</style><div class="phone left"><img src="{image_uri(left)}"></div>'
+                     f'<div class="phone right"><img src="{image_uri(right)}"></div>')
     page.locator("img").evaluate_all("imgs => Promise.all(imgs.map(i => i.decode()))")
-    screenshot(page, output / "hero.png")
-    page.set_viewport_size(dict(width=940, height=980))
-    page.set_content(f'<style>{css}.phone {{ width: 404px; top: 50px; }} .left {{ left: 48px; }} .right {{ right: 48px; }}</style><div class="phone left"><img src="{image_uri(home)}"></div><div class="phone right"><img src="{image_uri(chat)}"></div>')
-    page.locator("img").evaluate_all("imgs => Promise.all(imgs.map(i => i.decode()))")
-    screenshot(page, output / "mobile.png")
+    screenshot(page, output)
     context.close()
 
 
@@ -118,11 +114,15 @@ def capture(output):
         browser = pw.chromium.launch()
         context, page = new_page(browser, failures)
         page.goto(ORIGIN + "/#c=pagination")
-        ready(page, ".commit-box")
+        ready(page, ".workspace-branch")
         page.get_by_text("Reviewer: no problems found (round 1)", exact=True).wait_for()
-        page.locator('.commit-box textarea').fill("feat: add cursor pagination to products")
-        screenshot(page, scratch / "desktop.png")
-        page.locator('.file').filter(has_text="src/routes/products.ts").click()
+        screenshot(page, staged / "hero.png")
+        page.locator('.workspace-branch').click()
+        ready(page, ".commit-box")
+        page.get_by_label("Commit message", exact=True).fill("feat(products): Add cursor pagination")
+        page.get_by_label("Commit message", exact=True).blur()
+        screenshot(page, staged / "git.png")
+        page.get_by_role("button", name="View diff for src/routes/products.ts", exact=True).click()
         ready(page, ".diff-dialog-body")
         screenshot(page, staged / "diff.png")
         page.goto(ORIGIN + "/code#c=pagination")
@@ -140,20 +140,34 @@ def capture(output):
 
         context, page = new_page(browser, failures, theme="light")
         page.goto(ORIGIN + "/")
-        ready(page, ".overview .usage-line")
+        ready(page, ".overview .ov-accounts button .ov-left")
         screenshot(page, staged / "light-mode.png")
+        page.evaluate("async () => { const {openView} = await import('/js/store.js'); openView('approvals'); }")
+        ready(page, ".request-detail:not([hidden])")
+        screenshot(page, staged / "approvals.png")
         context.close()
 
         context, page = new_page(browser, failures, mobile=True)
         page.goto(ORIGIN + "/")
-        ready(page, ".overview")
+        ready(page, ".mobile-inbox .mobile-row")
         screenshot(page, scratch / "home-mobile.png")
-        page.locator('.ov-row').filter(has_text="Add cursor pagination").click()
+        page.locator('.mobile-inbox .mobile-row').filter(has_text="Add cursor pagination").click()
         ready(page, ".composer")
         page.get_by_text("Reviewer: no problems found (round 1)", exact=True).wait_for()
         screenshot(page, scratch / "chat-mobile.png")
         context.close()
-        compose(browser, scratch / "desktop.png", scratch / "home-mobile.png", scratch / "chat-mobile.png", staged)
+        compose_mobile(browser, scratch / "home-mobile.png", scratch / "chat-mobile.png", staged / "mobile.png")
+
+        context, page = new_page(browser, failures, mobile=True)
+        page.route("**/api/auth/status", lambda route: route.fulfill(json=dict(email=True, bypass=False)))
+        page.goto(ORIGIN + "/")
+        ready(page, '.sign-in-form input[type="email"]')
+        screenshot(page, scratch / "email.png")
+        page.get_by_role("button", name="Access token", exact=True).click()
+        ready(page, '.sign-in-form input[type="password"]')
+        screenshot(page, scratch / "token.png")
+        context.close()
+        compose_mobile(browser, scratch / "email.png", scratch / "token.png", staged / "sign-in.png")
         browser.close()
         if failures:
             raise RuntimeError("Capture validation failed:\n" + "\n".join(sorted(failures)))
@@ -161,7 +175,7 @@ def capture(output):
         output.mkdir(parents=True, exist_ok=True)
         for name in OUTPUTS:
             shutil.copyfile(staged / name, output / name)
-    print("All six captures rendered without browser errors or unhandled requests.")
+    print(f"All {len(OUTPUTS)} captures rendered without browser errors or unhandled requests.")
 
 
 if __name__ == "__main__":

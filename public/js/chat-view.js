@@ -1,25 +1,28 @@
 // An open chat: the header (context, run state, branch), the thread and the composer. Its state lives in `chat`, which
 // the inspector (Changes, Schedules, Info) reads too.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { batch, signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { Icon } from './ui.js';
+import { Icon, Menu, MenuItem } from './ui.js';
+import { projectGlyph, projectMark } from './project-rail.js';
 import {
-  approvals, clickupApprovals, workspaceApprovals, refreshWorkspaceApprovals, dbApprovals, sshApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
+  refreshWorkspaceApprovals, findConv, goHome, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
 } from './store.js';
-import { historyPage, startStream, ThreadModel } from './stream.js';
-import { Block, Live } from './thread.js';
+import { groupTurns, historyPage, startStream, ThreadModel } from './stream.js';
+import { Turn } from './thread.js';
 import { Composer } from './composer.js';
-import { ApprovalCard, ClickUpApprovalCard, WorkspaceApprovalCard, DbApprovalCard, SshApprovalCard } from './approvals.js';
-import { MemoryButton } from './memory.js';
-import { tokens, usageText, usageTitle } from './format.js';
+import { chatRequests, ChatRequest } from './approvals.js';
+import { MemoryModal } from './memory.js';
+import { clock } from './format.js';
 
 /** The open chat, shared with the inspector. `version` goes up whenever the thread model changed. */
 export const chat = {
   id: signal(null),
   conv: signal(null),
   git: signal(null),
+  gitError: signal(''),
   queue: signal([]),
   version: signal(0),
   model: new ThreadModel(),
@@ -88,36 +91,72 @@ export async function refreshQueue(id = chat.id.value) {
   if (chat.id.value === id) chat.queue.value = q;
 }
 export async function refreshGit(id = chat.id.value) {
-  const s = await api(`/api/conversations/${id}/git`);
-  if (chat.id.value !== id) return;
-  chat.git.value = s;
-  autoOpenInspector(id, s?.files?.length);
+  const session = chat.session;
+  const current = () => chat.session === session && chat.id.peek() === id;
+  if (current()) chat.gitError.value = '';
+  try {
+    const s = await api(`/api/conversations/${id}/git`);
+    if (!current()) return;
+    chat.git.value = s;
+    autoOpenInspector(id, s?.files?.length);
+  } catch (e) {
+    if (current() && !chat.git.peek()) chat.gitError.value = e.message;
+    throw e;
+  }
 }
 
 const TURN_END = new Set(['turn.completed', 'turn.failed', 'turn.status', 'process.exit', 'user.prompt']);
 
-const ago = (ms) => {
-  const m = Math.round((Date.now() - ms) / 60000);
-  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
-};
-
-function ChatHead({ project, conv }) {
+function ChatHead({ project, conv, turns, onJump, earlier, mobile }) {
   const c = chat.conv.value || conv;
+  const [memory, setMemory] = useState(false);
+  const focused = ui.chatFocus.value;
+  const branch = chat.git.value?.branch || c?.branch;
+  const prompts = turns.map((t) => t.prompt).filter(Boolean).reverse();
+  useEffect(() => {
+    const small = matchMedia('(max-width: 900px)');
+    const reset = () => { ui.chatFocus.value = false; };
+    const esc = (e) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open], .menu-pop, .mention-pop')) reset();
+    };
+    small.addEventListener('change', reset);
+    addEventListener('keydown', esc);
+    return () => { small.removeEventListener('change', reset); removeEventListener('keydown', esc); reset(); };
+  }, []);
   return html`<header class="chat-head">
-    <button class="icon-btn sidebar-toggle" aria-label="Show sidebar" title="Sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
+    ${mobile ? html`<button class="icon-btn" aria-label="Back to inbox" onClick=${goHome}><${Icon} name="chevron-left" /></button>
+      <button class="mobile-conversation" aria-label=${`Switch chats · ${project?.name || ''} · ${c?.title || 'New chat'}`} onClick=${toggleSidebar}>
+        ${project && html`<span class=${projectMark(project.id)}>${projectGlyph(project)}</span>`}
+        <span class="crumbs"><span class="crumb-title">${c?.title || 'New chat'}</span>
+          <span class="chat-location"><span>${project?.name}</span><${Icon} name="chevron-down" class="tiny" /></span>
+        </span>
+      </button>` : html`<button class="icon-btn sidebar-toggle" aria-label="Show sidebar" title="Sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
     <div class="crumbs">
-      <span class="crumb-project">${project?.name}</span>
-      <${Icon} name="chevron-right" class="tiny dim crumb-sep" />
       <span class="crumb-title" title=${c?.title || 'New chat'}>${c?.title || 'New chat'}</span>
+      ${(branch || project?.name) && html`<span class="chat-location" title=${branch || project.name}>
+        <${Icon} name=${branch ? 'git-branch' : 'folder'} class="tiny" /><span>${branch || project.name}</span>
+      </span>`}
     </div>
-    <div class="spacer"></div>
-    <${MemoryButton} project=${project} />
-    <button class="icon-btn" aria-label="Open code editor" title="Open code editor (new tab): files, editor and terminal" onClick=${() => openCodeEditor(chat.id.value)}><${Icon} name="square-code" /></button>
-    <button class=${cx('icon-btn', ui.inspectorOpen.value && 'on')} aria-label="Inspector" title="Inspector: changes, schedules and info" aria-pressed=${ui.inspectorOpen.value} onClick=${() => toggleInspector()}><${Icon} name="panel-right" /></button>
+    <div class="spacer"></div>`}
+    <${Menu} label="Prompt history" icon="history" class="prompt-history">
+      <div class="menu-label">Jump to prompt</div>
+      ${prompts.map((p) => html`<${MenuItem} key=${p.key} title=${p.text} onClick=${() => onJump(p.eventId)}>
+        <small>${clock(p.at)}</small>${p.text || 'Attachment'}
+      <//>`)}
+      ${!prompts.length && html`<div class="menu-label">No prompts yet</div>`}
+      ${chat.older.value?.more && html`<${MenuItem} icon="arrow-up" disabled=${chat.older.value.loading} onClick=${() => earlier()}>Load earlier turns<//>`}
+    <//>
+    <button class="icon-btn chat-max" aria-label="Focus chat" title=${focused ? 'Restore panels (Esc)' : 'Focus chat'} aria-pressed=${focused} onClick=${() => { ui.chatFocus.value = !focused; }}><${Icon} name=${focused ? 'minimize-2' : 'maximize-2'} /></button>
+    <${Menu} label="Chat tools">
+      ${project && html`<${MenuItem} icon="lightbulb" onClick=${() => setMemory(true)}>Memory<//>`}
+      <${MenuItem} icon="square-code" onClick=${() => openCodeEditor(chat.id.value)}>Open code editor<//>
+    <//>
+    <${MemoryModal} project=${project} open=${memory} onClose=${() => setMemory(false)} />
+    ${!mobile && html`<button class="icon-btn" aria-label="Inspector" title="Workspace · Changes, agents, schedules and chat info" aria-pressed=${!focused && ui.inspectorOpen.value} onClick=${() => toggleInspector(focused || !ui.inspectorOpen.value)}><${Icon} name="panel-right" /></button>`}
   </header>`;
 }
 
-export function ChatView({ id, focusEvent, hidden }) {
+export function ChatView({ id, focusEvent, hidden, mobile }) {
   const found = findConv(id);
   const [files, setFiles] = useState([]);
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -135,10 +174,18 @@ export function ChatView({ id, focusEvent, hidden }) {
     setFiles((current) => [...current, ...dropped]);
   };
   const scroller = useRef(null);
+  const reuse = useRef(null);
+  const jump = (eventId) => {
+    const el = scroller.current?.querySelector(`[data-event="${eventId}"]`);
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView({ block: 'start' });
+    el.querySelector('button')?.focus({ preventScroll: true });
+  };
   const stick = useRef(true); // follow new output while the user is at the bottom
   const pinned = useRef(0); // a search hit was just scrolled to: the replay after it must not scroll it away
   const keep = useRef(null); // earlier turns go in above: where the view was, so it stays put
-  const [hitShown, setHitShown] = useState(false);
+  const hitShown = useRef(null);
   const keepScroll = () => {
     const el = scroller.current;
     if (el) keep.current = { height: el.scrollHeight, top: el.scrollTop };
@@ -150,6 +197,7 @@ export function ChatView({ id, focusEvent, hidden }) {
       chat.id.value = id;
       chat.conv.value = found?.conv || null;
       chat.git.value = null;
+      chat.gitError.value = '';
       chat.queue.value = [];
       chat.model = new ThreadModel();
       chat.older.value = null;
@@ -164,7 +212,7 @@ export function ChatView({ id, focusEvent, hidden }) {
   const session = chat.session;
   useEffect(() => {
     stick.current = true;
-    setHitShown(false);
+    hitShown.current = null;
     let frame = 0;
     let pending = [];
     let stop = () => {};
@@ -176,7 +224,10 @@ export function ChatView({ id, focusEvent, hidden }) {
       if (!current()) return;
       const events = pending;
       pending = [];
-      chat.events.push(...events);
+      // Rebuilding after pagination needs each command start and finish, not every intermediate log snapshot.
+      for (const event of events) {
+        if (event.type !== 'item.updated' || event.data?.item?.type !== 'command_execution') chat.events.push(event);
+      }
       chat.model.apply(events);
       chat.version.value++;
       if (events.some((e) => TURN_END.has(e.type))) {
@@ -222,7 +273,6 @@ export function ChatView({ id, focusEvent, hidden }) {
   // A search hit in this chat, before the turns loaded: load back to it.
   useEffect(() => {
     if (!focusEvent) return;
-    setHitShown(false);
     const o = chat.older.peek();
     if (!o || o.loading) { chat.focus = focusEvent; return; } // a page is on its way: on from it once it is in
     if (chat.first && Number(focusEvent) < chat.first) earlier(focusEvent);
@@ -234,19 +284,30 @@ export function ChatView({ id, focusEvent, hidden }) {
     if (!el || hidden) return;
     const kept = keep.current;
     keep.current = null;
-    if (focusEvent && !hitShown) {
+    if (!focusEvent) hitShown.current = null;
+    if (focusEvent && hitShown.current !== focusEvent) {
       const hit = el.querySelector(`[data-event="${focusEvent}"]`);
       if (hit) {
         hit.scrollIntoView({ block: 'center' });
         pinned.current = Date.now() + 2000;
         stick.current = false;
-        setHitShown(true);
+        hitShown.current = focusEvent;
         return;
       }
     }
     if (kept) { el.scrollTop = kept.top + el.scrollHeight - kept.height; return; }
     if (stick.current && Date.now() > pinned.current) el.scrollTop = el.scrollHeight;
-  }, [version, hidden]);
+  }, [version, hidden, focusEvent]);
+
+  // The queue, attachments and growing draft can shrink the viewport after the events have painted.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const observer = new ResizeObserver(() => {
+      if (stick.current && el.clientHeight && Date.now() > pinned.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const onScroll = (e) => {
     const el = e.currentTarget;
@@ -257,39 +318,32 @@ export function ChatView({ id, focusEvent, hidden }) {
   const model = chat.model;
   const conv = chat.conv.value || found?.conv;
   const running = conv?.status === 'running';
-  const lastSteps = model.blocks.length && model.blocks[model.blocks.length - 1].type === 'steps' ? model.blocks[model.blocks.length - 1] : null;
-  const waiting = approvals.value.filter((a) => a.to_conv === id);
-  const writes = dbApprovals.value.filter((a) => a.conv === id);
-  const commands = sshApprovals.value.filter((a) => a.conv === id);
-  const clickups = clickupApprovals.value.filter((a) => a.conv === id);
+  const turns = groupTurns(model.blocks);
+  if (chat.older.value && running && !turns.length) turns.push({ key: 'starting', history: [], notes: [] });
+  const requests = chatRequests(id);
   const older = chat.older.value;
 
-  return html`<main class="main chat-drop-zone" hidden=${hidden} onDragOver=${onDragOver} onDrop=${onDrop}
+  return html`<main class="main chat-drop-zone" hidden=${hidden} inert=${mobile && ui.inspectorOpen.value} onDragOver=${onDragOver} onDrop=${onDrop}
     onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDraggingFiles(false); }}>
     ${draggingFiles && html`<div class="file-drop-hint"><span>Drop files to attach</span></div>`}
-    <${ChatHead} project=${found?.project} conv=${found?.conv} />
+    <${ChatHead} mobile=${mobile} turns=${turns} onJump=${jump} earlier=${earlier} project=${found?.project} conv=${found?.conv} />
     <div class="thread" ref=${scroller} onScroll=${onScroll}>
       <div class="thread-inner">
+        ${!older && !model.blocks.length && html`<${Skeleton} kind="chat" label="Loading chat history" />`}
         ${older?.more && html`<button class="btn sm thread-earlier" disabled=${older.loading} onClick=${() => earlier()}>
-          ${older.loading ? html`<${Icon} name="loader-circle" spin />Loading earlier turns…` : html`<${Icon} name="arrow-up" />Load earlier turns`}</button>`}
-        ${older && !model.blocks.length && !running && html`<div class="thread-empty">
+          ${older.loading ? html`<${Skeleton} kind="line" label="Loading earlier turns" />` : html`<${Icon} name="arrow-up" />Load earlier turns`}</button>`}
+        ${older && !model.blocks.length && !running && !requests.length && html`<div class="thread-empty">
           <div class="empty-icon"><${Icon} name="message-square" /></div>
           <strong>Start the conversation</strong>
           <span class="dim">${found?.project?.name}: the agent works in ${conv?.worktree ? `its own worktree on ${conv.branch}` : 'the project folder'}.</span>
         </div>`}
-        ${model.blocks.map((b) => html`<${Block} key=${b.key} b=${b} v=${b.v} hit=${focusEvent != null && b.eventId === focusEvent} active=${running && b === lastSteps && !b.done} root=${conv?.worktree || found?.project?.path} conversationId=${conv?.id} />`)}
-        ${waiting.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} />`)}
-        ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} />`)}
-        ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} />`)}
-        ${workspaceApprovals.value.filter(a => a.conv === id).map(a => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} />`)}
-        ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} />`)}
-        ${running && html`<${Live} live=${model.live} since=${model.startedAt} />`}
+        ${turns.map((turn) => html`<${Turn} key=${turn.key} turn=${turn} version=${turn.answer?.v}
+          focusEvent=${focusEvent} active=${running && turn === turns.at(-1) ? model : null}
+          backend=${conv?.backend} root=${conv?.worktree || found?.project?.path} conversationId=${id}
+          onReuse=${(text) => reuse.current?.(text)} />`)}
+        ${requests.map(row => html`<${ChatRequest} key=${row.key} row=${row} />`)}
       </div>
     </div>
-    ${(conv?.token_usage || conv?.context_usage) && html`<div class="chat-usage" aria-label="Chat token usage">
-      ${conv?.context_usage && html`<span title="Context in the last model request, including its output. Separate from accumulated token usage.">Context ${tokens(conv.context_usage.tokens)}${conv.context_usage.window ? ` / ${tokens(conv.context_usage.window)}` : ''}</span>`}
-      ${conv?.token_usage && html`<span title=${`Reported usage across all agent sessions in this chat\n${usageTitle(conv.token_usage)}`}>Chat total ${usageText(conv.token_usage)}</span>`}
-    </div>`}
-    <${Composer} files=${files} setFiles=${setFiles} id=${id} project=${found?.project} />
+    <${Composer} reuse=${reuse} files=${files} setFiles=${setFiles} id=${id} />
   </main>`;
 }

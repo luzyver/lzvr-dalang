@@ -59,10 +59,20 @@ function compactItem(item: Item): Item {
 
 /**
  * An event's payload as the panel's thread gets it: long tool output cut, and null for an event the thread does not
- * use (item.updated, which repeats an item while it runs).
+ * use. The panel follows plans and a short tail of live output. History never replays those log snapshots.
  */
-export function compactPayload(type: string, payload: string): string | null {
-  if (type === 'item.updated') return null;
+export function compactPayload(type: string, payload: string, view?: 'history' | 'stream'): string | null {
+  if (type === 'item.updated') {
+    if (!view || (view === 'history' && !payload.includes('"todo_list"'))) return null;
+    try {
+      const { item } = JSON.parse(payload) as { item?: Item };
+      if (item?.type === 'todo_list') return payload;
+      if (view === 'stream' && item?.type === 'command_execution' && item.id != null && typeof item.aggregated_output === 'string') {
+        return JSON.stringify({ item: { id: item.id, type: item.type, aggregated_output: item.aggregated_output.slice(-1000) } });
+      }
+    } catch { /* malformed update */ }
+    return null;
+  }
   if (payload.length <= CUT * 2 || (type !== 'item.completed' && type !== 'item.started')) return payload;
   let ev: { item?: unknown };
   try { ev = JSON.parse(payload) as { item?: unknown }; } catch { return payload; }

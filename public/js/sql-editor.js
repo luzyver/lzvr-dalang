@@ -2,15 +2,18 @@
 // their tables on the left, query consoles as tabs in the middle, results below (DataGrip's layout, kept as quiet as
 // the code editor). Connections are added and changed here, including whether agents may use them. The result grid lives in
 // sql-grid.js, "Ask the agent" in sql-ask.js.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { batch, signal } from '../vendor/signals.js';
 import * as cm from '../vendor/code/editor.js';
 import { html, cx } from './lib.js';
+import { placePopup } from './popup.js';
 import { api, downloadFile } from './api.js';
-import { AsyncButton, confirmDialog, ContextMenu, DRIVERS, Empty, ENGINE_ICONS, EngineIcon, Field, Icon, Logo, Menu, MenuItem, Modal, Resizer, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, ContextMenu, DRIVERS, Empty, ENGINE_ICONS, EngineIcon, Field, Icon, Logo, Menu, MenuItem, Modal, Resizer, Seg, BusyDots } from './ui.js';
 import { guarded, isOwner, toast } from './store.js';
 import { copyText } from './code.js';
 import { createState, EditorView } from './code-mirror.js';
+import { plural } from './format.js';
 import { ResultGrid } from './sql-grid.js';
 import { AskAgent, contextFor } from './sql-ask.js';
 import { download, FORMATS, safeFileName } from './sql-export.js';
@@ -77,6 +80,7 @@ const sq = {
   unsafe: signal(null),
   /** the results fill the page (the console hides) */
   resMax: signal(false),
+  showResults: signal(true),
   /** the workspaces ({ id, name, conns }) and the one shown; each has its own consoles */
   workspaces: signal(null),
   ws: signal(null),
@@ -258,6 +262,7 @@ function openWorkspace(id) {
   const w = list.find((x) => x.id === id) || list[0];
   if (!w) return;
   if (sq.ws.value === w.id && sq.consoles.value.length) return;
+  if (sq.resMax.value) toggleResMax(false);
   persistNow();
   let saved = pref(consolesKey(w.id), null);
   // Consoles from before workspaces existed go to the first workspace opened.
@@ -684,6 +689,7 @@ async function run(all, script, confirmed = false) {
   const t0 = Date.now();
   const before = sq.runs.value.get(c.id);
   setRun(c.id, { running: true, at: t0, script: sql });
+  sq.showResults.value = true;
   if (mobile()) sq.pane.value = 'terminal';
   const note = (ok, rows) => remember({ sql: sql.trim(), connId: conn.id, database: db, ws: sq.ws.value, at: t0, ms: Date.now() - t0, ok, rows });
   try {
@@ -890,7 +896,7 @@ function DownloadDialog({ format, result, ctx, name, all }) {
     ? `All rows: the statement runs again (read-only, up to 30 minutes) and the browser saves the file as it comes.${['mongodb', 'redis'].includes(ctx.driver) ? ' MongoDB and Redis downloads support up to 1 000 000 rows.' : ''}${format.id === 'xlsx' ? ' Excel holds at most 1 048 575 data rows.' : ''}`
     : `${result.rows.length} displayed row${result.rows.length === 1 ? '' : 's'}.${result.truncated && !all ? ' Only the displayed rows can be downloaded for this query.' : ''}`;
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Download ${format.label.replace(/ \(.*/, '')}</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
+    <div class="dialog-head"><h2><${Icon} name="arrow-down-to-line" /><span>Download ${format.label.replace(/ \(.*/, '')}</span></h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
     ${all && html`<${Seg} small label="Rows to download" value=${scope} options=${[['all', 'All rows'], ['shown', 'Displayed rows']]} onChange=${(v) => { if (!busy) setScope(v); }} />`}
     <${Field} label="File name" hint=${`${hint} Characters a file name cannot hold become _.`}>
       <div class="sql-file-name">
@@ -900,7 +906,7 @@ function DownloadDialog({ format, result, ctx, name, all }) {
       </div><//>
     <div class="row end">
       <button class="btn" onClick=${close}>Cancel</button>
-      <button class="btn primary" disabled=${!safeFileName(file) || busy} onClick=${go}>${busy ? html`<${Spinner} />Running the query…` : html`<${Icon} name="arrow-down-to-line" />Download`}</button>
+      <button class="btn primary" disabled=${!safeFileName(file) || busy} onClick=${go}>${busy ? html`<${BusyDots} />Running the query…` : html`<${Icon} name="arrow-down-to-line" />Download`}</button>
     </div>
   </div>`;
 }
@@ -934,6 +940,8 @@ function tabLabel(t) {
  * the page). Ctrl+Shift+' (JetBrains' key for it); Esc, or leaving full screen, comes back.
  */
 function toggleResMax(on = !sq.resMax.value) {
+  if (on && (mobile() || !activeConsole())) return;
+  if (on) sq.showResults.value = true;
   sq.resMax.value = on;
   if (on && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   if (!on && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
@@ -946,11 +954,17 @@ const MaxButton = () => html`<button class="icon-btn xs hide-mobile" aria-presse
 function Results() {
   const c = activeConsole();
   const r = c && sq.runs.value.get(c.id);
-  if (!c) return html`<div class="sql-results"><div class="term-empty dim small">No console open.</div></div>`;
+  const tabsRef = useActiveTab(r?.active, c?.id);
+  if (!c) return html`<div class="sql-results"><div class="term-empty">
+    <button class="btn" onClick=${() => { sq.pane.value = 'editor'; }}>Go to Query</button></div></div>`;
   const tabs = r?.tabs || [];
   if (!r || (!r.running && !tabs.length && !r.error)) {
-    return html`<div class="sql-results"><div class="term-empty dim small">
-      <span>Run a statement with <kbd>Ctrl</kbd> <kbd>Enter</kbd>, or the whole console with <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Enter</kbd>.</span></div></div>`;
+    return html`<div class="sql-results">
+      <div class="pane-head term-head"><span class="pane-title">Results</span><div class="spacer"></div><${MaxButton} /></div>
+      <div class="sql-empty-result"><${Icon} name="table" /><strong>Run a query to see results</strong>
+        <span class="hide-mobile">Use <kbd>Ctrl</kbd> <kbd>Enter</kbd> for the selection or current statement.</span>
+        <button class="btn sm" onClick=${() => { sq.pane.value = 'editor'; }}>Go to Query</button>
+      </div></div>`;
   }
   const onError = r.active === 'err' && !!r.error;
   const tab = onError ? null : tabs.find((t) => t.key === r.active) || tabs.at(-1);
@@ -961,22 +975,24 @@ function Results() {
   const close = (e, key) => { e.stopPropagation(); closeTab(c, key); };
   return html`<div class="sql-results">
     <div class="pane-head term-head">
-      <div class="term-tabs">
-        ${tabs.map((t) => html`<div key=${t.key} class=${cx('term-tab', t === tab && 'active')} title=${t.result?.sql ?? t.output.map((o) => o.sql).join(';\n')}
+      <div class="term-tabs" role="tablist" aria-label="Results" ref=${tabsRef}>
+        ${!tabs.length && !r.error && html`<span class="pane-title">Results</span>`}
+        ${tabs.map((t) => html`<div key=${t.key} ...${tabProps(t === tab)} class=${cx('term-tab', t === tab && 'active')} title=${t.result?.sql ?? t.output.map((o) => o.sql).join(';\n')}
           onClick=${() => pick(t.key)} onAuxClick=${(e) => { if (e.button === 1) close(e, t.key); }}>
           <${Icon} name=${t.output ? 'check' : 'table'} /><span>${tabLabel(t)}</span>
           <button class="icon-btn xs term-tab-close" aria-label=${`Close ${tabLabel(t)}`} onClick=${(e) => close(e, t.key)}><${Icon} name="x" /></button></div>`)}
-        ${r.error && html`<div class=${cx('term-tab err', onError && 'active')} onClick=${() => pick('err')}><${Icon} name="circle-alert" />
+        ${r.error && html`<div ...${tabProps(onError)} class=${cx('term-tab err', onError && 'active')} onClick=${() => pick('err')}><${Icon} name="circle-alert" />
           <span>${r.error.done ? `${r.error.index + 1} · ` : ''}Error</span>
           <button class="icon-btn xs term-tab-close" aria-label="Close the error" onClick=${(e) => close(e, 'err')}><${Icon} name="x" /></button></div>`}
       </div>
       <div class="spacer"></div>
-      <${MaxButton} />
-      ${r.running && html`<span class="dim small row"><${Spinner} /> Running…</span>
+      ${r.running && html`<span class="dim small row"><${BusyDots} /> Running…</span>
         <button class="btn sm" onClick=${cancelRun}><${Icon} name="square" />Cancel</button>`}
-      ${!r.running && (tab || onError) && html`<button class="btn ghost sm" title="Send this query and its error or result to an agent" onClick=${askAboutRun}><${Icon} name="bot" />Ask the agent</button>`}
+      ${!r.running && (tab || onError) && html`<button class="btn ghost sm sql-ask" aria-label="Ask the agent" title="Send this query and its error or result to an agent" onClick=${askAboutRun}><${Icon} name="bot" /><span>Ask the agent</span></button>`}
       ${shown && !r.running && html`<${ExportMenus} result=${shown} tab=${tab} conn=${conn} c=${c} />`}
+      <${MaxButton} />
     </div>
+    ${r.running && !tab && !onError && html`<${Skeleton} kind="sqlRows" rows=${10} label="Running query" />`}
     ${onError && html`<div class="sql-error" role="alert"><${Icon} name="circle-alert" /><div>
       ${r.error.done > 0 && html`<div class="small dim">Statement ${r.error.index + 1} failed; the ${r.error.done} before it ran.</div>`}
       <pre>${r.error.message}</pre></div></div>`}
@@ -987,10 +1003,10 @@ function Results() {
       onQuery=${(q) => requery(c, tab.key, meta, q)} onSubmit=${(edits) => submitEdits(c, tab.key, meta, edits)}
       onPreview=${(edits) => previewEdits(c, meta, edits)} />`}
     ${shown && html`<div class="sql-foot small dim">
-      <span>${summary(shown)} · ${shown.ms} ms</span>
+      <span class="sql-summary"><${Icon} name="circle-check" class="tiny ok" />${summary(shown)} · ${shown.ms} ms</span>
+      ${r.readOnly && html`<span class=${!sq.resMax.value && conn?.readOnly ? 'sql-result-readonly' : ''}><${Icon} name="eye" class="tiny" />Read-only</span>`}
       ${shown.note && html`<span>${shown.note}</span>`}
       ${shown.truncated && html`<span class="warn">Only the first ${shown.rows.length} rows (the row limit).</span>`}
-      ${r.readOnly && html`<span><${Icon} name="eye" class="tiny" /> read-only connection</span>`}
       ${meta && !conn?.readOnly && html`<span><${Icon} name="pencil" class="tiny" /> ${meta.table}: click a cell to see or edit it</span>`}
       ${meta && html`<div class="sql-ran"><span class="mono">${shown.sql}</span>
         <button class="icon-btn xs" title="Copy the query that read these rows" aria-label="Copy the query" onClick=${() => copyText(shown.sql, 'query copied')}><${Icon} name="copy" /></button></div>`}
@@ -1137,7 +1153,7 @@ function Tables({ conn, db, depth }) {
   const s = sq.schemas.value.get(skey(conn.id, db));
   useEffect(() => { loadSchema(conn.id, db); }, [conn.id, db]);
   if (s?.error) return note(depth - 1, 'err', s.error);
-  if (!s?.data) return s?.loading ? note(depth - 1, 'dim', 'Loading…') : null;
+  if (!s?.data) return html`<${Skeleton} kind="explorer" rows=${4} mode=${depth} label="Loading tables" />`;
   const schemas = s.data.schemas;
   if (!schemas.length) return note(depth - 1, 'dim', 'No tables.');
   if (schemas.length === 1 && !schemas[0].loaded) loadColumns(conn.id, db, schemas[0].name);
@@ -1151,7 +1167,7 @@ function Databases({ conn }) {
   const d = sq.dbs.value.get(conn.id);
   useEffect(() => { loadDatabases(conn.id); }, [conn.id]);
   if (d?.error) return note(0, 'err', d.error);
-  if (!d?.list) return note(0, 'dim', 'Loading…');
+  if (!d?.list) return html`<${Skeleton} kind="explorer" rows=${3} mode=${1} label="Loading databases" />`;
   return d.list.map((name) => html`<${DbNode} key=${name} conn=${conn} name=${name} />`);
 }
 
@@ -1167,7 +1183,7 @@ function DbNode({ conn, name }) {
       <${Icon} name="database" class="tree-icon" /><span class="tree-name">${name}</span>
       ${!db && html`<span class="sql-type">default</span>`}
       ${open && s?.at && !s.loading && html`<span class="sql-read" title="When its tables were read; Refresh reads them again">${readAgo(s.at)}</span>`}
-      ${s?.loading && html`<${Spinner} class="tiny" />`}
+      ${s?.loading && html`<${Skeleton} kind="line" />`}
       <${More} label="Database options" items=${dbItems(conn, name)} />
     </div>
     ${open && html`<${Tables} conn=${conn} db=${db} depth=${2} />`}
@@ -1181,14 +1197,14 @@ function ConnNode({ conn }) {
   const readAt = multi(conn) ? sq.dbs.value.get(conn.id)?.at : sq.schemas.value.get(skey(conn.id))?.at;
   const where = conn.driver === 'sqlite' ? conn.file : `${conn.host}:${conn.port}/${multi(conn) ? '*' : conn.database}`;
   return html`<div>
-    <div class="tree-row" data-node=${key} style=${{ '--depth': 0 }} aria-expanded=${open} onClick=${() => toggleOpen(key)}
+    <div class=${cx('tree-row sql-source', activeConsole()?.connId === conn.id && 'selected')} data-node=${key} style=${{ '--depth': 0 }} aria-expanded=${open} onClick=${() => toggleOpen(key)}
       onDblClick=${() => newConsole(conn.id)} onContextMenu=${(e) => openCtx(e, connItems(conn))}>
       <span class="tree-twisty"><${Icon} name=${open ? 'chevron-down' : 'chevron-right'} class="tiny" /></span>
       <${EngineIcon} driver=${conn.driver} class="tree-icon" />
-      <span class="tree-name" title=${`${DRIVERS[conn.driver]} · ${where}`}>${conn.label}</span>
+      <span class="tree-name" title=${`${DRIVERS[conn.driver]} · ${where}`}><strong>${conn.label}</strong>
+        <span>${DRIVERS[conn.driver]}${conn.database && ` · ${conn.database}`}</span></span>
       ${conn.readOnly && html`<span class="sql-tag" title="Read-only"><${Icon} name="eye" /></span>`}
       ${agentTag(conn)}
-      ${loading && html`<${Spinner} class="tiny" />`}
       ${open && !loading && readAt && html`<span class="sql-read" title="When it was read; Refresh (in its menu) reads it again">${readAgo(readAt)}</span>`}
       <${More} label="Connection options" items=${connItems(conn)} />
     </div>
@@ -1226,10 +1242,11 @@ function TableNode({ conn, db, schema, loaded, t, depth }) {
       ${t.detail && html`<span class="sql-type">${t.detail}</span>`}
       <${More} label="Table options" items=${tableItems(conn, db, schema, t)} />
     </div>
-    ${open && !loaded && note(depth, 'dim', 'Loading columns…')}
-    ${open && t.columns.map((col) => html`<div key=${col.name} class="tree-row sql-col" style=${{ '--depth': depth + 1 }}>
+    ${open && !loaded && note(depth, 'dim', html`<${Skeleton} kind="line" label="Loading columns" />`)}
+    ${open && t.columns.map((col) => html`<div key=${col.name} class="tree-row sql-col"
+      title=${`${col.name} · ${col.type}${col.nullable ? '' : ' · not null'}`} style=${{ '--depth': depth + 1 }}>
       <span class="tree-twisty"></span><${Icon} name=${col.pk ? 'key-round' : 'file'} class=${cx('tree-icon', col.pk && 'pk')} />
-      <span class="tree-name">${col.name}</span><span class="sql-type">${col.type}${col.nullable ? '' : ' · not null'}</span>
+      <span class="tree-name">${col.name}</span><span class="sql-type">${col.type}${!col.nullable && html`<abbr title="Not null">NN</abbr>`}</span>
     </div>`)}
   </div>`;
 }
@@ -1317,24 +1334,22 @@ function Found({ q }) {
 }
 
 function Tree() {
-  const ready = sq.conns.value != null && sq.workspaces.value != null;
   const conns = wsConns();
   const others = (sq.conns.value || []).length > conns.length;
   const q = sq.find.value.trim();
   return html`<div class="files-pane">
-    <div class="pane-head"><span class="pane-title">Database</span><div class="spacer"></div>
+    <div class="pane-head"><span class="pane-title">Connections</span><span class="sql-count">${conns.length}</span><div class="spacer"></div>
       ${others && html`<button class="icon-btn xs" title="Choose this workspace's connections" aria-label="Choose connections" onClick=${() => { sq.wsDialog.value = { mode: 'conns' }; }}><${Icon} name="sliders-horizontal" /></button>`}
-      ${html`<button class="icon-btn xs" title="Add a connection" aria-label="Add a connection" onClick=${() => { sq.editing.value = { conn: null }; }}><${Icon} name="plus" /></button>`}
+      <button class="icon-btn xs" title="Add a connection" aria-label="Add a connection" onClick=${() => { sq.editing.value = { conn: null }; }}><${Icon} name="plus" /></button>
       <button class="icon-btn xs" title="Reload connections" aria-label="Reload connections" onClick=${() => { loadConns(); loadWorkspaces(); }}><${Icon} name="refresh-cw" /></button>
     </div>
-    ${ready && conns.length > 0 && html`<div class="sql-find">
+    ${conns.length > 0 && html`<div class="sql-find">
       <${Icon} name="search" class="tiny dim" />
       <input type="search" value=${sq.find.value} placeholder="Find a database or table" aria-label="Find a database or table"
         onInput=${(e) => { sq.find.value = e.currentTarget.value; }} onKeyDown=${(e) => { if (e.key === 'Escape') sq.find.value = ''; }} />
     </div>`}
     <div class="tree">
-      ${!ready ? html`<div class="tree-empty"><${Spinner} /></div>`
-        : q && conns.length ? html`<${Found} q=${q} />`
+      ${q && conns.length ? html`<${Found} q=${q} />`
         : conns.length ? conns.map((c) => html`<${ConnNode} key=${c.id} conn=${c} />`)
           : html`<div class="tree-empty small dim">${html`
               No connections in this workspace yet.
@@ -1374,7 +1389,7 @@ function WorkspaceDialog({ mode }) {
   const toggle = (id) => { const next = new Set(picked); if (next.has(id)) next.delete(id); else next.add(id); setPicked(next); };
   const title = mode === 'new' ? 'New workspace' : mode === 'rename' ? 'Rename workspace' : `Connections in ${w?.name}`;
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>${title}</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
+    <div class="dialog-head"><h2><${Icon} name="folder" /><span>${title}</span></h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
     ${mode === 'conns' ? html`
       <p class="small dim">A connection can be in several workspaces. Who may open it is still set on the connection.</p>
       <div class="sql-ws-pick">${(sq.conns.value || []).map((c) => html`<label key=${c.id} class="check small">
@@ -1483,16 +1498,17 @@ function ConnectionForm({ conn }) {
   });
   const access = Object.keys(ACCESS).filter((k) => isOwner.value || k !== 'owner');
   return html`<div class="dialog-body sql-form">
-    <div class="dialog-head"><h2>${conn ? `Edit ${conn.label}` : 'Add a connection'}</h2>
+    <div class="dialog-head"><h2><${Icon} name="database" /><span>${conn ? `Edit ${conn.label}` : 'Add a connection'}</span></h2>
       <button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
     <${Field} label="Database engine"><select aria-label="Database engine" value=${f.driver} onChange=${(e) => { const v = e.currentTarget.value; setF({ ...f, driver: v, port: '', ...(v === 'elasticsearch' && { readOnly: true, agent: f.agent === 'off' ? 'off' : 'read-only' }) }); }}>
       ${Object.entries(DRIVERS).map(([value, label]) => html`<option key=${value} value=${value}>${label}</option>`)}
     </select><//>
     <div class="row wrap">
-      ${!conn && html`<${Field} label="Name" hint="Lowercase letters, digits, - and _. Agents name it so.">
+      ${!conn && html`<${Field} label="Name" hint="Agents use this ID. Use lowercase letters, digits, - or _.">
         <input class="mono" value=${f.id} onInput=${set('id')} placeholder="app-prod" autofocus /><//>`}
       <${Field} label="Label"><input value=${f.label} onInput=${set('label')} placeholder="App (production)" /><//>
     </div>
+    <h3 class="sql-section">Connection details</h3>
     ${sqlite ? html`<${Field} label="Database file" hint="An absolute path on the server.">
         <input class="mono" value=${f.file} onInput=${set('file')} placeholder="/srv/data/app.db" /><//>`
     : html`
@@ -1542,6 +1558,7 @@ function ConnectionForm({ conn }) {
           ? html`Trusted server key: <span class="mono">${conn.ssh.hostKey}</span>`
           : 'The SSH server\'s key is trusted once you test the connection and save.'}</span>
       </div>`}`}
+    <h3 class="sql-section">Access & permissions</h3>
     <div class="row wrap">
       <${Field} label="Who may open it"><select value=${f.access} onChange=${set('access')}>
         ${access.map((k) => html`<option value=${k}>${ACCESS[k]}</option>`)}</select><//>
@@ -1560,7 +1577,7 @@ function ConnectionForm({ conn }) {
       : html`<div class="form-error" role="alert">${tested.error}</div>
         ${tested.changedKey && html`<${AsyncButton} class="btn sm" icon="triangle-alert" onClick=${() => test(tested.changedKey)}>Accept the new SSH key and test<//>`}`)}
     ${error && html`<div class="form-error" role="alert">${error}</div>`}
-    <div class="row wrap">
+    <div class="row wrap end">
       <${AsyncButton} class="btn" icon="refresh-cw" onClick=${() => test()}>Test connection<//>
       ${conn?.hasPassword && !sqlite && html`<button class="btn ghost danger sm" onClick=${forgetPassword}>Remove password</button>`}
       <div class="spacer"></div>
@@ -1577,17 +1594,17 @@ function AgentLog({ id }) {
   useEffect(() => { api(`/api/db/connections/${id}/log`).then(setList).catch((e) => { toast(e.message, 'err'); setList([]); }); }, [id]);
   const close = () => { sq.log.value = null; };
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Agent queries: ${connOf(id)?.label ?? id}</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
-    ${list == null ? html`<div class="pane-loading"><${Spinner} /></div>`
+    <div class="dialog-head"><h2><${Icon} name="bot" /><span>Agent queries: ${connOf(id)?.label ?? id}</span></h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
+    ${list == null ? html`<${Skeleton} kind="queries" rows=${4} />`
       : !list.length ? html`<${Empty} icon="bot" title="No agent queries yet">The last 200 queries agents run here are listed.<//>`
         : html`<div class="sql-log">${list.map((q, i) => html`<div key=${i} class=${cx('sql-log-item', q.ok === false && 'failed')}>
           <div class="small dim row wrap"><${Icon} name=${q.ok ? 'circle-check' : 'circle-alert'} class="tiny" />
             <span>${new Date(q.at).toLocaleString()}</span><span>· ${q.who || 'an agent'}</span>
             ${q.database && html`<span>· on <span class="mono">${q.database}</span></span>`}
             ${q.conv && html`<a href=${`/#c=${q.conv}`} target="_blank">· its chat</a>`}
-            <span>· ${approvalLogLabel[q.approvalStatus] ?? (q.ok ? `${q.rows} rows` : 'failed')} · ${q.ms} ms</span>
-            ${q.backup && html`<a onClick=${guarded(() => downloadFile(`/api/db/connections/${id}/backups/${q.backup}`, `${id}-${q.backup}`))}
-              title="The rows it was about to change, kept before it ran">· backup (${q.backupRows} rows)</a>`}</div>
+            <span>· ${approvalLogLabel[q.approvalStatus] ?? (q.ok ? plural(q.rows, 'row') : 'failed')} · ${q.ms} ms</span>
+            ${q.backup && html`<button class="btn ghost sm" onClick=${guarded(() => downloadFile(`/api/db/connections/${id}/backups/${q.backup}`, `${id}-${q.backup}`))}
+              title="The rows it was about to change, kept before it ran"><${Icon} name="arrow-down-to-line" />Backup (${plural(q.backupRows, 'row')})</button>`}</div>
           <pre class="mono">${q.sql}</pre>
           ${q.error && html`<div class=${cx('small', q.ok === false ? 'err' : 'dim')}>${q.error}</div>`}
         </div>`)}</div>`}
@@ -1601,8 +1618,8 @@ function Backups({ id }) {
   const close = () => { sq.backups.value = null; };
   const get = (b) => guarded(() => downloadFile(`/api/db/connections/${id}/backups/${b.file}`, `${id}-${b.file}`));
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Backups: ${connOf(id)?.label ?? id}</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
-    ${list == null ? html`<div class="pane-loading"><${Spinner} /></div>`
+    <div class="dialog-head"><h2><${Icon} name="archive" /><span>Backups: ${connOf(id)?.label ?? id}</span></h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
+    ${list == null ? html`<${Skeleton} kind="queries" rows=${4} />`
       : !list.length ? html`<${Empty} icon="archive" title="No backups yet">Before an agent's UPDATE, DELETE, TRUNCATE or DROP TABLE runs here, the rows it changes are kept and listed (the newest 200).<//>`
         : html`<div class="sql-log">${list.map((b) => html`<div key=${b.file} class="sql-log-item">
           <div class="small dim row wrap"><${Icon} name="archive" class="tiny" />
@@ -1610,9 +1627,9 @@ function Backups({ id }) {
             ${b.approval && html`<span>· approval #${b.approval}</span>`}
             ${b.database && html`<span>· on <span class="mono">${b.database}</span></span>`}
             ${b.conv && html`<a href=${`/#c=${b.conv}`} target="_blank">· its chat</a>`}
-            <span>· ${b.rows} rows of <span class="mono">${b.tables.join(', ')}</span></span>
+            <span>· ${plural(b.rows, 'row')} of <span class="mono">${b.tables.join(', ')}</span></span>
             ${b.notBackedUp && html`<span class="err">· ${b.notBackedUp} statement(s) not backed up</span>`}
-            <a onClick=${get(b)}>· download</a></div>
+            <button class="btn ghost sm" onClick=${get(b)}><${Icon} name="arrow-down-to-line" />Download</button></div>
           <pre class="mono">${b.sql}</pre>
         </div>`)}</div>`}
   </div>`;
@@ -1625,12 +1642,12 @@ const rowsText = (n, unit = 'row') => (n == null ? `every ${unit}` : `all ${n.to
 function UnsafeConfirm({ list, conn, unit, go }) {
   const close = () => { sq.unsafe.value = null; };
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Change every row?</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
-    <p class="small">${list.length === 1 ? 'This changes' : 'These change'} everything in what ${list.length === 1 ? 'it names' : 'they name'} on <strong>${conn}</strong> (no WHERE, an empty filter, a drop or a flush):</p>
+    <div class="dialog-head"><h2><${Icon} name="triangle-alert" /><span>Change every row?</span></h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
+    <p>On <strong>${conn}</strong>, the following statements affect all data in their targets.</p>
     ${list.map((u) => html`<div class="sql-warning small"><${Icon} name="triangle-alert" /><div>
       <strong>${unit !== 'row' ? u.sql.split(/[\s(]/)[0] : u.kind === 'truncate' ? 'TRUNCATE' : u.kind.toUpperCase()} ${u.table}</strong>: ${u.kind === 'update' ? 'changes' : 'removes'} ${rowsText(u.rows, unit)}.
       <pre class="mono sql-preview">${u.sql}</pre></div></div>`)}
-    <p class="small dim">Nothing has run. Narrow it (a WHERE, a filter) to touch only some; run it anyway only if everything is meant.</p>
+    <p class="small dim">Nothing has run yet. Cancel to review the statements or add a WHERE clause or filter where applicable.</p>
     <div class="row end">
       <button class="btn" autofocus onClick=${close}>Cancel</button>
       <button class="btn primary danger" onClick=${() => { close(); go(); }}><${Icon} name="play" />Run anyway</button>
@@ -1657,17 +1674,17 @@ function History() {
     if (andRun) run(false);
   };
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Query history</h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
-    <div class="row wrap">
-      <input class="sql-history-search" value=${q} onInput=${(e) => setQ(e.currentTarget.value)} placeholder="Search" autofocus />
-      <label class="check small"><input type="checkbox" checked=${all} onChange=${(e) => setAll(e.currentTarget.checked)} />Every connection of this workspace</label>
+    <div class="dialog-head"><h2><${Icon} name="history" /><span>Query history</span></h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
+    <div class="row wrap sql-history-tools">
+      <label class="branch-find sql-history-search"><${Icon} name="search" /><input inputmode="search" aria-label="Search queries" value=${q} onInput=${(e) => setQ(e.currentTarget.value)} placeholder="Search queries" autofocus /></label>
+      <label class="check small"><input type="checkbox" checked=${all} onChange=${(e) => setAll(e.currentTarget.checked)} />All workspace connections</label>
     </div>
-    ${!list.length ? html`<${Empty} icon="history" title="Nothing here yet">Every query you run is kept in this browser (the last 300).<//>`
+    ${!list.length ? html`<${Empty} icon="history" title=${q ? 'No matching queries' : 'No queries yet'}>${q ? 'Try a different search or include all connections.' : 'This browser keeps your last 300 queries.'}<//>`
       : html`<div class="sql-log">${list.map((h, i) => html`<div key=${i} class=${cx('sql-log-item sql-history-item', !h.ok && 'failed')}>
         <div class="small dim row wrap"><${Icon} name=${h.ok ? 'circle-check' : 'circle-alert'} class="tiny" />
           <span>${new Date(h.at).toLocaleString()}</span>
           ${all && html`<span>· ${connOf(h.connId)?.label ?? h.connId}${h.database ? ` · ${h.database}` : ''}</span>`}
-          <span>· ${h.ok ? `${h.rows} rows` : 'failed'} · ${h.ms} ms</span>
+          <span>· ${h.ok ? plural(h.rows, 'row') : 'failed'} · ${h.ms} ms</span>
           <div class="spacer"></div>
           <button class="btn ghost sm" disabled=${!c} onClick=${() => put(h, false)}>Insert</button>
           <button class="btn sm" disabled=${!c || !connOf(c.connId)} onClick=${() => put(h, true)}><${Icon} name="play" />Run</button>
@@ -1682,8 +1699,8 @@ function History() {
 function EditorHost() {
   const host = useRef(null);
   useLayoutEffect(() => {
-    view = new EditorView({ parent: host.current });
     const c = activeConsole();
+    view = new EditorView({ parent: host.current, state: c ? stateFor(c) : undefined });
     if (c) activate(c.id);
     return () => { if (view) { const a = activeConsole(); if (a) states.set(a.id, view.state); view.destroy(); view = null; } };
   }, []);
@@ -1709,14 +1726,25 @@ function Picker({ label, title, value, options, onPick }) {
   const needle = q.trim().toLowerCase();
   const found = needle ? options.filter((o) => o.label.toLowerCase().includes(needle)) : options;
   const shown = found.slice(0, PICKER_MAX);
-  const close = () => { setOpen(false); setQ(''); };
-  const pick = (o) => { close(); if (o && o.value !== value) onPick(o.value); };
+  const close = (restore = false) => { setOpen(false); setQ(''); if (restore) wrap.current?.firstElementChild.focus(); };
+  const pick = (o) => { close(true); if (o && o.value !== value) onPick(o.value); };
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => placePopup(wrap.current.lastElementChild, wrap.current.firstElementChild, 'start');
+    place();
+    box.current?.focus({ preventScroll: true });
+    addEventListener('resize', place);
+    return () => removeEventListener('resize', place);
+  }, [open]);
   useEffect(() => {
     if (!open) return undefined;
-    box.current?.focus();
     const away = (e) => { if (!wrap.current?.contains(e.target)) close(); };
     document.addEventListener('pointerdown', away, true);
-    return () => document.removeEventListener('pointerdown', away, true);
+    document.addEventListener('focusin', away);
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('focusin', away);
+    };
   }, [open]);
   // The current one is highlighted when it opens, the first match as soon as one types (at once, so a quick ↓ after
   // typing moves from there).
@@ -1724,10 +1752,10 @@ function Picker({ label, title, value, options, onPick }) {
   const type = (v) => { setQ(v); setHi(0); };
   useEffect(() => { listEl.current?.children[hi]?.scrollIntoView({ block: 'nearest' }); }, [hi, open]);
   const key = (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setHi(Math.min(hi + 1, shown.length - 1)); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); setHi(Math.min(hi + 1, Math.max(0, shown.length - 1))); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(Math.max(hi - 1, 0)); }
     else if (e.key === 'Enter') { e.preventDefault(); pick(shown[hi]); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
   };
   const current = options.find((o) => o.value === value)?.label ?? value;
   return html`<div class="sql-picker" ref=${wrap}>
@@ -1753,10 +1781,10 @@ function Picker({ label, title, value, options, onPick }) {
 
 function Toolbar() {
   const c = activeConsole();
-  const conn0 = activeConsole() && connOf(activeConsole().connId);
+  const conn = connOf(c.connId);
   // The workspace's connections, and the console's own even if it left the workspace.
-  const conns = [...wsConns(), ...(conn0 && !wsConns().includes(conn0) ? [conn0] : [])];
-  const conn = c && connOf(c.connId);
+  const conns = [...wsConns()];
+  if (conn && !conns.includes(conn)) conns.push(conn);
   const running = c && sq.runs.value.get(c.id)?.running;
   // A picker of the database the console runs in: MySQL/MariaDB (USE), MongoDB (db.), Redis (SELECT).
   const my = conn && (conn.driver === 'mysql' || conn.driver === 'mariadb' || (noSql(conn) && conn.driver !== 'elasticsearch'));
@@ -1766,53 +1794,101 @@ function Toolbar() {
     : my ? (sq.schemas.value.get(skey(conn.id, ''))?.data?.schemas || []).map((x) => x.name) : [];
   const pgSchemas = conn?.driver === 'postgres' ? (sq.schemas.value.get(skey(conn.id, c.database || ''))?.data?.schemas || []).map((x) => x.name) : [];
   return html`<div class="sql-bar">
-    <select class="sql-conn" aria-label="Connection" value=${c?.connId || ''} onChange=${(e) => setConsoleConn(e.currentTarget.value)}>
-      ${!conn && html`<option value="">Pick a connection…</option>`}
-      ${conns.map((x) => html`<option value=${x.id}>${x.label} (${DRIVERS[x.driver]})</option>`)}
-    </select>
-    ${multi(conn) && html`<${Picker} label="Database" title="The database this console runs in" value=${c.database || ownDb(conn)} onPick=${setConsoleDb}
-      options=${names([ownDb(conn), ...(c.database ? [c.database] : []), ...(sq.dbs.value.get(conn.id)?.list || [])])} />`}
-    ${my && html`<${Picker} label="Database"
-      title=${conn.driver === 'redis' ? 'The database the commands run in (SELECT)' : conn.driver === 'mongodb' ? 'The database db. commands run in' : 'The database unqualified table names are in (USE)'}
-      value=${c.database || conn.database || (conn.driver === 'redis' ? 'db0' : '')} onPick=${setConsoleDb}
-      options=${[
-        ...(!conn.database && conn.driver !== 'redis' ? [{ value: '', label: conn.driver === 'mongodb' ? 'No database (show dbs only)' : 'No database (write db.table)' }] : []),
-        ...names([...(conn.database ? [conn.database] : []), ...(c.database ? [c.database] : []), ...myDatabases]),
-      ]} />`}
-    ${conn?.driver === 'postgres' && pgSchemas.length > 1 && html`<${Picker} label="Schema" title="The schema unqualified table names are looked up in first (search_path)"
-      value=${c.schema || 'public'} onPick=${setConsoleSchema} options=${names(['public', ...(c.schema ? [c.schema] : []), ...pgSchemas])} />`}
-    ${conn?.driver === 'elasticsearch' && html`<span class="small dim" title='JSON search body: {"index":"my-index","query":{"match_all":{}}}. Double-click an index to start.'>JSON search</span>`}
-    ${running ? html`<button class="btn sm" title="Stop the running statement" onClick=${cancelRun}><${Spinner} />Cancel</button>`
-      : html`<button class="btn primary sm" disabled=${!conn} title="Run the statement at the cursor, or the selection (Ctrl+Enter)" onClick=${() => run(false)}>
-        <${Icon} name="play" />Run</button>`}
-    <button class="btn sm" disabled=${!conn || running} title="Run every statement in this console (Ctrl+Shift+Enter)" onClick=${() => run(true)}>Run all</button>
-    ${(!noSql(conn) || conn?.driver === 'elasticsearch') && html`<button class="icon-btn sm" title="Format the selection or the console (Shift+Alt+F)" aria-label="Format query" onClick=${formatSql}><${Icon} name="wrap-text" /></button>`}
-    <button class="icon-btn sm" title="Query history" aria-label="Query history" onClick=${() => { sq.history.value = true; }}><${Icon} name="history" /></button>
-    <div class="spacer"></div>
-    ${conn?.readOnly && html`<span class="ide-chip" title="The database refuses writes on this connection"><${Icon} name="eye" />read-only</span>`}
-    <label class="small dim sql-limit">Rows
-      <select value=${sq.limit.value} onChange=${(e) => { sq.limit.value = Number(e.currentTarget.value); keep('dalang-sql-limit', sq.limit.value); }}>
-        ${LIMITS.map((n) => html`<option value=${n}>${n || 'All'}</option>`)}</select></label>
+    <div class="sql-target">
+      <select class="sql-conn" aria-label="Connection" title=${conn?.label || 'Connection'} value=${c?.connId || ''} onChange=${(e) => setConsoleConn(e.currentTarget.value)}>
+        ${!conn && html`<option value="">Pick a connection…</option>`}
+        ${conns.map((x) => html`<option value=${x.id}>${x.label} (${DRIVERS[x.driver]})</option>`)}
+      </select>
+      ${multi(conn) && html`<${Picker} label="Database" title="The database this console runs in" value=${c.database || ownDb(conn)} onPick=${setConsoleDb}
+        options=${names([ownDb(conn), ...(c.database ? [c.database] : []), ...(sq.dbs.value.get(conn.id)?.list || [])])} />`}
+      ${my && html`<${Picker} label="Database"
+        title=${conn.driver === 'redis' ? 'The database the commands run in (SELECT)' : conn.driver === 'mongodb' ? 'The database db. commands run in' : 'The database unqualified table names are in (USE)'}
+        value=${c.database || conn.database || (conn.driver === 'redis' ? 'db0' : '')} onPick=${setConsoleDb}
+        options=${[
+          ...(!conn.database && conn.driver !== 'redis' ? [{ value: '', label: conn.driver === 'mongodb' ? 'No database (show dbs only)' : 'No database (write db.table)' }] : []),
+          ...names([...(conn.database ? [conn.database] : []), ...(c.database ? [c.database] : []), ...myDatabases]),
+        ]} />`}
+      ${conn?.driver === 'postgres' && pgSchemas.length > 1 && html`<${Picker} label="Schema" title="The schema unqualified table names are looked up in first (search_path)"
+        value=${c.schema || 'public'} onPick=${setConsoleSchema} options=${names(['public', ...(c.schema ? [c.schema] : []), ...pgSchemas])} />`}
+      ${conn?.driver === 'elasticsearch' && html`<span class="small dim" title='JSON search body: {"index":"my-index","query":{"match_all":{}}}. Double-click an index to start.'>JSON search</span>`}
+      ${conn?.readOnly && html`<span class="sql-readonly" title="The database refuses writes on this connection"><${Icon} name="eye" />Read-only</span>`}
+    </div>
+    <div class="sql-actions">
+      ${(!noSql(conn) || conn?.driver === 'elasticsearch') && html`<button class="icon-btn sm" title="Format the selection or the console (Shift+Alt+F)" aria-label="Format query" onClick=${formatSql}><${Icon} name="wrap-text" /></button>`}
+      <label class="small dim sql-limit">Rows
+        <select value=${sq.limit.value} onChange=${(e) => { sq.limit.value = Number(e.currentTarget.value); keep('dalang-sql-limit', sq.limit.value); }}>
+          ${LIMITS.map((n) => html`<option value=${n}>${n || 'All'}</option>`)}</select></label>
+      ${running ? html`<button class="btn sm" title="Stop the running statement" onClick=${cancelRun}><${BusyDots} />Cancel</button>`
+        : html`<button class="btn primary sm" disabled=${!conn} title="Run the statement at the cursor, or the selection (Ctrl+Enter)" onClick=${() => run(false)}>
+          <${Icon} name="play" />Run</button>`}
+      <button class="btn sm" disabled=${!conn || running} title="Run every statement in this console (Ctrl+Shift+Enter)" onClick=${() => run(true)}>Run all</button>
+    </div>
   </div>`;
+}
+
+// Keyboard activation mirrors a click. The nested close button handles its own keys.
+function tabProps(selected) {
+  return {
+    role: 'tab', 'aria-selected': selected, tabIndex: selected ? 0 : -1,
+    onKeyDown(e) {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); return; }
+      const tabs = [...e.currentTarget.parentElement.querySelectorAll('[role=tab]')];
+      const i = tabs.indexOf(e.currentTarget);
+      const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (next == null) return;
+      e.preventDefault();
+      const tab = tabs[(next + tabs.length) % tabs.length];
+      tab.click();
+      tab.focus();
+    },
+  };
+}
+
+// Scroll only the strip, leaving the page and the editor cursor in place.
+function useActiveTab(active, context) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const strip = ref.current;
+    if (!strip) return;
+    const reveal = () => {
+      const tab = strip.querySelector('.active');
+      if (!tab || !strip.clientWidth) return;
+      const { left, right } = tab.getBoundingClientRect();
+      const bounds = strip.getBoundingClientRect();
+      if (left < bounds.left) strip.scrollLeft += left - bounds.left;
+      else if (right > bounds.right) strip.scrollLeft += right - bounds.right;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [active, context]);
+  return ref;
 }
 
 function ConsoleTabs() {
   const list = sq.consoles.value;
-  return html`<div class="editor-tabs" role="tablist">
-    ${list.map((c) => html`<div key=${c.id} role="tab" aria-selected=${c.id === sq.active.value} class=${cx('editor-tab', c.id === sq.active.value && 'active')}
-      title=${c.title} onClick=${() => activate(c.id)} onAuxClick=${(e) => { if (e.button === 1) closeConsole(c.id); }}>
-      <${Icon} name="square-code" class="tiny dim" /><span class="editor-tab-name">${c.title}</span>
-      <button class="icon-btn xs editor-tab-close" aria-label=${`Close ${c.title}`} onClick=${(e) => { e.stopPropagation(); closeConsole(c.id); }}><${Icon} name="x" /></button>
-    </div>`)}
+  const active = sq.active.value;
+  const tabs = useActiveTab(active, list);
+  return html`<div class="sql-tab-strip">
+    <div class="editor-tabs" role="tablist" aria-label="Consoles" ref=${tabs}>
+      ${list.map((c) => html`<div key=${c.id} ...${tabProps(c.id === active)} class=${cx('editor-tab', c.id === active && 'active')}
+        title=${c.title} onClick=${() => activate(c.id)} onAuxClick=${(e) => { if (e.button === 1) closeConsole(c.id); }}>
+        ${sq.runs.value.get(c.id)?.running ? html`<${BusyDots} />` : html`<${Icon} name="square-code" class="tiny" />`}<span class="editor-tab-name">${c.title}</span>
+        <button class="icon-btn xs editor-tab-close" aria-label=${`Close ${c.title}`} onClick=${(e) => { e.stopPropagation(); closeConsole(c.id); }}><${Icon} name="x" /></button>
+      </div>`)}
+    </div>
     <button class="icon-btn sm sql-new" title="New console" aria-label="New console" onClick=${() => newConsole(activeConsole()?.connId || wsConns()[0]?.id || '')}><${Icon} name="plus" /></button>
   </div>`;
 }
 
 export function SqlEditor() {
-  const [treeW, setTreeW] = useState(pref('dalang-sql-tree-w', 280));
+  const [files, setFiles] = useState(pref('dalang-sql-tree-visible', true));
+  const [treeW, setTreeW] = useState(pref('dalang-sql-tree-w', 308));
   const [resH, setResH] = useState(pref('dalang-sql-res-h', Math.round(innerHeight * 0.4)));
-  const sizes = useRef({});
-  sizes.current = { treeW, resH };
+  const filesPane = useRef(null);
+  const resultsPane = useRef(null);
   const start = useRef(null);
 
   useEffect(() => {
@@ -1836,55 +1912,72 @@ export function SqlEditor() {
     };
     // The browser's own Esc (or F11) leaves full screen without a key event for the page.
     const screen = () => { if (!document.fullscreenElement && sq.resMax.value) sq.resMax.value = false; };
+    const narrow = matchMedia('(max-width: 760px)');
+    const restore = () => { if (narrow.matches && sq.resMax.value) toggleResMax(false); };
+    narrow.addEventListener('change', restore);
     addEventListener('keydown', key);
     document.addEventListener('fullscreenchange', screen);
-    return () => { removeEventListener('keydown', key); removeEventListener('hashchange', hash); document.removeEventListener('fullscreenchange', screen); };
+    return () => { narrow.removeEventListener('change', restore); removeEventListener('keydown', key); removeEventListener('hashchange', hash); document.removeEventListener('fullscreenchange', screen); };
   }, []);
 
   const c = activeConsole();
   const conn = c && connOf(c.connId);
+  if (sq.conns.value == null || sq.workspaces.value == null) return html`<${Skeleton} kind="sqlFrame" label="Loading SQL editor" />`;
   const pane = sq.pane.value;
+  const results = sq.showResults.value;
+  const sidebarLabel = files ? 'Hide connections' : 'Show connections';
+  const resultsLabel = results ? 'Hide results' : 'Show results';
   const panes = [['files', 'Database', 'database'], ['editor', 'Query', 'square-code'], ['terminal', 'Results', 'table']];
-  return html`<div class=${cx('ide sql', sq.resMax.value && 'term-max')} data-pane=${pane} style=${{ '--tree-w': `${treeW}px`, '--term-h': `${resH}px` }}>
+  return html`<div class=${cx('ide sql', sq.resMax.value && 'term-max', !files && 'no-files', (!results || !c) && 'no-term')} data-pane=${pane} style=${{ '--tree-w': `${treeW}px`, '--term-h': `${resH}px` }}>
     <header class="ide-head">
-      <a class="ide-brand" href="/" title="Back to Dalang" aria-label="Back to Dalang"><${Logo} size=${22} /></a>
+      <a class="ide-brand" href="/" title="Back to Dalang" aria-label="Back to Dalang"><${Logo} size=${28} /></a>
       <div class="crumbs"><span class="crumb-title">SQL Editor</span><${Icon} name="chevron-right" class="tiny dim crumb-sep" /></div>
       <${WorkspacePicker} />
       <div class="spacer"></div>
-      ${conn && html`<span class="ide-chip hide-mobile" title=${conn.driver === 'sqlite' ? conn.file : `${conn.host}:${conn.port}`}><${EngineIcon} driver=${conn.driver} />${DRIVERS[conn.driver]} · ${c.database || conn.database || (multi(conn) ? ownDb(conn) : conn.label)}</span>`}
+      <div class="code-tools">
+        <button class="btn ghost sm sql-history" title="Query history" aria-label="Query history" onClick=${() => { sq.history.value = true; }}><${Icon} name="history" /><span>History</span></button>
+        <button class="icon-btn hide-mobile" aria-label=${sidebarLabel} title=${sidebarLabel} aria-pressed=${files}
+          onClick=${() => { setFiles(!files); keep('dalang-sql-tree-visible', !files); }}><${Icon} name="panel-left" /></button>
+        ${c && html`<button class="icon-btn hide-mobile" aria-label=${resultsLabel} title=${resultsLabel} aria-pressed=${results}
+          onClick=${() => { sq.showResults.value = !results; }}><${Icon} name="panel-bottom" /></button>`}
+      </div>
     </header>
     <div class="ide-body">
-      <div class="ide-files"><${Tree} /></div>
+      <div class="ide-files" ref=${filesPane}><${Tree} /></div>
       <${Resizer} dir="v" onMove=${(dx) => {
-        start.current ??= sizes.current.treeW;
-        setTreeW(Math.min(Math.max(start.current + dx, 180), Math.min(640, innerWidth - 320)));
-      }} onEnd=${() => { start.current = null; keep('dalang-sql-tree-w', sizes.current.treeW); }} />
+        start.current ??= filesPane.current.offsetWidth;
+        setTreeW(Math.min(Math.max(start.current + dx, 248), Math.min(640, innerWidth - 394)));
+      }} onEnd=${() => { start.current = null; keep('dalang-sql-tree-w', filesPane.current.offsetWidth); }} />
       <div class="ide-main">
         <div class="editor-area">
-          <${ConsoleTabs} />
+          ${c && html`<${ConsoleTabs} />`}
           ${c && html`<${Toolbar} />`}
           <div class="editor-body">
             <div class="cm-wrap" hidden=${!c}><${EditorHost} /></div>
-            ${!c && html`<div class="editor-placeholder"><${Empty} icon="database" title="No console open">
-              ${wsConns().length ? html`Double-click a connection, or <button class="btn sm" onClick=${() => newConsole(wsConns()[0].id)}>open a console</button>`
-                : html`<button class="btn sm" onClick=${() => { sq.editing.value = { conn: null }; }}><${Icon} name="plus" />Add a connection</button>`}<//></div>`}
+            ${!c && html`<div class="editor-placeholder">
+              ${wsConns().length ? html`<${Empty} icon="square-code" title="Open a query console">
+                <button class="btn primary" onClick=${() => newConsole(wsConns()[0].id)}><${Icon} name="plus" />New console</button><//>`
+                : html`<${Empty} icon="database" title="Connect a database">
+                  <div class="row wrap"><button class="btn primary" onClick=${() => { sq.editing.value = { conn: null }; }}><${Icon} name="plus" />Add connection</button>
+                  ${sq.conns.value.length > 0 && html`<button class="btn" onClick=${() => { sq.wsDialog.value = { mode: 'conns' }; }}>Choose existing</button>`}</div><//>`}
+            </div>`}
           </div>
         </div>
         <${Resizer} dir="h" onMove=${(_dx, dy) => {
-          start.current ??= sizes.current.resH;
-          setResH(Math.min(Math.max(start.current - dy, 120), innerHeight - 200));
-        }} onEnd=${() => { start.current = null; keep('dalang-sql-res-h', sizes.current.resH); }} />
-        <div class="ide-term"><${Results} /></div>
+          start.current ??= resultsPane.current.offsetHeight;
+          setResH(Math.min(Math.max(start.current - dy, 160), Math.max(160, innerHeight - 340)));
+        }} onEnd=${() => { start.current = null; keep('dalang-sql-res-h', resultsPane.current.offsetHeight); }} />
+        <div class="ide-term" ref=${resultsPane}><${Results} /></div>
       </div>
     </div>
     <footer class="ide-status">
       ${conn ? html`<span class="ide-stat"><${EngineIcon} driver=${conn.driver} />${conn.label}</span>
-        <span class="ide-stat">${DRIVERS[conn.driver]}</span>
-        ${conn.readOnly && html`<span class="ide-stat"><${Icon} name="eye" />Read-only</span>`}
+        <span class="ide-stat hide-mobile" title=${conn.driver === 'sqlite' ? conn.file : `${conn.host}:${conn.port}`}>${DRIVERS[conn.driver]}${(c.database || ownDb(conn)) && ` · ${c.database || ownDb(conn)}`}</span>
         <span class=${cx('ide-stat', conn.agent === 'read-write' && 'warn')} title="What agents may do on this connection"><${Icon} name="bot" />Agents: ${(AGENT[conn.agent] || conn.agent).toLowerCase()}</span>`
         : html`<span class="ide-stat">No connection</span>`}
       <div class="spacer"></div>
-      <span class="ide-stat hide-mobile">Ctrl+Enter run · Ctrl+Shift+Enter run all · Shift+Alt+F format</span>
+      ${c && html`<span class="ide-stat hide-mobile sql-keys"><kbd>Ctrl Enter</kbd> Run <kbd>Ctrl Shift Enter</kbd> Run all
+        ${(!noSql(conn) || conn?.driver === 'elasticsearch') && html`<kbd>Shift Alt F</kbd> Format`}</span>`}
     </footer>
     <nav class="ide-nav"><${Seg} value=${pane} label="Pane" options=${panes} onChange=${(v) => { sq.pane.value = v; }} /></nav>
     <${Modal} open=${!!sq.editing.value} label="Connection" class="dialog sql-dialog" onClose=${() => { sq.editing.value = null; }}>

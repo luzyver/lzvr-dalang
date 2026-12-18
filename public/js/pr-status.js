@@ -1,9 +1,10 @@
 // The chat's open pull request / Merge Request as the forge sees it: open, merged or closed, its CI checks, its review,
 // what reviewers wrote (which can go to the agent as a prompt), and merging it.
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Icon, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Icon, Seg } from './ui.js';
 import { guarded } from './store.js';
 import { dateTime, plural } from './format.js';
 import { askAgent } from './git-sync.js';
@@ -54,7 +55,7 @@ export function PrStatus({ id, url, onDone, onState, onRetarget }) {
     return html`<div class="pr-status"><div class="row"><span class="warn small ellip" title=${error}><${Icon} name="circle-alert" class="tiny" /> Could not read its status: ${error}</span>
       <div class="spacer"></div><${AsyncButton} class="icon-btn sm" icon="refresh-cw" title="Try again" onClick=${load} /></div></div>`;
   }
-  if (!s) return html`<div class="pr-status dim small"><${Spinner} /> Asking the forge…</div>`;
+  if (!s) return html`<${Skeleton} kind="compact" rows=${1} label="Loading merge request" />`;
   const [stateLabel, stateTone] = STATE[s.state] || [s.state, ''];
   const review = REVIEW[s.review];
   const failing = s.checks.filter((c) => c.state === 'fail').length;

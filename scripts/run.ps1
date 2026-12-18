@@ -45,7 +45,7 @@ if (-not (Test-Path '.env')) {
   $token = -join ($bytes | ForEach-Object { $_.ToString('x2') })
   $text = (Get-Content '.env.example' -Raw) -replace '(?m)^LZVR_TOKEN=.*$', "LZVR_TOKEN=$token"
   [System.IO.File]::WriteAllText((Join-Path (Get-Location) '.env'), $text)
-  Write-Host "Created .env with a new LZVR_TOKEN (sign in with it under 'Use an access token'):" -ForegroundColor Yellow
+  Write-Host "Created .env with a new LZVR_TOKEN (sign in with it under 'Access token'):" -ForegroundColor Yellow
   Write-Host "  $token" -ForegroundColor Yellow
   Write-Host "Edit .env to set WORKSPACE_ROOT, LZVR_OWNER_EMAILS and the rest." -ForegroundColor Yellow
 }

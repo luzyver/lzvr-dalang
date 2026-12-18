@@ -1,8 +1,8 @@
 // Chats across projects by what they need from a person: waiting on an approval, failed, finished with an answer not
 // read yet, running, or nothing for a while (archived). The sidebar's lists and the overview on Home read these.
 import { computed } from '../vendor/signals.js';
-import { approvals, personalApprovals, dbApprovals, now, route, seen, sshApprovals } from './store.js';
-import { descendants, family, isTop } from './chat-family.js';
+import { approvals, personalApprovals, dbApprovals, now, isPinned, railProjects, ui, route, seen, sshApprovals } from './store.js';
+import { descendants, family, isTop, rootOf } from './chat-family.js';
 import { toDate } from './format.js';
 
 /** How long a chat (with its agents) stays idle before it moves to the archive. */
@@ -24,6 +24,16 @@ export const allChats = computed(() => [...family.value.byId.values()]
   .filter(({ conv }) => isTop(conv))
   .map(({ project, conv }) => { const agents = descendants(conv.id); return { project, conv, agents, at: lastActive(conv, agents) }; })
   .sort((a, b) => b.at.localeCompare(a.at)));
+
+/** The palette starts with recent top-level chats. Searching also finds individual agents. */
+export function paletteChats(terms, limit) {
+  if (!terms.length) return allChats.value.slice(0, limit);
+  return [...family.value.byId.values()].filter(({ project, conv }) => {
+    const text = `${project.name} ${conv.title || 'New chat'}`.toLowerCase();
+    return terms.every((term) => text.includes(term));
+  }).map(({ project, conv }) => ({ project, conv, at: lastActive(conv) }))
+    .sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
+}
 
 /** A chat that ended a turn since it was last open on this device (not the one in view). */
 export const isUnread = (c) => !!c.last_at && c.status !== 'running' && !!seen.value && !(seen.value[c.id] >= c.last_at)
@@ -54,6 +64,24 @@ const waitingAll = (x) => [x.conv, ...x.agents].reduce((n, c) => n + (waitingIn.
 
 const ORDER = { approval: 0, failed: 1, unread: 2 };
 
+/** Keep recent activity chronological, with pinned chats in their own group. */
+export function mobileInbox(projectId, filter) {
+  const result = { pinned: [], recent: [], attention: 0, running: 0 };
+  for (const x of allChats.value) {
+    if (projectId && x.project.id !== projectId) continue;
+    const pinned = isPinned(x.conv.id, x.agents);
+    const archived = isArchived(x);
+    if (archived) continue;
+    const why = needs(x.conv, x.agents);
+    const running = !why && (x.conv.status === 'running' || x.agents.some(a => a.status === 'running'));
+    if (why) result.attention++;
+    if (running) result.running++;
+    if ((filter === 'attention' && !why) || (filter === 'running' && !running)) continue;
+    result[pinned ? 'pinned' : 'recent'].push({ ...x, why, running, archived });
+  }
+  return result;
+}
+
 export const canArchive = (conv, agents) =>
   ![conv, ...agents].some((c) => c.status === 'running' || waitingIn.value.get(c.id));
 
@@ -61,7 +89,7 @@ export const canArchive = (conv, agents) =>
  * New activity in the family brings an archived chat back. Restoring an idle chat restarts its three-hour window.
  */
 export function isArchived(x) {
-  if (!canArchive(x.conv, x.agents)) return false;
+  if (isPinned(x.conv.id, x.agents) || !canArchive(x.conv, x.agents)) return false;
   const restored = [x.conv, ...x.agents].reduce((last, c) => c.restored_at > last ? c.restored_at : last, '');
   const restoredAt = toDate(restored);
   if (restoredAt && now.value - restoredAt.getTime() < ARCHIVE_AFTER) return false;
@@ -77,6 +105,44 @@ export const chatLists = computed(() => {
   for (const x of allChats.value) (isArchived(x) ? archived : active).push(x);
   return { active, archived };
 });
+
+/** Keep the rail order even when a search hides some projects. */
+export function archiveGroups(query = '') {
+  const term = query.trim().toLowerCase();
+  const groups = new Map(railProjects.value.map(project => [project.id, { project, rows: [] }]));
+  for (const x of chatLists.value.archived) {
+    if (term && !x.project.name.toLowerCase().includes(term) && !(x.conv.title || 'New chat').toLowerCase().includes(term)) continue;
+    groups.get(x.project.id).rows.push(x);
+  }
+  return [...groups.values()].filter((group) => group.rows.length);
+}
+
+/** A project switch only changes the list. Opening a chat follows its top-level parent. */
+export const railProject = computed(() => {
+  const r = route.value.view === 'settings' ? route.value.previous : route.value;
+  return railProjects.value.find((p) => p.id === ui.railId.value)
+    ?? (r.view === 'chat' ? rootOf(r.id)?.project : null) ?? railProjects.value[0];
+});
+
+/** Group by local calendar date, using activity across the whole chat family. */
+export function projectGroups(id, query = '') {
+  const today = new Date(now.value);
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const groups = { Pinned: [], Today: [], Yesterday: [], Earlier: [] };
+  const term = query.trim().toLowerCase();
+  for (const x of allChats.value) {
+    if (x.project.id !== id || !(x.conv.title || 'New chat').toLowerCase().includes(term)) continue;
+    const archived = isArchived(x);
+    if (isPinned(x.conv.id, x.agents)) groups.Pinned.push({ ...x, archived });
+    else if (!archived) {
+      const day = toDate(x.at)?.toDateString();
+      const key = day === today.toDateString() ? 'Today' : day === yesterday.toDateString() ? 'Yesterday' : 'Earlier';
+      groups[key].push(x);
+    }
+  }
+  return Object.entries(groups).filter(([, rows]) => rows.length);
+}
 
 /** The sidebar's and Home's groups of the chats in use: needs you (approvals first), running, and the rest by recent activity. */
 export const byStatus = computed(() => {

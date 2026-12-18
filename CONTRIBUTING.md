@@ -10,11 +10,15 @@ Requirements: Node.js 22.13 or newer (`.nvmrc`), git, and for the parts you touc
 
 ```sh
 npm ci
-cp .env.example .env          # set LZVR_TOKEN (openssl rand -hex 32) and AUTH_BYPASS=true for local work
+cp .env.example .env          # set LZVR_TOKEN and WORKSPACE_ROOT before starting
 npm run dev                   # tsx src/main.ts, http://127.0.0.1:9876
 ```
 
-On Windows, `run.cmd -Dev` does the same in one go (see [Development workflow](#development-workflow)).
+Follow the [quick start](README.md#quick-start) for token generation and sign-in. For local development,
+`AUTH_BYPASS=true` grants owner access to any process that can reach the loopback listener.
+See [sign-in precautions](docs/setup.md#signing-in) before enabling it.
+
+On Windows, `run.cmd -Dev` handles installation and startup (see [Development workflow](#development-workflow)).
 
 ## Development workflow
 
@@ -41,7 +45,7 @@ Colours come from Radix Colors scales (Settings → Appearance switches the acce
 
 ## README screenshots
 
-The six images in `docs/screenshots/` come from the current frontend with fictional data in
+The images in `docs/screenshots/` come from the current frontend with fictional data in
 `scripts/screenshots/fixtures.py`. The capture script intercepts every request: static assets come from `public/`,
 API responses come from the fixtures, and external requests are rejected. It needs no running server, login,
 agent account or database. Chat messages, review results and test counts in the images are sample content.
@@ -50,12 +54,27 @@ With Python 3.10+, the Python `playwright` package and its Chromium browser inst
 
 ```sh
 python scripts/screenshots/capture.py
+python scripts/screenshots/check_mobile.py
 ```
 
-Use `--output <folder>` to preview elsewhere. The script captures desktop chat, split diff, code editor, SQL results,
-the light inbox and mobile views, then builds the hero and phone frames in Chromium. It replaces the six images
-only after all captures succeed without browser errors or unhandled requests. Inspect the images after UI changes;
-update the fixtures and README captions when the screens change.
+Pass `--output <folder>` to `capture.py` to preview the images elsewhere. It captures chat, Git, a split diff,
+both editors, Home, Approvals, mobile navigation and both sign-in methods. Chromium renders the phone frames. The script publishes
+the set only after all views load without browser errors or unhandled requests. Inspect each image for clipped
+text, unexpected empty states and stale captions before committing it.
+
+`check_mobile.py` exercises navigation, filters, drafts and approvals at several viewport sizes using the same
+fixtures. It leaves the screenshots untouched.
+
+## Architecture diagrams
+
+Keep each diagram's standalone SVG and scrollable HTML in `docs/diagrams/` in sync. The README and design
+guide embed the SVGs. Open the HTML files locally to check navigation and narrow screens. Run both checks
+for every edited diagram, for example:
+
+```sh
+python skills/diagram-design/scripts/self_check.py --offline docs/diagrams/overview.html
+python skills/diagram-design/scripts/verify_geometry.py docs/diagrams/overview.html
+```
 
 ## Layout
 

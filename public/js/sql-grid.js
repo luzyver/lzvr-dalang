@@ -2,9 +2,10 @@
 // for a result that is a table's rows (SELECT * FROM a table with a primary key), a WHERE filter, sorting by a column
 // on the server, and editing: change cells, add and delete rows, see the statements they make, then submit them in
 // one transaction (after seeing them once more).
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
-import { AsyncButton, Icon, Modal, Spinner } from './ui.js';
+import { AsyncButton, Icon, Modal } from './ui.js';
 import { copyText } from './code.js';
 import { toast } from './store.js';
 
@@ -50,7 +51,7 @@ function ValuePanel({ col, value, editable, onApply, onClose }) {
 /** The statements the pending edits make, as the server would run them (values written in). */
 function Statements({ list, error }) {
   if (error) return html`<div class="form-error" role="alert">${error}</div>`;
-  if (!list) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (!list) return html`<${Skeleton} kind="code" rows=${4} />`;
   return html`<pre class="mono sql-preview">${list.join('\n')}</pre>`;
 }
 
@@ -208,11 +209,11 @@ export function ResultGrid({ r, table, readOnly, onQuery, onPreview, onSubmit })
     </div>`}
     <${Modal} open=${confirming && pending > 0} label="Submit changes" class="dialog sql-dialog" onClose=${() => setConfirming(false)}>
       <div class="dialog-body">
-        <div class="dialog-head"><h2>Run ${pending} change${pending === 1 ? '' : 's'} on ${table?.table}?</h2>
+        <div class="dialog-head"><h2><${Icon} name="table" /><span>Run ${pending} change${pending === 1 ? '' : 's'} on ${table?.table}?</span></h2>
           <button class="icon-btn" aria-label="Close" onClick=${() => setConfirming(false)}><${Icon} name="x" /></button></div>
-        <p class="small dim">These run in one transaction: all of them or none. A row that changed or went meanwhile undoes them all. The values are sent as parameters; here they are written in.</p>
+        <p class="small dim">All changes run in one transaction. If a row changed or was deleted, the entire transaction rolls back. This preview shows the values inline. They are sent as parameters.</p>
         <${Statements} ...${preview} />
-        <div class="row">
+        <div class="row end sql-submit">
           ${preview.list && html`<button class="btn ghost sm" onClick=${() => copyText(preview.list.join('\n'), 'SQL copied')}><${Icon} name="copy" />Copy</button>`}
           <div class="spacer"></div>
           <button class="btn" onClick=${() => setConfirming(false)}>Cancel</button>

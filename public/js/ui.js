@@ -3,10 +3,29 @@ import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-h
 import { signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
 import { toasts, dismissToast } from './store.js';
+import { focusCommand, placePopup } from './popup.js';
 
 /** A Lucide icon from /icons, drawn as a CSS mask so it takes the text colour. */
-export function Icon({ name, class: cls, spin }) {
-  return html`<span class=${cx('i', cls, spin && 'spin')} style=${{ '--m': `url(/icons/${name}.svg)` }} aria-hidden="true"></span>`;
+export function Icon({ name, class: cls }) {
+  return html`<span class=${cx('i', cls)} style=${{ '--m': `url(/icons/${name}.svg)` }} aria-hidden="true"></span>`;
+}
+
+/** Swipe down on the header, leaving scroll gestures and header buttons alone. */
+export function sheetDrag(event, close) {
+  if (!event.isPrimary || event.button !== 0 || event.target.closest('button, input, a')) return;
+  const head = event.currentTarget;
+  const { pointerId, clientY, clientX } = event;
+  head.setPointerCapture(pointerId);
+  const listeners = new AbortController();
+  const stop = () => listeners.abort();
+  const options = { signal: listeners.signal };
+  head.addEventListener('pointercancel', stop, options);
+  head.addEventListener('lostpointercapture', stop, options);
+  head.addEventListener('pointerup', e => {
+    if (e.pointerId !== pointerId) return;
+    stop();
+    if (e.clientY - clientY > Math.max(52, Math.abs(e.clientX - clientX))) close();
+  }, options);
 }
 
 /**
@@ -28,22 +47,25 @@ export const Logo = ({ size = 26 }) => html`<svg class="logo" width=${size} heig
   </g>
 </svg>`;
 
-export const Spinner = ({ class: cls }) => html`<${Icon} name="loader-circle" spin class=${cls} />`;
+// A small inline indicator keeps the action label visible during a write.
+export const BusyDots = ({ class: cls }) => html`<span class=${cx('busy-dots', cls)} aria-hidden="true"><span></span><span></span><span></span></span>`;
 
 /**
  * A native modal <dialog>: focus trap, Esc and the backdrop come for free. `open` drives it; `onClose` runs when the
  * user closes it (Esc or a click on the backdrop). Children only render while open.
  */
-export function Modal({ open, onClose, class: cls, label, children }) {
+export function Modal({ open, onClose, class: cls, label, descriptionId, children }) {
   const ref = useRef(null);
+  const backdrop = useRef(false);
   useLayoutEffect(() => {
     const d = ref.current;
     if (open && !d.open) d.showModal();
     else if (!open && d.open) d.close();
   }, [open]);
-  return html`<dialog ref=${ref} class=${cx('modal', cls)} aria-label=${label}
+  return html`<dialog ref=${ref} class=${cx('modal', cls)} aria-label=${label} aria-describedby=${descriptionId}
     onClose=${() => open && onClose()} onCancel=${(e) => { e.preventDefault(); onClose(); }}
-    onClick=${(e) => { if (e.target === ref.current) onClose(); }}>${open && children}</dialog>`;
+    onPointerDown=${(e) => { backdrop.current = e.target === ref.current; }}
+    onClick=${(e) => { if (backdrop.current && e.target === ref.current) onClose(); }}>${open && children}</dialog>`;
 }
 
 const asking = signal(null);
@@ -61,13 +83,18 @@ export function confirmDialog({ title, message, confirmText = 'Confirm', danger 
 export function ConfirmDialog() {
   const a = asking.value;
   const done = (ok) => { asking.value = null; a.resolve(ok); };
-  return html`<${Modal} open=${!!a} label=${a?.title} class="dialog confirm" onClose=${() => done(false)}>
+  return html`<${Modal} open=${!!a} label=${a?.title} descriptionId=${a?.message ? 'confirm-message' : undefined}
+    class="dialog confirm" onClose=${() => done(false)}>
     ${a && html`<div class="dialog-body">
-      <div class="dialog-head"><h2>${a.title}</h2></div>
-      ${a.message && html`<p class="confirm-message">${a.message}</p>`}
+      <div class="confirm-copy">
+        <${Icon} name=${a.danger ? 'triangle-alert' : 'info'} class=${a.danger ? 'warning' : 'notice'} />
+        <div><h2>${a.title}</h2>
+          ${a.message && html`<p id="confirm-message" class="confirm-message">${a.message}</p>`}
+        </div>
+      </div>
       <div class="row end">
-        <button class="btn" onClick=${() => done(false)}>Cancel</button>
-        <button class=${cx('btn primary', a.danger && 'danger')} autofocus onClick=${() => done(true)}>${a.confirmText}</button>
+        <button class="btn" autofocus=${a.danger} onClick=${() => done(false)}>Cancel</button>
+        <button class=${cx('btn primary', a.danger && 'danger')} autofocus=${!a.danger} onClick=${() => done(true)}>${a.confirmText}</button>
       </div>
     </div>`}
   <//>`;
@@ -79,43 +106,71 @@ export function ConfirmDialog() {
  * the icon instead of being an icon button; `align="start"` lines the menu up with the button's left edge, not its right.
  */
 export function Menu({ icon = 'ellipsis', label, text, align = 'end', children, class: cls, buttonClass }) {
-  const [pos, setPos] = useState(null);
+  const [initial, setInitial] = useState(null);
   const wrap = useRef(null);
+  const trigger = useRef(null);
+  const menu = useRef(null);
+  const close = () => setInitial(null);
+  const dismiss = () => {
+    if (menu.current?.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
+    close();
+  };
+  useLayoutEffect(() => {
+    if (!initial) return;
+    placePopup(menu.current, trigger.current, align);
+    focusCommand(menu.current, initial);
+  }, [initial, align]);
   useEffect(() => {
-    if (!pos) return undefined;
-    const close = () => setPos(null);
-    const outside = (e) => { if (!wrap.current?.contains(e.target)) close(); };
-    const esc = (e) => { if (e.key === 'Escape') close(); };
+    if (!initial) return undefined;
+    const outside = (e) => { if (!e.composedPath().includes(wrap.current)) close(); };
     document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', esc);
-    addEventListener('scroll', close, true);
+    document.addEventListener('focusin', outside);
+    // Scrolling a long list inside the popup does not move its anchor.
+    addEventListener('scroll', outside, true);
     addEventListener('resize', close);
     return () => {
       document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', esc);
-      removeEventListener('scroll', close, true);
+      document.removeEventListener('focusin', outside);
+      removeEventListener('scroll', outside, true);
       removeEventListener('resize', close);
     };
-  }, [pos]);
-  const toggle = (e) => {
-    e.stopPropagation();
-    if (pos) { setPos(null); return; }
-    const r = e.currentTarget.getBoundingClientRect();
-    const up = innerHeight - r.bottom < 240;
-    const x = align === 'start' ? { left: `${Math.max(8, r.left)}px` } : { right: `${Math.max(8, innerWidth - r.right)}px` };
-    setPos({ ...x, ...(up ? { bottom: `${innerHeight - r.top + 4}px` } : { top: `${r.bottom + 4}px` }) });
+  }, [initial]);
+  const key = (e) => {
+    if (initial) menuKey(e, menu.current, dismiss);
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      setInitial(e.key === 'ArrowDown' ? 'Home' : 'End');
+    }
   };
-  return html`<div class=${cx('menu', cls)} ref=${wrap}>
-    <button class=${cx(!text && 'icon-btn', buttonClass)} aria-label=${text ? undefined : label} title=${label} aria-haspopup="menu" aria-expanded=${!!pos} onClick=${toggle}>
+  return html`<div class=${cx('menu', cls)} ref=${wrap} onKeyDown=${key}>
+    <button type="button" ref=${trigger} class=${cx(!text && 'icon-btn', buttonClass)} aria-label=${text ? undefined : label} title=${label}
+      aria-haspopup="menu" aria-expanded=${!!initial} onClick=${(e) => { e.stopPropagation(); setInitial(initial ? null : 'Home'); }}>
       <${Icon} name=${icon} />${text && html`<span>${text}</span>`}</button>
-    ${pos && html`<div class="menu-pop" role="menu" style=${pos} onClick=${() => setPos(null)}>${children}</div>`}
+    ${initial && html`<div class="menu-pop" ref=${menu} role="menu" tabIndex="-1" aria-label=${label}
+      onClick=${(e) => { e.stopPropagation(); if (e.target.closest('button:enabled')) dismiss(); }}>${children}</div>`}
   </div>`;
 }
 
+function menuKey(e, menu, dismiss) {
+  if (e.key === 'Tab') { dismiss(); return; }
+  if (!['Escape', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === 'Escape') dismiss();
+  else focusCommand(menu, e.key);
+}
+
 export const MenuItem = ({ icon, danger, disabled, onClick, title, children }) => html`
-  <button role="menuitem" disabled=${disabled} class=${cx('menu-item', danger && 'danger')} title=${title} onClick=${onClick}>
+  <button type="button" role="menuitem" disabled=${disabled} class=${cx('menu-item', danger && 'danger')} title=${title} onClick=${onClick}>
     ${icon && html`<${Icon} name=${icon} />`}<span>${children}</span>
   </button>`;
+
+export const PaletteHelp = () => html`<div class="palette-help">
+  <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+  <span><kbd>Enter</kbd> Select</span>
+  <span><kbd>Esc</kbd> Close</span>
+</div>`;
 
 /** A segmented control: `options` is [value, label, icon?][]. */
 export const Seg = ({ value, options, onChange, label, small }) => html`
@@ -140,7 +195,7 @@ export const Empty = ({ icon, title, children }) => html`
 export const Field = ({ label, hint, children }) => html`
   <label class="field"><span class="field-label">${label}</span>${children}${hint && html`<span class="field-hint">${hint}</span>`}</label>`;
 
-/** A button that shows a spinner while its async `onClick` runs, and cannot be pressed twice meanwhile. */
+/** A button that indicates progress while its async `onClick` runs, and cannot be pressed twice meanwhile. */
 export function AsyncButton({ onClick, class: cls, icon, busyText, title, disabled, children }) {
   const [busy, setBusy] = useState(false);
   const run = async (e) => {
@@ -148,7 +203,7 @@ export function AsyncButton({ onClick, class: cls, icon, busyText, title, disabl
     try { await onClick(e); } finally { setBusy(false); }
   };
   return html`<button class=${cls} title=${title} disabled=${busy || disabled} onClick=${run}>
-    ${busy ? html`<${Spinner} />` : icon && html`<${Icon} name=${icon} />`}${busy && busyText ? busyText : children}
+    ${busy ? html`<${BusyDots} />` : icon && html`<${Icon} name=${icon} />`}${busy && busyText ? busyText : children}
   </button>`;
 }
 
@@ -164,12 +219,14 @@ export function Toasts() {
 /** A menu at the pointer (a right click, or a row's ⋯), kept on screen; a click outside, Esc or a click on an item closes it. */
 export function ContextMenu({ at, onClose, children }) {
   const ref = useRef(null);
+  const previous = useRef(document.activeElement);
+  const dismiss = () => { previous.current?.focus({ preventScroll: true }); onClose(); };
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
-    if (r.bottom > innerHeight - 8) el.style.top = `${Math.max(8, innerHeight - r.height - 8)}px`;
-    if (r.right > innerWidth - 8) el.style.left = `${Math.max(8, innerWidth - r.width - 8)}px`;
+    el.style.top = `${Math.max(8, Math.min(at.y, innerHeight - el.offsetHeight - 8))}px`;
+    el.style.left = `${Math.max(8, Math.min(at.x, innerWidth - el.offsetWidth - 8))}px`;
+    focusCommand(el, 'Home');
   }, [at]);
   useEffect(() => {
     const away = (e) => { if (!ref.current?.contains(e.target)) onClose(); };
@@ -177,9 +234,11 @@ export function ContextMenu({ at, onClose, children }) {
     document.addEventListener('pointerdown', away, true);
     document.addEventListener('keydown', esc);
     addEventListener('blur', onClose);
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); removeEventListener('blur', onClose); };
+    addEventListener('resize', onClose);
+    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); removeEventListener('blur', onClose); removeEventListener('resize', onClose); };
   }, []);
-  return html`<div class="menu-pop ctx-menu" role="menu" ref=${ref} style=${{ left: `${at.x}px`, top: `${at.y}px` }} onClick=${onClose}>${children}</div>`;
+  return html`<div class="menu-pop ctx-menu" role="menu" tabIndex="-1" ref=${ref} onKeyDown=${(e) => menuKey(e, ref.current, dismiss)}
+    onClick=${(e) => { if (e.target.closest('button:enabled')) onClose(); }}>${children}</div>`;
 }
 
 /** A drag handle between two panes; `onMove(dx, dy)` gets the distance from where the drag started. */

@@ -3,6 +3,16 @@
 import { html, cx } from './lib.js';
 import { highlight, languageFor } from './highlight.js';
 
+/** Keep the filename in view even when the directory or rename is long. */
+export function DiffPath({ path, from }) {
+  const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  const context = [from, path.slice(0, Math.max(index, 0))].filter(Boolean).join(' → ');
+  return html`<span class="diff-dialog-path" title=${from ? `${from} → ${path}` : path}>
+    <strong>${path.slice(index + 1)}</strong>
+    ${context && html`<span>${context}</span>`}
+  </span>`;
+}
+
 /** Hunks of rows { type: 'ctx'|'add'|'del'|'note', old, new, text }. */
 export function parseDiff(diff) {
   const hunks = [];

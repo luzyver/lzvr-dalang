@@ -16,6 +16,8 @@ export const now = signal(Date.now());
  */
 export const route = signal({ view: 'home' });
 export const approvals = signal([]);
+export const approvalsPending = signal(true);
+export const approvalErrors = signal([]);
 /** Database writes agents asked for on "write with approval" connections of the SQL editor. */
 export const dbApprovals = signal([]);
 /** Commands agents asked to run on SSH hosts set to "every command after approval". */
@@ -31,15 +33,19 @@ const pref = (k, v) => { try { const s = localStorage.getItem(k); return s == nu
 const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 
 export const ui = {
-  /** mobile: the sidebar drawer; desktop: whether the sidebar column is shown */
+  /** Mobile chat picker and desktop sidebar visibility. */
   sidebarOpen: signal(false),
+  chatFocus: signal(false),
   sidebarHidden: signal(pref('dalang-sidebar-hidden', false)),
   /** Closed until asked for, or until a turn in the open chat leaves changed files (see autoOpenInspector). */
   inspectorOpen: signal(wide() && pref('dalang-inspector', false)),
   /** The inspector's width in px on wide screens (dragged at its edge), and whether it fills the main area. */
-  inspectorWidth: signal(pref('dalang-inspector-width', 480)),
+  inspectorWidth: signal(pref('dalang-inspector-width', 340)),
   inspectorMax: signal(false),
-  inspectorTab: signal('changes'),
+  sections: signal(new Set(['changes', 'agents'])),
+  reveal: signal(null),
+  review: signal(null), // 'diff' (wide file review) or 'git' (full Git controls)
+  railId: signal(null),
   palette: signal(false),
   addProject: signal(false),
   collapsed: signal(new Set(pref('dalang-collapsed', []))),
@@ -49,6 +55,80 @@ export const ui = {
    */
   groupBy: signal(pref('dalang-group-by', 'project')),
 };
+
+/** Only confirmed pins for the signed-in account. The server protects the whole chat family. */
+export const pins = signal(new Set());
+const orderKey = (user) => `dalang-project-order:${user.id ?? user.name}`;
+const projectOrder = signal([]);
+me.subscribe((user) => {
+  pins.value = new Set();
+  const order = user && pref(orderKey(user), []);
+  projectOrder.value = Array.isArray(order) ? order : [];
+  ui.railId.value = null;
+});
+const savePin = (id, pinned) => api(`/api/conversations/${encodeURIComponent(id)}/pin`, { method: 'PUT', body: { pinned } });
+export const isPinned = (id, agents = []) => pins.value.has(id) || agents.some(c => pins.value.has(c.id));
+export async function togglePin(id, agents = []) {
+  const user = me.peek();
+  const pinned = !isPinned(id, agents);
+  await savePin(id, pinned);
+  if (user !== me.peek()) return;
+  const next = new Set(pins.peek());
+  for (const key of pinned ? [id] : [id, ...agents.map(c => c.id)]) {
+    // A poll started before this write may still be reading another project.
+    if (latestLoad?.pending) latestLoad.pinChanges.set(key, pinned);
+    if (pinned) next.add(key);
+    else next.delete(key);
+  }
+  pins.value = next;
+}
+
+/** Import device-only shortcuts once, retaining failed writes for the next refresh. */
+async function importPins(user, chats, confirmed) {
+  if (!user) return;
+  const key = `dalang-pins:${user.id ?? user.name}`;
+  const saved = pref(key, []);
+  if (!Array.isArray(saved) || !saved.length) return;
+  const visible = new Set(chats.map(c => c.id));
+  const pending = new Set(saved);
+  let failed = false;
+  await Promise.all([...pending].filter(id => visible.has(id)).map(async id => {
+    try {
+      if (!confirmed.has(id)) await savePin(id, true);
+      pending.delete(id);
+      confirmed.add(id);
+    } catch { failed = true; }
+  }));
+  keep(key, [...pending]);
+  if (failed && me.peek() === user) toast('Some old pins couldn’t be saved. Those chats may still expire. Retrying on refresh.', 'err');
+}
+
+/** Sort only the sidebar. New projects follow saved ones in server order. */
+export const railProjects = computed(() => {
+  const order = projectOrder.value;
+  if (!order.length) return projects.value;
+  const rank = new Map(order.map((id, i) => [id, i]));
+  return [...projects.value].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));
+});
+
+export function moveProject(id, targetId) {
+  const ids = railProjects.peek().map(p => p.id);
+  const from = ids.indexOf(id);
+  const to = ids.indexOf(targetId);
+  if (from < 0 || to < 0 || from === to) return;
+  // When there is no open chat, the first project is implicitly selected.
+  if (route.peek().view !== 'chat' && !ui.railId.peek()) ui.railId.value = ids[0];
+  ids.splice(from, 1);
+  ids.splice(to, 0, id);
+  projectOrder.value = ids;
+  if (me.peek()) keep(orderKey(me.peek()), ids);
+}
+
+export function selectProject(id) {
+  ui.railId.value = id;
+  setGroupBy('project');
+  if (innerWidth > 900 && ui.sidebarHidden.value) toggleSidebar();
+}
 
 export function setGroupBy(by) {
   ui.groupBy.value = by;
@@ -73,11 +153,22 @@ function markSeen(list) {
 /** Chats whose inspector was closed by hand: changed files do not open it again there until the page reloads. */
 const dismissed = new Set();
 
+export function toggleSection(name, open) {
+  const next = new Set(ui.sections.peek());
+  if (open) next.add(name); else next.delete(name);
+  ui.sections.value = next;
+}
+
 export function toggleInspector(open = !ui.inspectorOpen.value, tab) {
   const r = route.peek();
   if (r.view === 'chat') { if (open) dismissed.delete(r.id); else dismissed.add(r.id); }
   batch(() => {
-    if (tab) ui.inspectorTab.value = tab;
+    if (open) ui.chatFocus.value = false;
+    if (!open || tab) ui.review.value = null;
+    if (tab) {
+      toggleSection(tab, true);
+      ui.reveal.value = { name: tab };
+    }
     ui.inspectorOpen.value = open;
     if (!open) ui.inspectorMax.value = false;
   });
@@ -86,12 +177,14 @@ export function toggleInspector(open = !ui.inspectorOpen.value, tab) {
 
 /** The open chat's files changed: show them, on a screen wide enough for a column, unless it was closed there. */
 export function autoOpenInspector(id, changed) {
-  if (!changed || !wide() || ui.inspectorOpen.peek() || dismissed.has(id)) return;
-  batch(() => { ui.inspectorTab.value = 'changes'; ui.inspectorOpen.value = true; });
+  if (!changed || !wide() || ui.chatFocus.peek() || ui.inspectorOpen.peek() || dismissed.has(id)) return;
+  batch(() => { toggleSection('changes', true); ui.inspectorOpen.value = true; });
 }
 
 export function setInspectorWidth(px) {
-  const w = Math.round(Math.min(Math.max(px, 360), Math.max(360, innerWidth - 560)));
+  // Only the docked column shares space with the sidebar and chat.
+  const max = wide() ? innerWidth - 760 : innerWidth;
+  const w = Math.round(Math.min(Math.max(px, 320), max));
   ui.inspectorWidth.value = w;
   keep('dalang-inspector-width', w);
 }
@@ -131,15 +224,78 @@ export function findConv(id) {
   return null;
 }
 
-export async function loadProjects() {
-  const list = await api('/api/projects');
-  const entries = await Promise.all(list.map(async (p) => [p.id, await api(`/api/projects/${p.id}/conversations`)]));
+// The onboarding check and sidebar quota display can share the same initial requests.
+let accountRequest;
+export function loadAccountLists() {
+  const user = me.peek();
+  if (accountRequest?.user === user) return accountRequest.promise;
+  const promise = Promise.all([api('/api/accounts'), api('/api/accounts?backend=claude')])
+    .finally(() => { if (accountRequest?.promise === promise) accountRequest = null; });
+  accountRequest = { user, promise };
+  return promise;
+}
+
+// Publish names first, but keep the cross-project chat tree atomic. A child can
+// belong to a different project and would briefly look like a top-level chat.
+export const projectPhase = signal('ready');
+export function beginProjectLoad() {
   batch(() => {
+    projects.value = [];
+    convs.value = new Map();
+    projectPhase.value = 'projects';
+  });
+}
+
+let latestLoad;
+export function loadProjects({ poll = false } = {}) {
+  if (poll && latestLoad?.pending && latestLoad.user === me.peek()) return latestLoad.promise;
+  const request = { user: me.peek(), pending: true, pinChanges: new Map() };
+  latestLoad = request;
+  request.promise = readProjects(request).finally(() => { request.pending = false; });
+  return request.promise;
+}
+
+async function readProjects(request) {
+  const initial = projectPhase.peek() !== 'ready';
+  const current = () => latestLoad === request && me.peek() === request.user;
+  if (initial) projectPhase.value = 'projects';
+  let list;
+  const entries = [];
+  try {
+    list = await api('/api/projects');
+    if (initial && current() && list.length) batch(() => {
+      projects.value = list;
+      projectPhase.value = 'chats';
+    });
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
+      while (request.pending && current() && next < list.length) {
+        const index = next++;
+        const { id } = list[index];
+        entries[index] = [id, await api(`/api/projects/${id}/conversations`)];
+      }
+    }));
+  } catch (error) {
+    if (current() && initial) projectPhase.value = 'error';
+    if (current()) throw error;
+  }
+  if (!current()) return latestLoad.user === request.user && latestLoad !== request ? latestLoad.promise : undefined;
+  const chats = entries.flatMap(([, list]) => list);
+  const confirmed = new Set(chats.filter(c => c.pinned).map(c => c.id));
+  await importPins(request.user, chats, confirmed);
+  if (!current()) return latestLoad.user === request.user && latestLoad !== request ? latestLoad.promise : undefined;
+  for (const [id, pinned] of request.pinChanges) {
+    if (pinned) confirmed.add(id);
+    else confirmed.delete(id);
+  }
+  batch(() => {
+    pins.value = confirmed;
     projects.value = list;
     convs.value = new Map(entries);
     now.value = Date.now();
+    projectPhase.value = 'ready';
+    if (!seen.value) { seen.value = {}; markSeen(chats); }
   });
-  if (!seen.value) { seen.value = {}; markSeen(entries.flatMap(([, l]) => l)); }
   // The open chat is gone (deleted elsewhere, or its project removed); the one in view is read as it changes.
   const r = route.value;
   if (r.view === 'chat' && !findConv(r.id)) goHome();
@@ -173,6 +329,15 @@ const setHash = (hash) => history.replaceState(null, '', `${location.pathname}${
 export function openChat(id, focusEvent) {
   if (!findConv(id)) { goHome(); return; }
   batch(() => {
+    const current = route.peek();
+    if (current.view !== 'settings' || current.previous.id !== id) {
+      if (innerWidth <= 900) {
+        ui.inspectorOpen.value = false;
+        ui.inspectorMax.value = false;
+      }
+      if (current.id !== id) ui.review.value = null;
+      ui.railId.value = null;
+    }
     route.value = { view: 'chat', id, focusEvent };
     ui.sidebarOpen.value = false;
     ui.palette.value = false;
@@ -182,8 +347,7 @@ export function openChat(id, focusEvent) {
 }
 
 export function goHome() {
-  route.value = { view: 'home' };
-  setHash('');
+  openView('home');
 }
 
 export function openView(view) {
@@ -210,6 +374,7 @@ export function openSqlEditor() {
 export const newChat = (project, worktree = false) => guarded(async () => {
   const c = await api(`/api/projects/${project.id}/conversations`, { method: 'POST', body: worktree ? { worktree } : {} });
   await loadProjects();
+  if (ui.groupBy.peek() === 'archive') setGroupBy('project');
   openChat(c.id);
 });
 
@@ -218,7 +383,7 @@ function clearSharedApprovals() {
   batch(() => { approvals.value = []; dbApprovals.value = []; sshApprovals.value = []; });
 }
 export function clearApprovals() {
-  batch(() => { clearSharedApprovals(); clickupApprovals.value = []; workspaceApprovals.value = []; workspaceApprovalError.value = ''; });
+  batch(() => { approvalsPending.value = true; approvalErrors.value = []; clearSharedApprovals(); clickupApprovals.value = []; workspaceApprovals.value = []; workspaceApprovalError.value = ''; });
 }
 
 // A new session must start empty even if its first poll fails.
@@ -251,26 +416,36 @@ export function refreshWorkspaceApprovals({ poll = false } = {}) {
   return request.promise;
 }
 
+const approvalFeeds = [
+  { key: 'chat', url: '/api/approvals', list: approvals },
+  { key: 'db', url: '/api/db/approvals', list: dbApprovals },
+  { key: 'ssh', url: '/api/ssh/approvals', list: sshApprovals },
+  { key: 'clickup', url: '/api/clickup/approvals', list: clickupApprovals },
+];
+
+let approvalRead = 0;
 export async function refreshApprovals({ poll = false } = {}) {
   const user = me.value;
   if (!user) return;
-  const stale = () => me.value !== user; // signed out or in as another meanwhile: the answer is not this session's
-  const workspace = refreshWorkspaceApprovals({ poll });
-  // Personal changes wait for whoever asked; the rest are anyone's to decide who may open what they are about.
-  try {
-    const clickup = await api('/api/clickup/approvals');
-    if (stale()) return;
-    clickupApprovals.value = clickup;
-  } catch (err) {
-    if (!stale() && err.status === 403) clickupApprovals.value = [];
-  }
-  if (stale()) return;
-  try {
-    const [chats, dbs, ssh] = await Promise.all([api('/api/approvals'), api('/api/db/approvals'), api('/api/ssh/approvals')]);
-    if (stale()) return;
-    batch(() => { approvals.value = chats; dbApprovals.value = dbs; sshApprovals.value = ssh; });
-  } catch { /* retried on the next tick */ }
-  await workspace;
+  const read = ++approvalRead;
+  // A slow or unavailable service must not hide requests from the others. A poll that
+  // started before a decision must not restore the old list after a newer read.
+  const reads = approvalFeeds.map(async feed => {
+    const { key, url, list } = feed;
+    let items, failure;
+    try { items = await api(url); } catch (error) { failure = error; }
+    if (me.value !== user || feed.applied > read) return;
+    feed.applied = read;
+    batch(() => {
+      if (!failure) list.value = items;
+      else if (failure.status === 403 || failure instanceof Unauthorized) list.value = [];
+      const errors = approvalErrors.peek();
+      if (failure && !errors.includes(key)) approvalErrors.value = [...errors, key];
+      if (!failure && errors.includes(key)) approvalErrors.value = errors.filter(k => k !== key);
+    });
+  });
+  await Promise.all([refreshWorkspaceApprovals({ poll }), ...reads]);
+  if (me.value === user) approvalsPending.value = false;
 }
 
 export function openSettings(section = 'appearance', tab) {

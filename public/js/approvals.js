@@ -1,11 +1,15 @@
 // Messages one chat wants to send another (via MCP), database writes agents ask for on "write with approval"
 // connections of the SQL editor, commands agents ask for on SSH hosts that need approval, and ClickUp actions requested on your behalf wait here until a human decides. Shown as cards in the chat concerned and all together
 // in the Approvals view.
-import { useState } from '../vendor/preact-hooks.js';
+import { approvalQueue, matchesApproval, sources } from './approval-queue.js';
+import { copyText } from './code.js';
+import { clock, dateTime } from './format.js';
+import { useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
 import { AsyncButton, Empty, Icon } from './ui.js';
-import { approvals, clickupApprovals, workspaceApprovals, workspaceApprovalError, refreshWorkspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, loadProjects, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
+import { Skeleton } from './loading.js';
+import { approvalErrors, approvals, approvalsPending, clickupApprovals, workspaceApprovals, workspaceApprovalError, refreshWorkspaceApprovals, dbApprovals, findConv, sshApprovals, guarded, loadProjects, openChat, refreshApprovals, toast, toggleSidebar } from './store.js';
 
 const size = (n) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 
@@ -19,7 +23,7 @@ export function ApprovalCard({ a, showTarget }) {
   return html`<div class="card approval">
     <div class="card-icon"><${Icon} name="shield-check" /></div>
     <div class="card-body">
-      <strong>${chatName(a.from_conv)} wants to message ${showTarget ? html`<a onClick=${() => openChat(a.to_conv)}>${chatName(a.to_conv)}</a>` : 'this chat'}</strong>
+      <strong>${chatName(a.from_conv)} wants to message ${showTarget ? html`<button class="request-link" onClick=${() => openChat(a.to_conv)}>${chatName(a.to_conv)}</button>` : 'this chat'}</strong>
       <div class="card-text">${a.prompt}</div>
       <div class="card-actions">
         <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>Approve<//>
@@ -44,7 +48,7 @@ export function DbApprovalCard({ a, showChat }) {
     <div class="card-icon"><${Icon} name="database" /></div>
     <div class="card-body">
       <strong>${a.who || 'An agent'} wants to write on <span class="mono">${a.conn}</span>${a.database && html` · <span class="mono">${a.database}</span>`}
-        ${showChat && a.conv && html` from <a onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</a>`}</strong>
+        ${showChat && a.conv && html` from <button class="request-link" onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</button>`}</strong>
       ${a.unsafe?.map((u) => html`<div class="sql-warning small"><${Icon} name="triangle-alert" /><span><strong>${u}</strong>: it changes every row of the table.</span></div>`)}
       <pre class="card-text mono">${a.sql}</pre>
       ${a.status !== 'pending' ? html`<p class="sql-warning">${a.status === 'executing'
@@ -53,7 +57,7 @@ export function DbApprovalCard({ a, showChat }) {
       ${a.status === 'unknown' && html`<span class="dim small">Dismiss closes this request without running it again. Its outcome remains uncertain.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('dismiss')}>Dismiss<//>
-      </div>`}` : html`<span class="dim small">Approve backs up the rows it changes, then runs it as written with writes allowed; the outcome goes back to the chat.</span>
+      </div>`}` : html`<span class="dim small">Approval backs up affected rows and runs the script as written. The result goes back to the chat.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>Approve and run<//>
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('reject')}>Reject<//>
@@ -73,8 +77,8 @@ export function SshApprovalCard({ a, showChat }) {
   return html`<div class="card approval">
     <div class="card-icon"><${Icon} name="terminal" /></div>
     <div class="card-body">
-      <strong>${a.who || 'An agent'} wants to run a command on <span class="mono">${a.host}</span>${a.sudo && ' as root (sudo)'}
-        ${showChat && a.conv && html` from <a onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</a>`}</strong>
+      <strong>${a.who || 'An agent'} wants to run a command on <span class="mono">${a.host}</span>${a.sudo && html` <span class="warn">as root (sudo)</span>`}
+        ${showChat && a.conv && html` from <button class="request-link" onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</button>`}</strong>
       ${a.dangerous?.map((d) => html`<div class="sql-warning small"><${Icon} name="triangle-alert" /><span>Held: <strong>${d}</strong></span></div>`)}
       <pre class="card-text mono">${a.command}</pre>
       ${a.status !== 'pending' ? html`<p class="sql-warning">${a.status === 'executing'
@@ -83,7 +87,7 @@ export function SshApprovalCard({ a, showChat }) {
       ${a.status === 'unknown' && html`<span class="dim small">Dismiss closes this request without running it again. Its outcome remains uncertain.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('dismiss')}>Dismiss<//>
-      </div>`}` : html`<span class="dim small">Approve runs it now, as written (timeout ${Math.round(a.timeoutMs / 1000)} s); its output goes back to the chat.</span>
+      </div>`}` : html`<span class="dim small">Approval runs this command immediately with a ${Math.round(a.timeoutMs / 1000)} s timeout. The output goes back to the chat.</span>
       <div class="card-actions">
         <${AsyncButton} class="btn primary sm" icon="check" onClick=${decide('approve')}>Approve and run<//>
         <${AsyncButton} class="btn sm" icon="x" onClick=${decide('reject')}>Reject<//>
@@ -192,7 +196,7 @@ function ChangeCard({ a, showChat, workspace = false }) {
     <div class="card-icon"><${Icon} name=${message ? 'message-square' : 'circle-check'} /></div>
     <div class="card-body">
       <strong>${a.who || 'An agent'} wants to ${message ? 'send a Valid Workspace message' : `change ${service}`} as you
-        ${showChat && a.conv && html` from <a onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</a>`}</strong>
+        ${showChat && a.conv && html` from <button class="request-link" onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</button>`}</strong>
       ${!message && html`<div>${a.action.title}${a.action.url && html` <a class="small" href=${a.action.url} target="_blank" rel="noopener">open</a>`}</div>`}
       ${a.action.details.length > 0 && html`<div class=${workspace ? 'small workspace-preview' : 'small'}>
         ${a.action.details.map((d) => html`<div><span class="dim">${d.label}</span> <span style="white-space: pre-wrap; overflow-wrap: anywhere">${d.value}</span></div>`)}
@@ -236,7 +240,7 @@ function ClickUpMessageCard({ a, showChat }) {
     <div class="card-icon"><${Icon} name="message-square" /></div>
     <div class="card-body">
       <strong>${a.who || 'An agent'} wants to send a ClickUp message as you
-        ${showChat && a.conv && html` from <a onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</a>`}</strong>
+        ${showChat && a.conv && html` from <button class="request-link" onClick=${() => openChat(a.conv)}>${chatName(a.conv)}</button>`}</strong>
       <${ClickUpWhere} d=${a.dest} />
       ${a.files?.length > 0 && html`<div class="small">
         <div><span class="dim">Files</span> ${a.files.map((f) => `${f.name} (${size(f.size)})`).join(', ')}</div>
@@ -260,36 +264,170 @@ function ClickUpMessageCard({ a, showChat }) {
   </div>`;
 }
 
+const cards = {
+  chat: ApprovalCard, db: DbApprovalCard, ssh: SshApprovalCard,
+  workspace: WorkspaceApprovalCard, clickup: ClickUpApprovalCard,
+};
+
+const states = { executing: 'Running', sending: 'Sending', unknown: 'Outcome unknown' };
+
+const requestGroups = () => ({
+  chat: approvals.value, db: dbApprovals.value, ssh: sshApprovals.value,
+  workspace: workspaceApprovals.value, clickup: clickupApprovals.value,
+});
+
+export function chatRequests(id) {
+  const groups = requestGroups();
+  for (const source of Object.keys(groups)) {
+    groups[source] = groups[source].filter(a => (source === 'chat' ? a.to_conv : a.conv) === id);
+  }
+  return approvalQueue(groups, chatName).reverse();
+}
+
+function RequestByline({ row, inline }) {
+  const { source, a, time } = row;
+  const { label, icon } = sources[source];
+  return html`<div class="request-byline">
+    <span class="request-source"><${Icon} name=${icon} />${label}</span>
+    ${time != null && html`<span title=${dateTime(time)}>${inline ? clock(time) : dateTime(time)}</span>`}
+    <span class="request-status" data-status=${a.status}>${states[a.status] || (inline ? 'Needs approval' : 'Pending')}</span>
+  </div>`;
+}
+
+// Reuse the decision controls and exact payload shown in the Approvals inbox.
+export function ChatRequest({ row }) {
+  const { source, a } = row;
+  const Card = cards[source];
+  const code = source === 'db' ? a.sql : source === 'ssh' ? a.command : null;
+  const copy = source === 'db' ? 'Copy SQL' : 'Copy command';
+  return html`<article class="chat-request" data-source=${source} aria-label=${row.title}>
+    <header><${RequestByline} row=${row} inline />
+      ${code && html`<button class="icon-btn sm" title=${copy} aria-label=${copy} onClick=${() => copyText(code)}><${Icon} name="copy" /></button>`}
+    </header>
+    <${Card} a=${a} />
+  </article>`;
+}
+
+function RequestRow({ row, active, select }) {
+  const { a, source, target, preview, time, warning } = row;
+  const { label, icon } = sources[source];
+  return html`<button class="request-row" data-source=${source} aria-current=${active ? 'true' : undefined}
+    onClick=${() => select(row.key)}>
+    <span class="request-source"><${Icon} name=${icon} />${label}</span>
+    <span class="request-meta">
+      ${warning && html`<span class="warn" role="img" aria-label="Warning"><${Icon} name="triangle-alert" /></span>`}
+      ${states[a.status] || clock(time)}
+    </span>
+    <strong>${target || row.title}</strong>
+    <span class="request-snippet">${preview || row.title}</span>
+    <span class="request-review">Review<${Icon} name="chevron-right" class="tiny" /></span>
+  </button>`;
+}
+
+function RequestDetail({ row, active }) {
+  // Mount on first review and keep drafts, disclosures and in-flight actions with their request.
+  const opened = useRef(false);
+  if (active) opened.current = true;
+  if (!opened.current) return null;
+  const { a, source, title } = row;
+  const Card = cards[source];
+  return html`<article hidden=${!active} class="request-detail" data-source=${source} aria-label=${title}>
+    <div class="request-paper">
+      <${RequestByline} row=${row} />
+      <h2 tabindex="-1">${title}</h2>
+      <${Card} a=${a} showTarget showChat />
+    </div>
+  </article>`;
+}
+
+function WorkspaceIssue({ issue, cached }) {
+  return html`<div class="requests-issue" role="status">
+    <${Icon} name="triangle-alert" />
+    <span>${issue === 'denied' ? 'Valid Workspace access denied. Check your Dalang credentials.'
+      : cached ? 'Could not refresh Valid Workspace. Showing the last known requests.' : 'Could not load Valid Workspace approvals.'}</span>
+    ${issue !== 'denied' && html`<${AsyncButton} class="btn sm" onClick=${() => refreshWorkspaceApprovals()}>Try again<//>`}
+  </div>`;
+}
+
 export function ApprovalsView() {
-  const list = approvals.value;
-  const writes = dbApprovals.value;
-  const commands = sshApprovals.value;
-  const clickups = clickupApprovals.value;
-  const workspace = workspaceApprovals.value;
+  const [source, setSource] = useState('');
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState(null);
+  const [expanded, setExpanded] = useState(false);
+  const root = useRef(null);
   const issue = workspaceApprovalError.value;
-  return html`<main class="main">
+  const failed = approvalErrors.value;
+  const incomplete = !!issue || failed.length > 0;
+  const groups = requestGroups();
+  const rows = approvalQueue(groups, chatName);
+  const visible = rows.filter(row => matchesApproval(row, source, query));
+  const loading = approvalsPending.value && !rows.length;
+  const current = selected === null ? visible[0] : visible.find(row => row.key === selected);
+  // Never silently substitute a new decision under the pointer when a request disappears.
+  useLayoutEffect(() => {
+    if (selected === null && current) setSelected(current.key);
+    if (!current) setExpanded(false);
+    if (!rows.length) setSelected(null);
+  }, [current?.key, rows.length, selected]);
+
+  function filter(type, text) {
+    setSource(type);
+    setQuery(text);
+    setSelected(null);
+    setExpanded(false);
+  }
+
+  function select(key) {
+    setSelected(key);
+    setExpanded(true);
+    requestAnimationFrame(() => root.current?.querySelector('.request-detail:not([hidden]) h2')?.focus({ preventScroll: true }));
+  }
+
+  function back() {
+    setExpanded(false);
+    requestAnimationFrame(() => root.current?.querySelector('[aria-current="true"]')?.focus());
+  }
+
+  return html`<main class="main approvals-page" ref=${root}>
     <header class="chat-head">
       <button class="icon-btn sidebar-toggle" aria-label="Show sidebar" onClick=${toggleSidebar}><${Icon} name="panel-left" /></button>
-      <div class="crumbs"><span class="crumb-title">Approvals</span></div>
+      <h1 class="crumb-title">Approvals</h1>
+      ${!!rows.length && html`<span class="requests-count">${rows.length}</span>`}
+      <div class="spacer"></div>
+      <${AsyncButton} class="icon-btn" title="Refresh approvals" icon="refresh-cw" disabled=${loading} onClick=${() => refreshApprovals()} />
     </header>
-    <div class="thread"><div class="page">
-      ${issue && html`<div class="card approval" role="status"><div class="card-body">
-        <strong>Valid Workspace</strong>
-        ${issue === 'denied' ? html`<p>Access denied. Check your Dalang credentials before trying again.</p>`
-          : html`<p>${workspace.length ? 'Could not refresh Workspace approvals. Showing the last known requests.' : 'Could not load Workspace approvals.'}</p>
-          <button class="btn sm" onClick=${refreshWorkspaceApprovals}>Try again</button>`}
-      </div></div>`}
-      ${(list.length > 0 || (!issue && !writes.length && !commands.length && !clickups.length && !workspace.length)) && html`<p class="dim">Chats can message each other through the MCP gateway. Messages that need a human wait here.</p>`}
-      ${list.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} showTarget />`)}
-      ${writes.length > 0 && html`<p class="dim">Database writes agents asked for on connections set to "write with approval" in the SQL editor.</p>`}
-      ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} showChat />`)}
-      ${commands.length > 0 && html`<p class="dim">Commands agents asked to run on SSH hosts set to "every command after approval" (SSH Hosts).</p>`}
-      ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} showChat />`)}
-      ${workspace.length > 0 && html`<p class="dim">Valid Workspace requests awaiting your decision.</p>`}
-      ${workspace.map((a) => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} showChat />`)}
-      ${clickups.length > 0 && html`<p class="dim">ClickUp messages agents asked to send and changes they asked to make as you (Settings → MCP → ClickUp, "Allow sending").</p>`}
-      ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} showChat />`)}
-      ${!issue && !list.length && !writes.length && !commands.length && !clickups.length && !workspace.length && html`<${Empty} icon="inbox" title="Nothing waiting">New requests show up here and in the chat they are meant for.<//>`}
-    </div></div>
+    ${issue && html`<${WorkspaceIssue} issue=${issue} cached=${groups.workspace.length > 0} />`}
+    ${!!failed.length && html`<div class="requests-issue" role="status">
+      <${Icon} name="triangle-alert" />
+      <span>Could not refresh ${failed.map(key => sources[key].label).join(', ')}. Requests may be missing or out of date.</span>
+      <${AsyncButton} class="btn sm" onClick=${() => refreshApprovals()}>Try again<//>
+    </div>`}
+    ${loading ? html`<${Skeleton} kind="approvals" rows=${5} label="Loading approvals" />`
+      : !rows.length ? html`<div class="requests-empty"><${Empty} icon=${incomplete ? 'inbox' : 'shield-check'}
+        title=${incomplete ? 'No other requests' : 'Nothing waiting'}>
+        ${incomplete ? 'Some requests may be unavailable.' : 'New requests will appear here and in the related chat.'}<//></div>`
+      : html`<div class="requests-layout" data-open=${!!(current && expanded)}>
+        <section class="requests-queue" aria-label="Approval requests">
+          <div class="requests-tools">
+            <label><${Icon} name="search" /><input type="search" aria-label="Search requests" placeholder="Search requests"
+              value=${query} onInput=${e => filter(source, e.currentTarget.value)} /></label>
+            <select aria-label="Filter by source" value=${source} onChange=${e => filter(e.currentTarget.value, query)}>
+              <option value="">All sources</option>
+              ${Object.entries(sources).map(([key, item]) => html`<option key=${key} value=${key}>${item.label} (${groups[key].length})</option>`)}
+            </select>
+          </div>
+          <div class="requests-list">
+            ${visible.map(row => html`<${RequestRow} key=${row.key} row=${row} active=${current === row} select=${select} />`)}
+            ${!visible.length && html`<${Empty} icon="search" title="No matching requests">
+              <button class="btn ghost" onClick=${() => filter('', '')}>Clear filters</button><//>`}
+          </div>
+        </section>
+        <section class="requests-reader" aria-label="Request details">
+          <button class="btn ghost requests-back" onClick=${back}><${Icon} name="chevron-left" />Back to requests</button>
+          ${rows.map(row => html`<${RequestDetail} key=${row.key} row=${row} active=${row === current} />`)}
+          ${!current && html`<div class="requests-empty"><${Empty} icon="inbox"
+            title=${visible.length ? 'Select a request to review' : 'No request selected'} /></div>`}
+        </section>
+      </div>`}
   </main>`;
 }

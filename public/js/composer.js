@@ -1,8 +1,11 @@
 // The composer: prompt box with its draft, attachments, the queue, model and effort, Stop and Send.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { DRIVERS, EngineIcon, Icon } from './ui.js';
+import { DRIVERS, EngineIcon, Icon, BusyDots } from './ui.js';
+import { focusCommand, placePopup } from './popup.js';
+import { tokens, usageText, usageTitle } from './format.js';
 import { guarded, toast } from './store.js';
 import { chat, refreshQueue } from './chat-view.js';
 import { MENTION, MENTION_KINDS, mentionKind, mentionText, menuItems, refreshes } from './mention-kinds.js';
@@ -96,7 +99,7 @@ function useMentions(box, setText) {
   const kind = at && MENTION_KINDS[at.kind];
   const menu = at && html`<div class="mention-pop" ref=${pop} role="listbox" aria-label=${kind.label}>
     <div class="menu-label">${kind.label}</div>
-    ${!list ? html`<div class="mention-empty">Loading…</div>`
+    ${!list ? html`<${Skeleton} kind="compact" rows=${3} label="Loading suggestions" />`
       : !items.length ? html`<div class="mention-empty">${list.length ? 'No match' : kind.none}</div>`
       : items.map((x, i) => html`<button key=${x.id} type="button" role="option" aria-selected=${i === sel}
           class=${cx('menu-item', i === sel && 'active')} title=${x.note || x.label}
@@ -109,18 +112,20 @@ function useMentions(box, setText) {
 }
 
 function ChipSelect({ icon, title, value, options, onChange, disabled = false }) {
-  const [pos, setPos] = useState(null);
+  const [expanded, setExpanded] = useState(false);
   const wrap = useRef(null);
   const trigger = useRef(null);
   const menu = useRef(null);
   const current = options.find(([v]) => v === value) || options[0];
-  const close = (restore = false) => { setPos(null); if (restore) trigger.current?.focus(); };
+  const close = (restore = false) => { setExpanded(false); if (restore) trigger.current?.focus(); };
   useLayoutEffect(() => {
-    if (pos) (menu.current?.querySelector('[aria-checked="true"]') || menu.current?.querySelector('button'))?.focus();
-  }, [pos]);
-  useEffect(() => { if (disabled) setPos(null); }, [disabled]);
+    if (!expanded) return;
+    placePopup(menu.current, trigger.current, 'start');
+    (menu.current.querySelector('[aria-checked="true"]') || menu.current.querySelector('button'))?.focus();
+  }, [expanded]);
+  useEffect(() => { if (disabled) setExpanded(false); }, [disabled]);
   useEffect(() => {
-    if (!pos) return undefined;
+    if (!expanded) return undefined;
     const outside = (e) => { if (!wrap.current?.contains(e.target)) close(); };
     const scroll = (e) => { if (!menu.current?.contains(e.target)) close(); };
     const resize = () => close();
@@ -132,35 +137,23 @@ function ChipSelect({ icon, title, value, options, onChange, disabled = false })
       removeEventListener('scroll', scroll, true);
       removeEventListener('resize', resize);
     };
-  }, [pos]);
-  const open = () => {
-    if (disabled) return;
-    const r = trigger.current.getBoundingClientRect();
-    const width = Math.min(300, innerWidth - 16);
-    // Preact 11 leaves numeric style values unitless; these lengths need explicit px.
-    setPos({ left: `${Math.max(8, Math.min(r.left, innerWidth - width - 8))}px`, width: `${width}px`,
-      maxHeight: `${Math.max(0, Math.min(360, r.top - 16))}px`,
-      bottom: `${innerHeight - r.top + 6}px` });
-  };
+  }, [expanded]);
+  const open = () => { if (!disabled) setExpanded(true); };
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); return; }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
-    const items = [...menu.current.querySelectorAll('[role="menuitemradio"]')];
-    const i = items.indexOf(document.activeElement);
-    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
-      : (i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
-    items[next]?.focus();
+    focusCommand(menu.current, e.key);
   };
   return html`<div class="chip-picker" ref=${wrap}
     onBlur=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}>
-    <button type="button" ref=${trigger} class=${cx('select-chip', pos && 'open')} title=${title}
-      aria-label=${`${title}: ${current?.[1] || ''}`} aria-haspopup="menu" aria-expanded=${!!pos} disabled=${disabled}
-      onClick=${() => pos ? close() : open()}
+    <button type="button" ref=${trigger} class=${cx('select-chip', expanded && 'open')} title=${title}
+      aria-label=${`${title}: ${current?.[1] || ''}`} aria-haspopup="menu" aria-expanded=${expanded} disabled=${disabled}
+      onClick=${() => expanded ? close() : open()}
       onKeyDown=${(e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open(); } }}>
       <${Icon} name=${icon} /><span>${current?.[1]}</span><${Icon} name="chevron-down" class="tiny" />
     </button>
-    ${pos && html`<div ref=${menu} class="menu-pop chip-picker-menu" role="menu" aria-label=${title} style=${pos} onKeyDown=${onKey}>
+    ${expanded && html`<div ref=${menu} class="menu-pop chip-picker-menu" role="menu" aria-label=${title} onKeyDown=${onKey}>
       <div class="menu-label">${title}</div>
       ${options.map(([v, label]) => html`<button key=${v} type="button" role="menuitemradio" aria-checked=${v === current?.[0]}
         tabIndex="-1" class=${cx('menu-item', v === current?.[0] && 'selected')}
@@ -173,7 +166,21 @@ function ChipSelect({ icon, title, value, options, onChange, disabled = false })
   </div>`;
 }
 
-export function Composer({ id, project, files, setFiles }) {
+function ContextMeter({ context, total }) {
+  if (!context && !total) return null;
+  const percent = context?.window > 0 ? Math.round(100 * context.tokens / context.window) : null;
+  const details = [
+    context && `Last request: ${tokens(context.tokens)}${context.window ? ` / ${tokens(context.window)}` : ''} tokens`,
+    total && `Chat total: ${usageText(total)}`,
+  ].filter(Boolean).join('\n');
+  return html`<button class="context-meter" type="button" aria-label=${details}
+    title=${total ? `${details}\n${usageTitle(total)}` : details} onClick=${() => toast(details)}>
+    ${percent != null ? html`<span class="context-ring" style=${ { '--used': `${Math.min(percent, 100)}%` } }></span>${percent}%`
+      : html`<${Icon} name="info" />${context ? tokens(context.tokens) : 'Usage'}`}
+  </button>`;
+}
+
+export function Composer({ id, files, setFiles, reuse }) {
   const conv = chat.conv.value;
   const running = conv?.status === 'running';
   const queue = chat.queue.value;
@@ -199,6 +206,25 @@ export function Composer({ id, project, files, setFiles }) {
     clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(() => api(`/api/conversations/${id}/draft`, { method: 'PUT', body: { draft: value } }).catch(() => {}), 800);
   };
+
+  // Reusing a prompt appends text only. Attachments and any unsent draft stay intact.
+  useLayoutEffect(() => {
+    reuse.current = (prompt) => {
+      if (sending) return;
+      const next = text ? `${text}\n\n${prompt}` : prompt;
+      mention.close();
+      setText(next);
+      saveDraft(next);
+      box.current?.focus();
+      requestAnimationFrame(() => box.current?.setSelectionRange(next.length, next.length));
+    };
+    return () => { reuse.current = null; };
+  }, [text, id, sending]);
+  useLayoutEffect(() => {
+    const el = box.current;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
 
   const send = guarded(async () => {
     const prompt = text.trim();
@@ -252,7 +278,7 @@ export function Composer({ id, project, files, setFiles }) {
 
   const currentModel = conv?.model || '';
   const currentEffort = conv?.effort || '';
-  const modelOptions = [['', globalModel || `${backend} default`], ...list.filter((m) => m.slug !== globalModel).map((m) => [m.slug, m.name || m.slug])];
+  const modelOptions = [['', list.find((m) => m.slug === globalModel)?.name || globalModel || `${backend} default`], ...list.filter((m) => m.slug !== globalModel).map((m) => [m.slug, m.name || m.slug])];
   if (currentModel && currentModel !== globalModel && !list.some((m) => m.slug === currentModel)) modelOptions.push([currentModel, currentModel]);
   const supported = list.find((m) => m.slug === (currentModel || globalModel))?.efforts;
   const effortChoices = (supported?.length ? supported : EFFORTS).filter((v) => v !== globalEffort);
@@ -278,7 +304,7 @@ export function Composer({ id, project, files, setFiles }) {
 
   return html`<div class="composer-wrap">
     ${queue.length > 0 && html`<div class="queue">
-      <span class="queue-label">Queued</span>
+      <span class="queue-label"><${Icon} name="clock" />Queued</span>
       ${queue.map((item) => html`<span class="chip" key=${item.id} title=${item.prompt}>
         <span class="chip-text">${item.prompt}</span>
         <button aria-label="Remove from queue" title="Remove from queue" onClick=${unqueue(item)}><${Icon} name="x" /></button>
@@ -291,27 +317,25 @@ export function Composer({ id, project, files, setFiles }) {
           <button aria-label=${`Remove ${f.name}`} onClick=${() => setFiles(files.filter((_, j) => j !== i))}><${Icon} name="x" /></button></span>`)}
       </div>`}
       <textarea ref=${box} rows="1" value=${text} aria-label="Message"
-        placeholder=${running ? 'Queue a follow-up…' : `Message ${backend}…`}
+        placeholder=${running ? 'Queue a follow-up…' : chat.model.blocks.length ? 'Ask a follow-up or use @db, @ssh…' : `Message ${backend}…`}
         onInput=${(e) => { setText(e.currentTarget.value); saveDraft(e.currentTarget.value); mention.update(e.currentTarget); }}
         onKeyDown=${onKeyDown} onPaste=${onPaste} onBlur=${mention.close}
         onClick=${(e) => mention.update(e.currentTarget)}
         onKeyUp=${(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') mention.update(e.currentTarget); }}></textarea>
       <div class="composer-bar">
-        <button class="icon-btn" aria-label="Attach files" title="Attach files" onClick=${() => fileInput.current.click()}><${Icon} name="paperclip" /></button>
+        <button class="icon-btn" aria-label="Attach files" title="Attach files" onClick=${() => fileInput.current.click()}><${Icon} name="plus" /></button>
         <input ref=${fileInput} type="file" multiple hidden onChange=${(e) => { const picked = [...e.currentTarget.files]; setFiles((current) => [...current, ...picked]); e.currentTarget.value = ''; }} />
         <div class="composer-opts">
-        <${ChipSelect} key=${`${id}-agent`} icon=${conv?.backend === 'claude' ? 'asterisk' : 'code-xml'} title=${running ? 'Agent (change it once this turn is done)' : 'Agent'}
+        <${ChipSelect} key=${`${id}-agent`} icon=${conv?.backend === 'claude' ? 'asterisk' : 'terminal'} title=${running ? 'Agent (change it once this turn is done)' : 'Agent'}
           value=${conv?.backend || 'codex'} options=${BACKEND_OPTIONS} disabled=${running} onChange=${setBackend} />
         <${ChipSelect} key=${`${id}-${conv?.backend}-model`} icon="cpu" title="Model" value=${currentModel === globalModel ? '' : currentModel} options=${modelOptions} onChange=${setModel} />
         <${ChipSelect} key=${`${id}-${conv?.backend}-effort`} icon="brain" title="Reasoning effort" value=${effortValue} options=${effortOptions} onChange=${setEffort} />
-        ${project && html`<button type="button" class="select-chip static" title=${`Sandbox of this project: ${project.sandbox}`}
-          aria-label=${`Sandbox of this project: ${project.sandbox}`} onClick=${() => toast(`Sandbox of this project: ${project.sandbox}`)}>
-          <${Icon} name="shield-check" /><span>${project.sandbox}</span></button>`}
         </div>
         <div class="spacer"></div>
-        ${running && html`<button class="btn sm stop" onClick=${stop} title="Stop the running turn"><${Icon} name="square" />Stop</button>`}
+        <${ContextMeter} context=${conv?.context_usage} total=${conv?.token_usage} />
+        ${running && html`<button class="btn sm stop" onClick=${stop} aria-label="Stop" title="Stop the running turn"><${Icon} name="square" /><span>Stop</span></button>`}
         <button class="send" aria-label=${running ? 'Queue' : 'Send'} title=${running ? 'Queue (runs after this turn)' : 'Send'} disabled=${!text.trim() || sending} onClick=${send}>
-          <${Icon} name=${sending ? 'loader-circle' : 'arrow-up'} spin=${sending} />
+          ${sending ? html`<${BusyDots} />` : html`<${Icon} name="arrow-up" />`}
         </button>
       </div>
     </div>

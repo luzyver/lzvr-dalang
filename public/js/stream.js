@@ -124,6 +124,28 @@ export async function fullStep(convId, s) {
   return steps(e.data?.item || {}, Number(String(s.id).split('.')[0]), s.at).find((f) => f.id === s.id) || s;
 }
 
+/** A presentation layer over the event blocks. Keep earlier answers in the timeline with their search anchors. */
+export function groupTurns(blocks) {
+  const turns = [];
+  let turn;
+  for (const b of blocks) {
+    if (!turn || b.type === 'user') {
+      turn = { key: b.key, prompt: b.type === 'user' ? b : null, answer: null, history: [], notes: [] };
+      turns.push(turn);
+    }
+    if (b.type === 'agent') {
+      if (turn.answer) turn.history.push(turn.answer);
+      turn.answer = b;
+    } else if (b.type === 'steps') {
+      if (turn.answer) { turn.history.push(turn.answer); turn.answer = null; }
+      for (const item of b.items) turn.history.push(item);
+    } else if (b.type === 'note') {
+      turn.notes.push(b);
+    }
+  }
+  return turns;
+}
+
 /**
  * The thread of one chat. `apply(events)` folds new events in; `blocks` is what to render (`v` goes up whenever a
  * block changes in place, so its view knows to redraw):
@@ -134,13 +156,17 @@ export async function fullStep(convId, s) {
 export class ThreadModel {
   blocks = [];
   live = null;
+  liveSince = null;
+  plan = [];
+  #backend = null;
+  #pending = new Map();
   startedAt = null;
   account = '';
   #steps = null; // the group new steps go into
   #turnAgent = null; // the turn's last answer, which gets the token usage
   #mark = null; // when the agent last started working on something: a step group's start
 
-  #note(text, tone, id) { this.blocks.push({ type: 'note', key: `n${id}`, text, tone, v: 0 }); }
+  #note(text, tone, id, kind) { this.blocks.push({ type: 'note', key: `n${id}`, text, tone, kind, v: 0 }); }
 
   apply(events) {
     for (const e of events) this.#one(e);
@@ -152,6 +178,7 @@ export class ThreadModel {
     const at = ms(e.timestamp);
     switch (e.type) {
       case 'turn.selection': {
+        this.#backend = d.current?.backend;
         if (!d.previous || !d.current) break;
         const label = (backend) => backend === 'claude' ? 'Claude Code' : 'Codex';
         const model = (selection) => selection.model || `${label(selection.backend)} default`;
@@ -165,22 +192,40 @@ export class ThreadModel {
         break;
       }
       case 'user.prompt':
-        this.#closeSteps();
+        this.#endTurn();
         this.#turnAgent = null;
-        this.blocks.push({ type: 'user', key: `u${e.id}`, text: d.text || '', author: d.author || '', resumed: !!d.resumed, files: d.attachments || [], at, eventId: e.id, v: 0 });
+        this.blocks.push({ type: 'user', key: `u${e.id}`, backend: this.#backend, text: d.text || '', author: d.author || '', resumed: !!d.resumed, files: d.attachments || [], at, eventId: e.id, v: 0 });
         this.#mark = at;
         break;
       case 'turn.started': this.startedAt = at; this.#mark = at; break;
+      case 'item.updated':
       case 'item.started':
+        if (d.item?.type === 'todo_list') {
+          this.plan = Array.isArray(d.item.items) ? d.item.items : [];
+          break;
+        }
+        if (e.type === 'item.updated') {
+          const running = this.#pending.get(d.item?.id);
+          if (running && d.item.type === 'command_execution') running.live.output = d.item.aggregated_output;
+          break;
+        }
+        this.liveSince = at;
         if (d.item?.type === 'command_execution') this.live = { label: 'Running', detail: String(d.item.command || '') };
         else if (d.item?.type === 'file_change') this.live = { label: 'Editing files', detail: '' };
         else if (d.item?.type === 'reasoning') this.live = { label: 'Thinking', detail: '' };
         else if (d.item?.type === 'mcp_tool_call') this.live = { label: 'Calling', detail: [d.item.server, d.item.tool].filter(Boolean).join(' · ') };
+        else this.live = null;
+        if (d.item?.id != null && this.live) this.#pending.set(d.item.id, { live: this.live, at });
         break;
       case 'item.completed': {
         const item = d.item;
         if (!item) break;
-        this.live = null;
+        const start = this.#pending.get(item.id)?.at;
+        this.#pending.delete(item.id);
+        const pending = Array.from(this.#pending.values()).at(-1);
+        this.live = pending?.live ?? null;
+        this.liveSince = pending?.at ?? null;
+        if (item.type === 'todo_list') this.plan = Array.isArray(item.items) ? item.items : [];
         if (item.type === 'error') {
           const message = typeof item.message === 'string' ? item.message : 'The agent reported an error.';
           if (HOOK_TRUST_NOTICE.test(message)) break; // Codex says so on every turn Dalang gives a hook: not an error
@@ -197,6 +242,7 @@ export class ThreadModel {
           break;
         }
         const add = steps(item, e.id, at);
+        if (start != null && at >= start) for (const step of add) step.elapsed = at - start;
         if (!add.length) break;
         if (!this.#steps) {
           this.#steps = { type: 'steps', key: `s${e.id}`, items: [], start: this.#mark ?? at, end: at, done: false, v: 0 };
@@ -226,17 +272,16 @@ export class ThreadModel {
       case 'account.switched': this.#note(`Usage limit on ${d.from}: switching account`, 'warn', e.id); break;
       case 'model.busy': this.#note(`The model is at capacity: trying again in ${Math.round(d.retryInMs / 1000)}s`, 'warn', e.id); break;
       case 'account.exhausted': this.#note(d.message || 'Every account is at its usage limit', 'err', e.id); break;
-      case 'context.compacting': this.#closeSteps(); this.live = { label: 'Compacting context', detail: '' }; break;
+      case 'context.compacting': this.liveSince = at; this.#closeSteps(); this.live = { label: 'Compacting context', detail: '' }; break;
       case 'context.compacted': this.live = null; this.#closeSteps(); this.#note('Context compacted; continuing in the same session. Full history remains available.', 'dim', e.id); break;
       case 'context.usage': break;
-      case 'review.started': this.#note(`Reviewer checking ${d.files} changed file${d.files === 1 ? '' : 's'} (round ${d.round})`, 'dim', e.id); break;
-      case 'review.passed': this.#note(`Reviewer: no problems found${d.earlier ? ' in a change from before the latest request' : ''} (round ${d.round})`, 'dim', e.id); break;
+      case 'review.started': this.#note(`Reviewer checking ${d.files} changed file${d.files === 1 ? '' : 's'} (round ${d.round})`, 'dim', e.id, 'review.started'); break;
+      case 'review.passed': this.#note(`Reviewer: no problems found${d.earlier ? ' in a change from before the latest request' : ''} (round ${d.round})`, 'dim', e.id, d.earlier ? undefined : 'review.passed'); break;
       case 'review.issues': this.#note(d.earlier
         ? `Reviewer found problems in a change from before the latest request (round ${d.round}): sent to this chat to check`
         : `Reviewer found problems (round ${d.round}): sent to this chat to fix`, 'warn', e.id); break;
       case 'review.failed': this.#note(`Reviewer did not finish${d.earlier ? ' an earlier review' : ''} (round ${d.round}, ${d.status})`, 'warn', e.id); break;
       case 'thread.started':
-      case 'item.updated':
       case 'conversation.title':
         break;
       default: this.#note(e.type, 'dim', e.id);
@@ -250,6 +295,9 @@ export class ThreadModel {
 
   #endTurn() {
     this.#closeSteps();
+    this.#pending.clear();
+    this.plan = [];
+    this.liveSince = null;
     this.live = null;
     this.startedAt = null;
   }

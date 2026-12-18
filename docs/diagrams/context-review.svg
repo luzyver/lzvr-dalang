@@ -10,9 +10,6 @@
       --font-sans: 'Geist', Arial, sans-serif;
       --font-mono: 'Geist Mono', Consolas, monospace; }
       #context-review-root { color: var(--fg); font-family: var(--font-sans); }
-      #context-review-root figure { margin: 32px 0 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
-      #context-review-root figcaption { padding: 16px 24px; border-bottom: 1px solid var(--border); font-size: 14px; color: var(--muted); }
-      #context-review-root .diagram-container { width: 100%; overflow-x: auto; }
       #context-review-root .dg-arrow { fill: none; stroke: var(--muted); stroke-width: 1.2; }
       #context-review-root .dg-head { fill: var(--muted); }
       #context-review-root .dg-mask { fill: var(--surface); }
@@ -34,9 +31,6 @@
       #context-review-root .dg-rule { stroke: var(--border); stroke-width: .8; }
       #context-review-root .dg-legend-title { fill: var(--muted); font-size: 8px; letter-spacing: .18em; }
       #context-review-root .dg-legend { fill: var(--muted); font-family: var(--font-sans); font-size: 9px; }
-      #context-review-root figcaption { padding: 16px; }
-      #context-review-root figure { overflow: visible; break-inside: avoid; }
-      #context-review-root .diagram-container { overflow: visible; }
       #context-review-root nav { margin: 20px 0; font-size: 14px; }
       #context-review-root a { color: var(--accent-text); }
       #context-review-root .dg-note { fill: var(--muted); font: 12px Arial, sans-serif; }</style>

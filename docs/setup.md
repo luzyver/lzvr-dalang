@@ -181,7 +181,7 @@ Then `Environment=TERMINAL_USER=dalang` in the service and restart it. Every new
 - **is refused** if the account does not exist, is root, is in the `sudo`, `wheel`, `admin` or `root` group, or is
   named in a sudoers file (checked each time a terminal opens).
 
-Only those terminals change: the owner's terminals, the agents, the editor's file changes and git in Changes still run
+Only those terminals change. The owner's terminals, the agents, the editor's file changes and Git operations still run
 as the service's user.
 A terminal can only write where that account may, so give it the project folders (above) and the worktrees
 (`<STATE_DIR>/worktrees`) if it should work in them; files it creates belong to it. On Windows and macOS
@@ -209,21 +209,35 @@ nginx sees that proxy's address instead of the visitor's, so you would need ngin
 anything. For a stricter wall, also restrict ports 80/443 in the firewall (`ufw allow from <ip> to any port 443`), but keep
 80 open to everyone until the certificate is issued, and again at renewal time unless you renew with the DNS challenge.
 
-Open the panel at that URL (or `http://127.0.0.1:9876` through an SSH tunnel), sign in by email (see below), then turn on
-**Notifications** in Settings → This device. Push and "install app" only work over HTTPS (or localhost).
+## Mobile access and notifications
+
+Open the HTTPS address in your phone's browser and sign in. Use the browser's **Install app** or **Add to Home Screen**
+action to launch Dalang from the home screen. Open **Settings → This device** to enable **Notifications**.
+Installation and Web Push require HTTPS or localhost. On a desktop you can also use `http://127.0.0.1:9876`
+through an SSH tunnel.
+
 Subscriptions belong to the signed-in user; each notification checks their current project, database or host access.
 Approval notifications go to the users who may open what the approval is about. Signing out removes the device's subscription. Old subscriptions
 without a recorded user are discarded on upgrade and rebound when that browser next signs in.
 
 ## Signing in
 
-The sign-in screen asks for an email and **Send code**: Dalang mails a 6-digit code through the mailer service
-(`POST $MAILER_URL/mail/send`; the mailer's nginx must allow the VM's address). The code is valid for 5 minutes, can be
-asked for again after 60 seconds, and dies after 5 wrong tries. The emails in `LZVR_OWNER_EMAILS` (comma-separated) sign
-in as the owner; a panel user signs in with the email set on their user. Unknown emails get the same answer and no mail.
-The cooldown also applies to unknown addresses. Delivery runs in the background: a mailer failure is logged on the
-server and does not change the public response.
-`MAIL_FROM` sets the sender (default: the mailer's). Without `MAILER_URL` the screen falls back to the access token.
+Choose **Email** or **Access token**. Without `MAILER_URL`, Dalang shows only the token form.
+
+<p align="center">
+  <img src="screenshots/sign-in.png" width="520" alt="Email and access token forms on a phone">
+</p>
+
+- **Email.** Enter a registered email address, select **Send code** and enter the six digits from the message.
+  A code expires after five minutes or five incorrect attempts. Request a new code after 60 seconds, or choose
+  **I already have a code** to use one you received earlier.
+- **Access token.** Paste the personal API token issued for your account. The server's `LZVR_TOKEN` signs in
+  as the owner. Keep it private.
+
+For email sign-in, the mailer must accept `POST $MAILER_URL/mail/send` from the Dalang host. Set `MAIL_FROM`
+to override the mailer's default sender. Addresses in `LZVR_OWNER_EMAILS` (comma-separated) sign in as the owner.
+Other users sign in with the email saved on their account. An unknown address receives no mail, but the public
+response and cooldown are the same. Check the server log for delivery failures.
 
 **Local development:** `AUTH_BYPASS=true` lets requests without credentials act as the owner. It is refused at start
 unless `HOST` is a loopback address (`127.0.0.1`, `::1`, `localhost`). Never set it on the VM.
@@ -246,7 +260,14 @@ prints a personal API token **once** (only a hash is stored), for the HTTP/MCP A
 out all their sessions; **Delete** removes their token and sessions at once. Over `/mcp`, the available tools depend on
 the enabled integrations.
 
-Each project has an **access** setting, picked when it is added and changeable from its menu in the sidebar (**Access…**):
+Open **Project settings** from the project's **⋯** menu in the sidebar or the gear beside its name on Home.
+Anyone who can open the project can change its display name, upload an `.ico` file up to 512 KB or restore its initials, and manage access.
+The folder path is fixed. Renaming a project keeps its folder and chats in place.
+
+Only the owner can change an existing project's sandbox. The new setting applies from the next agent turn.
+Turns already running keep their original permissions.
+
+Choose who can open the project under **Project access**.
 
 | Access | Who may open it |
 |---|---|
@@ -353,10 +374,10 @@ has their own under `<STATE_DIR>/git-users/<user id>/`, managed in their own **S
 - `gh/`, `glab/`: their forge logins (`GH_CONFIG_DIR`, `GLAB_CONFIG_DIR`; gh with `--insecure-storage`, so the token
   stays in that folder rather than the shared OS keyring).
 
-That setup is used whenever Dalang works for them: their commits, pulls, pushes and Merge Requests from the Changes
-tab, and the agent turns of their prompts (whose own `git commit` / `git push` get the same environment). A prompt one
+Dalang uses this configuration for commits, pulls, pushes and merge requests in the Git panel.
+Agent turns run with the same Git environment. A prompt one
 agent sends another (MCP `send_prompt`, approved or not) runs for the user the sending agent worked for. Their author
-is set with `GIT_AUTHOR_*` / `GIT_COMMITTER_*`, which beats a repository's own `user.name`; **Edit** in the Changes tab
+is set with `GIT_AUTHOR_*` / `GIT_COMMITTER_*`, which override a repository's own `user.name`. **Edit** in the Git panel
 gives them another author for one project, kept by Dalang rather than in the repository's config (which is shared).
 
 A user who has not set anything up has no credentials at all: commits are refused until they set an author, and pushes,
@@ -385,7 +406,7 @@ Known limits:
 
 - When a Merge Request is already open for the branch, `gh`'s error names its address and Dalang shows that link.
   `glab`'s message does not include it, so on GitLab this case shows up as an error; the existing MR is untouched.
-- Errors from the CLI (not signed in, no access, branch protection, ...) are shown as they are on the Changes page.
+- The Git panel shows CLI errors for sign-in failures, access restrictions and branch protection.
 - Only `gh` was exercised against a fake CLI in the tests; neither was run against the real GitHub or GitLab here.
 
 ## Configuration

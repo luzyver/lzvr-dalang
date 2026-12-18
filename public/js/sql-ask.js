@@ -1,10 +1,11 @@
 // "Ask the agent" from the SQL editor: a question to a chat (an existing one or a new one in a project), with what the
 // agent needs attached: the connection, the query, its error or the first rows of its result, and the tables involved.
 // The chat opens in the panel's own tab afterwards.
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, Field, Icon, Spinner } from './ui.js';
+import { AsyncButton, Field, Icon } from './ui.js';
 import { toast } from './store.js';
 
 const FENCE = '`'.repeat(3);
@@ -70,10 +71,10 @@ export function AskAgent({ context, suggestion, onClose }) {
       onClose();
     } catch (e) { tab?.close(); toast(e.message, 'err'); }
   };
-  if (projects == null) return html`<div class="dialog-body"><div class="pane-loading"><${Spinner} /></div></div>`;
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Ask the agent</h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
-    ${!projects.length ? html`<p class="dim">There is no project to ask in. Add one in the panel first.</p>` : html`
+    <div class="dialog-head"><h2><${Icon} name="bot" /><span>Ask the agent</span></h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
+    ${projects == null ? html`<${Skeleton} kind="compact" label="Loading projects" />`
+      : !projects.length ? html`<p class="dim">There is no project to ask in. Add one in the panel first.</p>` : html`
       <div class="row wrap">
         <${Field} label="Project"><select value=${project} onChange=${(e) => setProject(e.currentTarget.value)}>
           ${projects.map((p) => html`<option value=${p.id}>${p.name}</option>`)}</select><//>
@@ -84,7 +85,7 @@ export function AskAgent({ context, suggestion, onClose }) {
       <${Field} label="Question"><textarea rows="4" value=${question} onInput=${(e) => setQuestion(e.currentTarget.value)} autofocus
         placeholder="Why is this slow? / Fix this query / What does this table hold?"></textarea><//>
       <div>
-        <button class="btn ghost sm" onClick=${() => setShowContext(!showContext)}><${Icon} name=${showContext ? 'chevron-down' : 'chevron-right'} />What is sent along</button>
+        <button class="btn ghost sm" aria-expanded=${showContext} onClick=${() => setShowContext(!showContext)}><${Icon} name=${showContext ? 'chevron-down' : 'chevron-right'} />Preview shared context</button>
         ${showContext && html`<pre class="mono sql-ask-context">${context}</pre>`}
       </div>
       <div class="row end">

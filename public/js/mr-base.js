@@ -1,9 +1,10 @@
 // Pick the branch a chat's Merge Request goes into: any local branch or one on the remote, or back to the usual one
 // (the branch a worktree chat started from, else the remote's default branch).
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { Icon, Modal, Spinner } from './ui.js';
+import { Icon, Modal } from './ui.js';
 
 /**
  * Whether a Merge Request may be opened (and its target picked) when `pr` is the one linked here and `state` what the
@@ -29,19 +30,20 @@ export function MrBase({ id, branch, base, usual, picked, onClose, onDone }) {
   const names = list ? [...new Set([...list.local, ...list.remote])].filter((b) => b !== branch && b.toLowerCase().includes(name)) : [];
   const remoteOnly = (b) => !list.local.includes(b);
   return html`<div class="dialog-body">
-    <div class="dialog-head"><h2>Merge into</h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
-    <input class="mono" value=${q} onInput=${(e) => setQ(e.currentTarget.value)} autofocus placeholder="Find a branch" />
+    <div class="dialog-head"><h2><${Icon} name="git-merge" /><span>Merge into</span></h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
+    <label class="branch-find"><${Icon} name="search" /><input value=${q} onInput=${(e) => setQ(e.currentTarget.value)} autofocus aria-label="Find a branch" placeholder="Find a branch" /></label>
     ${picked && usual && html`<button class="btn ghost sm" onClick=${pick('')}><${Icon} name="rotate-ccw" />Back to ${usual}</button>`}
     ${error && html`<div class="form-error">${error}</div>`}
     <div class="palette-list branch-list">
-      ${!list ? html`<div class="dim small"><${Spinner} /> Loading…</div>`
+      ${!list ? html`<${Skeleton} kind="compact" />`
+        : !names.length ? html`<div class="palette-empty">No matching branches.</div>`
         : names.map((b) => html`<div key=${b} class="branch-row">
-          <button class="palette-item" disabled=${b === base} onClick=${pick(b)}>
+          <button class="palette-item" title=${b} disabled=${b === base} onClick=${pick(b)}>
             <${Icon} name=${b === base ? 'check' : 'git-branch'} /><span class="mono">${b}</span>
             ${b === usual && html`<span class="dim small">usual</span>`}${remoteOnly(b) && html`<span class="dim small">remote</span>`}</button>
         </div>`)}
     </div>
-    <div class="dim small">The next Merge Request opens into it; one already open keeps its target.</div>
+    <div class="dim small">Only new merge requests use this target. Open requests keep their current target.</div>
   </div>`;
 }
 

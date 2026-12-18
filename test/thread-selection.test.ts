@@ -1,9 +1,66 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error The panel modules are plain JavaScript.
-import { ThreadModel } from '../public/js/stream.js';
+import { ThreadModel, groupTurns } from '../public/js/stream.js';
 import { compactPayload } from '../src/event-view.js';
 
 const event = (id: number, data: Record<string, unknown>) => ({ id, type: 'turn.selection', data });
+
+describe('agent responses', () => {
+  it('groups steps and intermediate messages without crossing prompts or losing search targets', () => {
+    const thread = new ThreadModel();
+    thread.apply([
+      event(1, { current: { backend: 'codex' } }),
+      { id: 2, type: 'user.prompt', timestamp: 1000, data: { text: 'first' } },
+      { id: 3, type: 'item.completed', timestamp: 1500, data: { item: { type: 'agent_message', text: 'checking' } } },
+      { id: 4, type: 'item.started', timestamp: 2000, data: { item: { type: 'command_execution', id: 'cmd' } } },
+      { id: 5, type: 'item.completed', timestamp: 5000, data: { item: { type: 'command_execution', id: 'cmd', exit_code: 1 } } },
+      { id: 6, type: 'item.completed', timestamp: 6000, data: { item: { type: 'agent_message', text: 'result' } } },
+      { id: 7, type: 'turn.completed', timestamp: 6100, data: {} },
+      event(8, { current: { backend: 'claude' } }),
+      { id: 9, type: 'user.prompt', data: { text: 'second' } },
+      { id: 10, type: 'turn.failed', data: { message: 'failed' } },
+    ]);
+    const turns = groupTurns(thread.blocks);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatchObject({ prompt: { backend: 'codex' }, answer: { eventId: 6 },
+      history: [{ eventId: 3 }, { kind: 'command', elapsed: 3000, exit: 1 }] });
+    expect(turns[1]).toMatchObject({ prompt: { backend: 'claude' }, history: [], notes: [{ tone: 'err' }] });
+  });
+
+  it('refreshes the live plan on the panel only and clears it after the turn', () => {
+    const thread = new ThreadModel();
+    const data = { item: { type: 'todo_list', items: [{ text: 'test', completed: true }] } };
+    const payload = JSON.stringify(data);
+    expect(compactPayload('item.updated', payload)).toBeNull();
+    expect(compactPayload('item.updated', payload, 'history')).toBe(payload);
+    expect(compactPayload('item.updated', '{"item":{"type":"command_execution"}}', 'stream')).toBeNull();
+    thread.apply([{ id: 1, type: 'item.updated', data }]);
+    expect(thread.plan).toEqual(data.item.items);
+    thread.apply([{ id: 2, type: 'turn.status', data: {} }]);
+    expect(thread.plan).toEqual([]);
+  });
+
+  it('limits live output to the current command, without adding log snapshots to history', () => {
+    const thread = new ThreadModel();
+    const item = { id: 'one', type: 'command_execution', command: 'npm test' };
+    const payload = JSON.stringify({ item: { ...item, aggregated_output: 'x'.repeat(5000) + 'end' } });
+    expect(compactPayload('item.updated', payload, 'history')).toBeNull();
+    const update = JSON.parse(compactPayload('item.updated', payload, 'stream')!);
+    expect(update.item.aggregated_output).toHaveLength(1000);
+    thread.apply([
+      { id: 1, type: 'item.started', data: { item } },
+      { id: 2, type: 'item.started', data: { item: { ...item, id: 'two', command: 'pwd' } } },
+      { id: 3, type: 'item.updated', data: update },
+    ]);
+    expect(thread.live.detail).toBe('pwd');
+    expect(thread.live.output).toBeUndefined();
+    thread.apply([{ id: 4, type: 'item.completed', data: { item: { ...item, id: 'two', exit_code: 0 } } }]);
+    expect(thread.live.output).toMatch(/end$/);
+    thread.apply([{ id: 5, type: 'item.completed', data: { item } }]);
+    expect(thread.live).toBeNull();
+    expect(thread.blocks[0].items).toHaveLength(2);
+  });
+});
 
 describe('selection changes in the chat thread', () => {
   it('shows native compaction as a continuation note and ignores context telemetry as a chat message', () => {

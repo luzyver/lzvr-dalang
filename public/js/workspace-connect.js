@@ -1,7 +1,8 @@
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { Icon, Logo, Spinner } from './ui.js';
+import { Icon, Logo } from './ui.js';
 import { copyText } from './code.js';
 
 export function ProjectChoices({ projects, selected, onChange, disabled }) {
@@ -80,7 +81,7 @@ export function WorkspaceConsent({ id }) {
         <div class="row wrap">
           <button class="btn" disabled=${busy} onClick=${() => decide(false)}>Deny</button>
           <button class="btn primary" disabled=${busy || !selected.length} onClick=${() => decide(true)}>Allow access</button>
-        </div>` : !error && html`<${Spinner} />`}
+        </div>` : !error && html`<${Skeleton} kind="compact" rows=${3} label="Loading permissions" />`}
     </section>
   </main>`;
 }

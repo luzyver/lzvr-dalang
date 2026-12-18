@@ -32,7 +32,5 @@ select { appearance: none; padding-right: 30px; cursor: pointer;
 
 /* icons: Lucide SVGs as CSS masks (js/ui.js sets --m), coloured by currentColor */
 .i { display: inline-block; flex: none; width: 16px; height: 16px; background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
-.spin { animation: spin 1s linear infinite; }
-@keyframes spin { to { rotate: 360deg; } }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
