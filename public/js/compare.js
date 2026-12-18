@@ -1,14 +1,15 @@
 // Compare: two branches, tags or commits side by side, as a Merge Request from one into the other would show them: the
 // commits it would bring, and what it changes against their merge base, file by file.
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, Icon, Seg, Spinner } from './ui.js';
-import { DiffView, diffStats } from './diff.js';
+import { AsyncButton, Icon, Seg } from './ui.js';
+import { DiffView } from './diff.js';
+import { DiffCount, useDiffPreview } from './diff-preview.js';
 import { plural } from './format.js';
 
 const LETTER = { A: 'a', D: 'd', R: 'r' };
-const MAX_DIFFS = 50;
 
 export function Compare({ id, remotes, onBack, onOpen }) {
   const [refs, setRefs] = useState([]);
@@ -17,7 +18,6 @@ export function Compare({ id, remotes, onBack, onOpen }) {
   const [r, setR] = useState(null);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
-  const [diffs, setDiffs] = useState({});
   const [mode, setMode] = useState(innerWidth > 1100 ? 'split' : 'unified');
 
   useEffect(() => {
@@ -32,25 +32,18 @@ export function Compare({ id, remotes, onBack, onOpen }) {
     }, (e) => setError(e.message));
   }, [id]);
 
-  const fetchDiff = (path, q) => {
-    setDiffs((d) => (path in d ? d : { ...d, [path]: null }));
-    api(`/api/conversations/${id}/git/compare/diff?${q}&path=${encodeURIComponent(path)}`)
-      .then((x) => setDiffs((d) => ({ ...d, [path]: x.diff })), () => setDiffs((d) => ({ ...d, [path]: '' })));
-  };
+  const preview = useDiffPreview(r, `/api/conversations/${id}/git/compare/diff?${r?.q}&path=`, selected);
   const query = `base=${encodeURIComponent(base.trim())}&head=${encodeURIComponent(head.trim())}`;
   const run = async () => {
     setError('');
-    setDiffs({});
     try {
       const x = await api(`/api/conversations/${id}/git/compare?${query}`);
       setR({ ...x, q: query });
       setSelected(x.files[0]?.path ?? null);
-      x.files.slice(0, MAX_DIFFS).forEach((f) => fetchDiff(f.path, query));
     } catch (e) { setR(null); setError(e.message); }
   };
-  const pick = (path) => { setSelected(path); if (!(path in diffs)) fetchDiff(path, r.q); };
   const file = r?.files.find((f) => f.path === selected);
-  const d = file && diffs[file.path];
+  const d = preview.diff;
 
   return html`<div class="dialog-head">
       <button class="btn ghost sm" onClick=${onBack}><${Icon} name="chevron-left" />History</button>
@@ -73,22 +66,21 @@ export function Compare({ id, remotes, onBack, onOpen }) {
           <span class="log-meta dim"><span class="mono">${c.hash.slice(0, 7)}</span><span>${c.author}</span></span></div>
       </div>`)}</div>`}
       ${r.files.length > 0 && html`<div class="commit-split commit-changes">
-        <select class="commit-picker" aria-label="Changed file" value=${selected} onChange=${(e) => pick(e.currentTarget.value)}>
+        <select class="commit-picker" aria-label="Changed file" value=${selected} onChange=${(e) => setSelected(e.currentTarget.value)}>
           ${r.files.map((f) => html`<option key=${f.path} value=${f.path}>${f.status} · ${f.path}</option>`)}
         </select>
         <div class="commit-files">${r.files.map((f) => {
           const i = f.path.lastIndexOf('/');
-          const st = diffs[f.path] ? diffStats(diffs[f.path]) : null;
-          return html`<button key=${f.path} class=${cx('file', f.path === selected && 'selected')} aria-pressed=${f.path === selected} onClick=${() => pick(f.path)}>
+          return html`<button key=${f.path} class=${cx('file', f.path === selected && 'selected')} aria-pressed=${f.path === selected} onClick=${() => setSelected(f.path)}>
             <span class=${cx('fstat', LETTER[f.status] || 'm')}>${f.status}</span>
             <span class="commit-filename" title=${f.path}><strong>${f.path.slice(i + 1)}</strong>
               ${i >= 0 && html`<span>${f.path.slice(0, i)}</span>`}</span>
-            ${st && html`<span class="diffstat">${st.add > 0 && html`<b class="add">+${st.add}</b>`}${st.del > 0 && html`<b class="del">−${st.del}</b>`}</span>`}
+            <${DiffCount} preview=${preview} path=${f.path} />
           </button>`;
         })}</div>
         <div class="commit-diff">
           ${file && html`<div class="commit-diff-path mono" title=${file.path}>${file.from ? `${file.from} → ` : ''}${file.path}</div>`}
-          ${d == null ? html`<div class="pane-loading"><${Spinner} /> Loading diff…</div>` : html`<${DiffView} diff=${d} path=${file.path} mode=${mode} />`}
+          ${d == null ? html`<${Skeleton} kind="diff" mode=${mode} rows=${12} label="Loading diff" />` : html`<${DiffView} diff=${d} path=${file.path} mode=${mode} />`}
         </div>
       </div>`}`}`;
 }

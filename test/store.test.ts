@@ -13,6 +13,27 @@ function fresh() {
 }
 
 describe('Store', () => {
+  it('keeps existing projects on initials and persists a chosen icon across restarts', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dalang-project-')), 'state.db');
+    const old = new Store(file);
+    const project = old.createProject('Client', '/workspace/client', 'read-only', 'owner', ['member']);
+    old.db.exec('ALTER TABLE projects DROP COLUMN icon');
+    old.db.close();
+    const upgraded = new Store(file);
+    try {
+      expect(upgraded.getProject(project.id)).toEqual({ ...project, icon: '' });
+      upgraded.updateProjectSettings(project, new Uint8Array([1, 2, 3]));
+    } finally { upgraded.db.close(); }
+    const reopened = new Store(file);
+    try {
+      expect(reopened.getProject(project.id)).toEqual({ ...project, icon: expect.stringMatching(/^ico-/) });
+      expect(reopened.projectIcon(project.id)).toEqual(new Uint8Array([1, 2, 3]));
+      reopened.deleteProject(project.id);
+      expect(reopened.projectIcon(project.id)).toBeNull();
+    }
+    finally { reopened.db.close(); }
+  });
+
   it('never promotes a schedule match from an earlier upgrade into a personal sender ID', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'dalang-staged-')), 'state.db');
     const old = new Store(file);

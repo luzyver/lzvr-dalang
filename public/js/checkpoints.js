@@ -1,10 +1,11 @@
 // Checkpoints: the folder as it was right before and right after each agent turn, taken by the server without touching
 // the branch or the index. A turn opens to the files it changed and their diffs, and the files can be put back as they
 // were before it (or right after it). A restore can itself be undone.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Icon, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Icon, Seg } from './ui.js';
 import { guarded } from './store.js';
 import { DiffView, diffStats } from './diff.js';
 import { dateTime, plural } from './format.js';
@@ -38,7 +39,7 @@ function TurnFiles({ id, turn, mode }) {
         <${Icon} name=${selected === f.path ? 'chevron-down' : 'chevron-right'} class="tiny" />
       </button>
       ${selected === f.path && html`<div class="stash-diff">${d == null
-        ? html`<div class="pane-loading"><${Spinner} /> Loading diff…</div>`
+        ? html`<${Skeleton} kind="diff" mode=${mode} rows=${12} label="Loading diff" />`
         : d.error ? html`<div class="form-error" role="alert">${d.error}</div>`
           : html`<${DiffView} diff=${d.diff} path=${f.path} mode=${mode} />`}</div>`}
     </div>`;
@@ -80,7 +81,7 @@ export function Checkpoints({ id, onClose, onDone }) {
     </div>
     ${error && html`<div role="alert" class="form-error">${error}</div>`}
     <div class="stash-list">
-      ${!data ? !error && html`<div class="dim small"><${Spinner} /> Loading…</div>`
+      ${!data ? !error && html`<${Skeleton} kind="stashes" rows=${3} label="Loading checkpoints" />`
         : !data.checkpoints.length ? html`<div class="stash-empty"><${Icon} name="history" /><strong>No checkpoints yet</strong>Checkpoints start with the next agent turn in writable projects.</div>`
         : data.checkpoints.map((t, i) => html`<div key=${t.turn} class=${cx('stash', open === t.turn && 'open')}>
           <div class="stash-row">

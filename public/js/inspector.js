@@ -1,7 +1,8 @@
 // Independent workspace sections, plus a wide diff review and the full Git controls.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
-import { AsyncButton, Icon, Spinner } from './ui.js';
+import { AsyncButton, Icon } from './ui.js';
 import { findConv, guarded, setInspectorWidth, toggleInspector, toggleSection, ui } from './store.js';
 import { chat, refreshGit } from './chat-view.js';
 import { ChangesPane, fileStatus, splitPath, useChanges } from './git.js';
@@ -119,7 +120,7 @@ const PREVIEW_LIMIT = 4;
 function ChangesSummary({ changes, review }) {
   const [expanded, setExpanded] = useState(false);
   const { files, s } = changes;
-  if (!s) return html`<${Spinner} />`;
+  if (!s) return changes.pending;
   if (!s.repo || !files.length) return html`<div class="workspace-note">
     <${Icon} name=${s.repo ? 'circle-check' : 'folder'} />${s.repo ? 'No uncommitted changes' : 'Not a Git repository'}
   </div>`;
@@ -135,19 +136,20 @@ function ChangesSummary({ changes, review }) {
 
 function Review({ changes, path, onPick }) {
   useEffect(() => { if (path) changes.loadDiff(path); }, [path]);
+  if (!changes.s) return changes.pending;
   if (!path) return html`<p class="dim">No uncommitted changes.</p>`;
   const diff = changes.diffs[path];
   return html`<div class="review-body">
     <${FileSummary} changes=${changes} selected=${path} onPick=${onPick} />
     <div class="review-code" key=${path}>
       <code title=${path}>${path}</code>
-      ${diff == null ? html`<div class="pane-loading"><${Spinner} /> Loading diff…</div>` : html`<${DiffView} path=${path} diff=${diff} />`}
+      ${diff == null ? html`<${Skeleton} kind="diff" rows=${12} label="Loading diff" />` : html`<${DiffView} path=${path} diff=${diff} />`}
     </div>
   </div>`;
 }
 
-export function Inspector({ id }) {
-  const changes = useChanges(id);
+export function Inspector({ id, visible }) {
+  const changes = useChanges(id, visible);
   const { s, files, totals } = changes;
   const root = rootOf(id);
   const agents = root ? descendants(root.conv.id) : [];
@@ -160,7 +162,7 @@ export function Inspector({ id }) {
   const back = () => { ui.review.value = null; };
   const [visitedGit, setVisitedGit] = useState(false);
   const [visitedSchedules, setVisitedSchedules] = useState(false);
-  const schedules = ui.sections.value.has('schedules');
+  const schedules = visible && !mode && ui.sections.value.has('schedules');
   const scheduleCount = schedulesByChat.value.get(id) || 0;
   const conv = chat.conv.value;
   const chatSummary = [conv?.backend === 'claude' ? 'Claude Code' : 'Codex', conv?.model || findConv(id)?.project?.name].filter(Boolean).join(' · ');
@@ -174,7 +176,6 @@ export function Inspector({ id }) {
       ${mode && html`<button class="icon-btn" aria-label="Back to workspace" title="Back to workspace" onClick=${back}><${Icon} name="chevron-left" /></button>`}
       <strong>${mode === 'diff' ? 'Changes' : mode === 'git' ? 'Git' : 'Workspace'}</strong>
       <div class="insp-actions">
-        ${mode === 'diff' && html`<button class="btn primary sm" onClick=${git}><${Icon} name="git-commit-horizontal" />Git & commit</button>`}
         ${!mode && html`<${AsyncButton} class="icon-btn" title="Refresh changes" icon="refresh-cw" onClick=${guarded(() => refreshGit(id))} />`}
         <button class="icon-btn insp-max-btn" aria-label=${max ? 'Restore inspector' : 'Maximize inspector'} title=${max ? 'Restore' : 'Maximize'} aria-pressed=${max}
           onClick=${() => { ui.inspectorMax.value = !max; }}><${Icon} name=${max ? 'minimize-2' : 'maximize-2'} /></button>
@@ -183,7 +184,7 @@ export function Inspector({ id }) {
     </div>
     <div class="insp-body workspace-body" hidden=${!!mode}>
       <${Section} name="changes" label="Changes" icon="git-compare" count=${files.length}
-        summary=${!s ? 'Loading…' : !s.repo ? 'Not a Git repository' : files.length ? `${plural(files.length, 'file')} changed` : 'Working tree clean'}
+        summary=${!s ? chat.gitError.value || html`<${Skeleton} kind="line" label="Loading changes" />` : !s.repo ? 'Not a Git repository' : files.length ? `${plural(files.length, 'file')} changed` : 'Working tree clean'}
         detail=${html`<${Stats} stats=${totals} />`}>
         <${ChangesSummary} key=${id} changes=${changes} review=${review} />
       <//>

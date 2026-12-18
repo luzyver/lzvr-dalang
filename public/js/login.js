@@ -3,7 +3,7 @@
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { publicApi, tokenStore } from './api.js';
-import { Logo, Spinner } from './ui.js';
+import { Logo, BusyDots } from './ui.js';
 import { loginMessage, startSession } from './session.js';
 
 export async function checkLoginToken(token) {
@@ -95,12 +95,12 @@ export function Login() {
             ${cooldown > 0 ? `Resend (${cooldown}s)` : sent ? 'Resend' : 'Send code'}</button>
         </div>
         ${sent && html`<span class="field-hint">If ${email.trim()} may sign in, a code is on its way. It is valid for 5 minutes.</span>`}</div>
-      <button class="btn primary lg" type="submit" disabled=${busy || !email.trim() || code.length !== 6}>${busy && html`<${Spinner} />`}Sign in</button>
+      <button class="btn primary lg" type="submit" disabled=${busy || !email.trim() || code.length !== 6}>${busy && html`<${BusyDots} />`}Sign in</button>
     </form>`;
   const tokenForm = html`<form class="login-fields" onSubmit=${signInToken}>
       <label class="field"><span class="field-label">Access token</span>
         <input type="password" autocomplete="current-password" autofocus value=${token} onInput=${(e) => setToken(e.currentTarget.value)} /></label>
-      <button class="btn primary lg" type="submit" disabled=${busy}>${busy && html`<${Spinner} />`}Sign in</button>
+      <button class="btn primary lg" type="submit" disabled=${busy}>${busy && html`<${BusyDots} />`}Sign in</button>
     </form>`;
 
   return html`<div class="login-screen">

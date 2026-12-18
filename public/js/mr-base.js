@@ -1,9 +1,10 @@
 // Pick the branch a chat's Merge Request goes into: any local branch or one on the remote, or back to the usual one
 // (the branch a worktree chat started from, else the remote's default branch).
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { Icon, Modal, Spinner } from './ui.js';
+import { Icon, Modal } from './ui.js';
 
 /**
  * Whether a Merge Request may be opened (and its target picked) when `pr` is the one linked here and `state` what the
@@ -34,7 +35,7 @@ export function MrBase({ id, branch, base, usual, picked, onClose, onDone }) {
     ${picked && usual && html`<button class="btn ghost sm" onClick=${pick('')}><${Icon} name="rotate-ccw" />Back to ${usual}</button>`}
     ${error && html`<div class="form-error">${error}</div>`}
     <div class="palette-list branch-list">
-      ${!list ? html`<div class="dim small"><${Spinner} /> Loading…</div>`
+      ${!list ? html`<${Skeleton} kind="compact" />`
         : !names.length ? html`<div class="palette-empty">No matching branches.</div>`
         : names.map((b) => html`<div key=${b} class="branch-row">
           <button class="palette-item" title=${b} disabled=${b === base} onClick=${pick(b)}>

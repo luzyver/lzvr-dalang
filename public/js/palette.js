@@ -1,13 +1,13 @@
 // The command palette (Ctrl/⌘ K): jump to a chat, search what was said in every chat, or run an action.
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api, Unauthorized } from './api.js';
-import { Icon, Modal, PaletteHelp, Spinner } from './ui.js';
+import { Icon, Modal, PaletteHelp } from './ui.js';
 import { newChat, openChat, openSettings, openSqlEditor, openView, projects, route, toggleInspector, ui } from './store.js';
 import { theme } from './theme.js';
 import { ago, paletteChats } from './inbox.js';
-import { projectMark } from './project-rail.js';
-import { projectInitials } from './format.js';
+import { projectMark, projectGlyph } from './project-rail.js';
 import { signOut } from './session.js';
 
 /** `text` with every search word wrapped in <mark>, as vnodes. */
@@ -81,7 +81,7 @@ function Palette() {
     [query ? 'Chats' : 'Recent chats', chats.map(({ project, conv: c, at }) => ({ key: `c${c.id}`, project, at, title: c.title || 'New chat', dot: c.status,
       icon: c.worktree ? 'git-branch' : c.parent ? 'bot' : null, run: () => openChat(c.id) }))],
     ['Messages', (result?.hits || []).map((x) => ({ key: `h${x.conversation_id}-${x.event_id}`, icon: x.kind === 'prompt' ? 'user' : 'bot',
-      title: x.title || 'New chat', project: { id: x.project_id, name: x.project }, at: x.created_at, snippet: x.text, run: () => openChat(x.conversation_id, x.event_id) }))],
+      title: x.title || 'New chat', project: projects.value.find(p => p.id === x.project_id) || { id: x.project_id, name: x.project }, at: x.created_at, snippet: x.text, run: () => openChat(x.conversation_id, x.event_id) }))],
     ['Actions', acts.map((a) => ({ key: a.id, icon: a.icon, title: a.label, run: a.run }))],
   ].filter(([, items]) => items.length);
   const flat = groups.flatMap(([, items]) => items);
@@ -110,7 +110,6 @@ function Palette() {
       <input ref=${input} autofocus value=${q} maxlength="200" placeholder=${scope === 'All' ? 'Search across projects…' : `Search ${scope.toLowerCase()}…`} aria-label="Search" role="combobox" aria-expanded="true"
         aria-controls="search-options" aria-activedescendant=${flat[active] && `search-item-${active}`}
         onInput=${(e) => { setQ(e.currentTarget.value); reset(); }} onKeyDown=${onKey} />
-      ${searching && html`<${Spinner} />`}
       ${q && html`<button class="icon-btn" aria-label="Clear search" title="Clear search" onClick=${() => { setQ(''); reset(); }}><${Icon} name="circle-x" /></button>`}
       <button class="icon-btn" aria-label="Close" onClick=${() => { ui.palette.value = false; }}><${Icon} name="x" /></button>
     </div>
@@ -125,7 +124,7 @@ function Palette() {
           const i = n;
           return html`<button key=${it.key} role="option" id=${`search-item-${i}`} tabIndex="-1" aria-selected=${i === active} class=${cx('palette-item', i === active && 'active')}
             onMouseMove=${() => { if (i !== active) setSelected(it.key); }} onClick=${() => pick(it)}>
-            ${it.project ? html`<span class=${projectMark(it.project.id)} aria-hidden="true">${projectInitials(it.project.name)}</span>` : html`<${Icon} name=${it.icon} />`}
+            ${it.project ? html`<span class=${projectMark(it.project.id)} aria-hidden="true">${projectGlyph(it.project)}</span>` : html`<${Icon} name=${it.icon} />`}
             <div class="palette-text"><strong>${marked(it.title, terms)}</strong>
               ${it.project && html`<span class="search-context">
                 ${it.icon && html`<${Icon} name=${it.icon} class="tiny" />`}
@@ -137,7 +136,8 @@ function Palette() {
           </button>`;
         })}`)}
     </div>
-    ${(!flat.length || result?.error) && html`<div class="palette-empty" role="status">${result?.error ? 'Message search failed. Try again.' : searching ? 'Searching…'
+    ${searching && html`<${Skeleton} kind="compact" rows=${2} label="Searching messages" />`}
+    ${!searching && (!flat.length || result?.error) && html`<div class="palette-empty" role="status">${result?.error ? 'Message search failed. Try again.'
       : scope === 'Messages' && !lookup ? 'Type at least two characters to search messages.' : 'No results. Try a different search.'}</div>`}
     <${PaletteHelp} />
   </div>`;

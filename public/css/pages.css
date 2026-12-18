@@ -2,12 +2,232 @@
 .page { max-width: 780px; margin: 0 auto; padding: var(--s5); display: grid; gap: var(--s3); }
 .page > p { margin: 0; }
 
-/* schedules */
-.sched { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); min-width: 0; }
-.sched.off { opacity: .7; }
-.sched-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: var(--fs-sm); font-weight: 600; min-width: 0; }
-.sched-chat, .sched-when { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sched-prompt { white-space: pre-wrap; font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.sched-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; color: var(--text-faint); }
-.sched-meta code { color: var(--text-dim); }
+/* Keep the next run in a consistent column, including across projects. */
+@media (min-width: 901px) {
+  .schedules-page { margin: var(--chat-inset) 12px var(--chat-inset) 0; border: 1px solid var(--line); border-radius: 18px; }
+}
+.schedules-page { container: schedules / inline-size; overflow: clip; }
+.schedules-page h1 { margin: 0; font-size: var(--fs-xl); letter-spacing: -.025em; }
+.schedules-page .chat-head { gap: 10px; padding-right: 22px; }
+.schedules-page .chat-head .btn { min-height: 36px; font-size: var(--fs-sm); }
+.schedule-tools, .schedules-page .schedule-scroll > .schedule-list {
+  width: 100%; max-width: 1032px; margin-inline: auto; padding-inline: clamp(16px, 4cqi, 44px);
+}
+.schedule-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 24px 18px; }
+.schedule-tools .seg { flex: none; padding: 3px; border-radius: 11px; }
+.schedule-tools .seg button { min-height: 32px; padding-inline: 13px; border-radius: 8px; font-size: var(--fs-sm); }
+.schedule-tools .seg button.active { background: var(--accent-soft); color: var(--accent-text); }
+.schedule-count { font-variant-numeric: tabular-nums; margin-left: 4px; font-size: var(--fs-xs); }
+.schedule-search { position: relative; min-width: 0; width: 300px; }
+.schedule-search .i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--text-dim); }
+.schedule-search input[type=search] { padding-left: 36px; width: 100%; min-height: 38px; font-size: var(--fs-sm); }
+.schedule-search input::placeholder { color: var(--text-dim); }
+.schedules-page .schedule-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-bottom: 32px; }
+.schedule-list { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.schedule-list .empty { margin-top: 10vh; }
+.schedule-list .empty strong { font-size: var(--fs-lg); }
+.sched {
+  display: grid; align-items: start; min-width: 0; overflow-wrap: anywhere;
+  grid-template-columns: 142px minmax(0, 1fr); gap: 10px 22px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px 17px 22px;
+}
+.sched-time {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  grid-column: 1; grid-row: 1 / 4; align-self: stretch; padding: 5px 14px 4px 0; border-right: 1px solid var(--line);
+  font-size: var(--fs-sm); color: var(--text-dim); font-variant-numeric: tabular-nums;
+}
+.sched-time time { font-size: 26px; letter-spacing: -.035em; line-height: 1.3; font-weight: 610; color: var(--text); }
+.sched.off .sched-time { font-weight: 560; }
+.sched-top, .sched-bottom, .sched-chat, .sched-controls, .sched-rule {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.sched-top, .sched-prompt, .sched-bottom { grid-column: 2; }
+.sched-top, .sched-bottom { justify-content: space-between; }
+.sched-chat, .sched-rule { background: transparent; border: 0; padding: 0; color: var(--text-dim); font-size: var(--fs-sm); text-align: left; }
+.sched-chat { min-height: 30px; gap: 6px; }
+.sched-chat > span:not(.i) { max-width: 38%; flex: none; }
+.sched-chat > :is(strong, span:not(.i)) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sched-chat strong { font-weight: 590; color: var(--text); font-size: var(--fs-md); }
+.sched-chat:hover strong, .sched-rule:hover, .sched-rule[aria-expanded=true] { color: var(--accent-text); }
+.sched-controls { flex: none; gap: 12px; margin-left: auto; }
+.sched-controls .switch::before { content: ""; position: absolute; inset: -8px -4px; }
+.sched-controls .icon-btn { width: 32px; height: 32px; }
+.sched-prompt { min-width: 0; white-space: pre-wrap; font-size: var(--fs-md); line-height: 1.6; }
+.sched-more { border: 0; background: none; color: var(--accent-text); padding: 2px 4px; font-size: var(--fs-sm); font-weight: 560; }
+.sched-more:hover { text-decoration: underline; }
+.sched-bottom { margin-top: 3px; gap: 14px; }
+.sched-bottom > .btn { flex: none; min-height: 34px; font-size: var(--fs-sm); padding-inline: 12px; }
+.sched-rule { min-height: 34px; line-height: 1.45; }
+.sched-rule[aria-expanded=true] .tiny { transform: rotate(180deg); }
+.sched-facts { display: flex; margin: 4px 0 0; padding-top: 14px; gap: 12px 30px; flex-wrap: wrap; border-top: 1px solid var(--line); grid-column: 1 / -1; font-size: var(--fs-sm); }
+.sched-facts dt { color: var(--text-dim); font-size: var(--fs-xs); }
+.sched-facts dd { margin: 4px 0 0; }
+.schedule-pane { padding: 2px 6px 8px; min-width: 0; }
+.schedule-pane-head .btn { width: 100%; margin-bottom: 12px; min-height: 36px; color: var(--accent-text); background: var(--accent-soft); border-color: transparent; }
+.schedule-pane .schedule-list { gap: 10px; }
+.schedule-pane p { margin: 0; }
+.schedule-pane .sched { background: var(--bg-side); grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 10px; border-radius: 12px; }
+.schedule-pane .sched-time { grid-row: 1; grid-column: 1; padding: 0; border: 0; gap: 0; justify-content: center; font-size: var(--fs-xs); }
+.schedule-pane .sched-time time { font-size: var(--fs-lg); }
+.schedule-pane .sched-top { grid-column: 2; }
+.schedule-pane .sched-prompt, .schedule-pane .sched-bottom { grid-column: 1 / -1; font-size: var(--fs-sm); }
+.schedule-pane .sched-bottom { flex-wrap: wrap; gap: 6px; }
+.schedule-pane .sched-rule { font-size: var(--fs-xs); gap: 6px; }
+.schedule-pane .sched-bottom .btn { margin-left: auto; }
+.schedule-pane .sched-facts { display: grid; gap: 9px; }
+.schedule-pane .sched-facts > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px; }
+.schedule-pane .sched-facts dd { margin: 0; }
+.schedule-pane .sched-top > .sk-bar { display: none; }
+.schedule-dialog.dialog { width: 580px; }
+.schedule-dialog .dialog-body { overflow-wrap: anywhere; }
+.schedule-dialog select { text-overflow: ellipsis; }
+.schedule-preview { display: grid; gap: 9px; padding: 14px 16px; border-radius: 11px; background: var(--surface-2); font-size: var(--fs-sm); }
+.schedule-preview > div { display: flex; flex-wrap: wrap; gap: 6px 16px; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+@container schedules (max-width: 690px) {
+  .schedules-page .chat-head { gap: 6px; padding-inline: 12px; }
+  .schedules-page h1 { font-size: var(--fs-lg); }
+  .schedule-tools { flex-direction: column; align-items: stretch; padding-block: 14px; gap: 10px; }
+  .schedule-tools .seg button { flex: 1; justify-content: center; padding-inline: 5px; }
+  .schedule-search, .schedule-tools .seg { width: 100%; }
+  .schedule-search input[type=search] { font-size: 16px; }
+  .sched { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px; }
+  .sched-top, .sched-prompt, .sched-bottom, .sched-time { grid-column: 1; }
+  .sched-time { grid-row: auto; flex-direction: row; gap: 8px; align-items: center; border: 0; padding: 0; flex-wrap: wrap; }
+  .sched-time time { font-size: 18px; }
+  .sched-top { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .sched-bottom { gap: 8px; }
+  .sched-bottom > .btn { padding-inline: 9px; min-height: 38px; }
+  .sched-rule { font-size: var(--fs-xs); gap: 5px; }
+  .sched-facts { gap: 10px 16px; }
+}
+@container schedules (max-width: 450px) {
+  .schedules-page .chat-head .btn { width: 36px; padding: 0; gap: 0; }
+  .schedules-page .chat-head .btn > span:not(.i) { display: none; }
+  .schedules-page .chat-head .btn .i { width: 18px; height: 18px; }
+  .schedule-tools, .schedules-page .schedule-scroll > .schedule-list { padding-inline: 12px; }
+  .sched-chat { display: grid; gap: 2px; grid-template-columns: minmax(0, 1fr); }
+  .sched-chat .i { display: none; }
+  .sched-chat > span:not(.i) { max-width: 100%; font-size: var(--fs-xs); }
+  .sched-controls { gap: 8px; }
+}
 
+/* SSH inventory. The main column changes width independently of the viewport. */
+.ssh-page { container: ssh / inline-size; --ssh-gap: clamp(16px, 2vw, 32px); }
+.ssh-page :is(h1,h2,p,dl,dd) { margin: 0; }
+.ssh-page :is(p,.small,.field-hint) { line-height: 1.55; }
+.ssh-page .field-hint { font-size: var(--fs-sm); color: var(--text-dim); }
+.ssh-page .btn { min-height: 36px; height: auto; padding: 8px 13px; border-radius: 10px; white-space: normal; }
+.ssh-page .btn.primary { background: var(--accent-text); color: var(--surface); border-color: transparent; }
+.ssh-page .btn.primary:hover:enabled { background: color-mix(in srgb,var(--accent-text),var(--text) 12%); }
+.ssh-page .seg { width: fit-content; max-width: 100%; flex-wrap: wrap; padding: 4px; gap: 4px; border-radius: 12px; }
+.ssh-page .seg button { padding: 8px 13px; border-radius: 8px; min-height: 34px; font-weight: 550; }
+.ssh-page .seg button.active { color: var(--accent-text); }
+.ssh-page :is(input:not([type=file]),select,textarea) { min-width: 0; width: 100%; min-height: 41px; background-color: var(--surface); border-radius: 10px; }
+.ssh-page :is(input,textarea)::placeholder { color: var(--text-dim); }
+.ssh-page :is(code,.mono) { font-family: var(--mono); font-size: var(--fs-sm); }
+.ssh-error { margin: 16px 24px; }
+.ssh-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px var(--ssh-gap); flex-wrap: wrap; }
+.ssh-help { position: relative; color: var(--text-dim); font-size: var(--fs-sm); }
+.ssh-help summary, .ssh-trust > span:first-child, .ssh-link { display: inline-flex; gap: 7px; align-items: center; }
+.ssh-help summary { cursor: pointer; padding-block: 8px; }
+.ssh-help summary:hover, .ssh-help[open] summary { color: var(--text); }
+.ssh-help p { position: absolute; z-index: 3; right: 0; top: 100%; padding: 16px; border-radius: 12px; width: min(370px, 88cqw); background: var(--surface-2); border: 1px solid var(--line-strong); box-shadow: var(--shadow-lg); overflow-wrap: anywhere; }
+.ssh-workspace:not([hidden]) { display: grid; grid-template-columns: clamp(222px, 25cqw, 310px) minmax(0,1fr); flex: 1; min-height: 0; border-top: 1px solid var(--line); }
+.ssh-workspace.single { grid-template-columns: minmax(0,1fr); }
+.ssh-directory { display: flex; flex-direction: column; min-height: 0; padding: 20px 14px 0; border-right: 1px solid var(--line); background: color-mix(in srgb,var(--bg-side) 45%,var(--bg)); }
+.ssh-find { position: relative; display: block; margin: 0 2px 14px; }
+.ssh-find .i { position: absolute; left: 12px; top: 50%; translate: 0 -50%; color: var(--text-dim); pointer-events: none; }
+.ssh-find input[type=search] { padding-left: 36px; font-size: var(--fs-sm); }
+.ssh-list, .ssh-detail { overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.ssh-list { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; padding: 3px 2px 20px; }
+.ssh-item { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; padding: 13px 12px; border: 0; color: var(--text); background: none; text-align: left; border-radius: 11px; }
+.ssh-item:hover { background: var(--hover); }
+.ssh-item[aria-current] { color: var(--accent-text); background: var(--accent-soft); }
+.ssh-item-top, .ssh-item-id { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.ssh-item-top strong, .ssh-item-id > span:nth-child(2) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ssh-item-top strong { font-weight: 590; }
+.ssh-mode { flex: none; font-size: var(--fs-xs); color: var(--text-dim); }
+.ssh-mode.approve { color: var(--accent-text); }
+.ssh-mode.run, .ssh-caution { color: var(--warn); }
+.ssh-item-id { font: var(--fs-xs) var(--mono); color: var(--text-dim); justify-content: flex-start; gap: 6px; }
+.ssh-item-id .ssh-caution { margin-left: auto; }
+.ssh-no-results { text-align: center; padding: 22px 0; color: var(--text-dim); }
+.ssh-detail { min-width: 0; container: ssh-detail / inline-size; padding: 26px clamp(20px,3.2cqw,52px) 0; overflow-wrap: anywhere; }
+.ssh-detail > * { max-width: 1060px; margin-inline: auto; }
+.ssh-detail > .ssh-back { display: none; }
+.ssh-title, .ssh-log-tools { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; }
+.ssh-title { margin-bottom: 22px; }
+.ssh-title > :first-child { flex: 1 1 210px; min-width: 0; }
+.ssh-title .mono { margin-top: 5px; }
+.ssh-page h1 { font-size: clamp(23px,3.2cqw,30px); line-height: 1.25; letter-spacing: -.03em; font-weight: 640; }
+.ssh-page h2 { display: flex; gap: 9px; align-items: center; font-size: 17px; font-weight: 610; letter-spacing: -.015em; line-height: 1.35; }
+.ssh-page h2 > .i { color: var(--accent-text); width: 18px; height: 18px; }
+.ssh-overview, .ssh-public { background: var(--surface-2); border-radius: 14px; border: 1px solid var(--line); }
+.ssh-trust { display: flex; gap: 8px 18px; flex-wrap: wrap; align-items: center; font-size: var(--fs-sm); padding: 15px 20px; border-bottom: 1px solid var(--line); }
+.ssh-trust > span:first-child { font-weight: 590; }
+.ssh-trust code, .ssh-trust > span:nth-child(2) { color: var(--text-dim); }
+.ssh-facts { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px; padding: 20px; }
+.ssh-facts dt { color: var(--text-dim); font-size: var(--fs-sm); margin-bottom: 6px; }
+.ssh-facts dd { font-weight: 560; }
+.ssh-link { padding: 0; border: 0; color: var(--accent-text); background: transparent; text-align: left; }
+.ssh-link:hover { text-decoration: underline; }
+.ssh-note { padding-top: 22px; }
+.ssh-note p { white-space: pre-wrap; margin-top: 5px; max-inline-size: 78ch; }
+.ssh-block { display: grid; grid-template-columns: minmax(0,1fr); align-content: start; gap: 16px; margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }
+.ssh-detail > .ssh-block:last-child { padding-bottom: 32px; }
+.ssh-public { padding: 16px; line-height: 1.65; user-select: all; }
+.ssh-log-tools .row { flex: 0 1 240px; }
+.ssh-log-tools input[type=search] { min-height: 36px; font-size: var(--fs-sm); }
+.ssh-log-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 12px; align-items: start; padding: 14px 0; border-top: 1px solid var(--line); }
+.ssh-log-row code { white-space: pre-wrap; line-height: 1.6; }
+.ssh-log-row > span { margin-top: 2px; }
+.ssh-log-row .dim.small { margin-top: 4px; }
+.ssh-log > button { margin: 12px auto; display: flex; }
+.ssh-pair, .ssh-addr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; align-items: start; }
+.ssh-addr { grid-template-columns: minmax(0,1.6fr) 90px minmax(0,1fr); }
+.ssh-form .field { gap: 7px; grid-template-columns: minmax(0,1fr); }
+.ssh-form .field-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.ssh-form .sql-key-file { position: relative; overflow: hidden; }
+.ssh-form .sql-key-file:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+.ssh-form input[type=file] { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.ssh-form .ssh-test { gap: 10px; }
+.ssh-test .btn { justify-self: start; }
+.ssh-test { scroll-margin-bottom: 90px; }
+.ssh-actions { box-shadow: 0 -8px 12px -6px var(--bg); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: end; position: sticky; z-index: 1; bottom: 0; margin-top: 22px; padding: 16px 0 max(16px,env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
+.ssh-actions .ghost { margin-right: auto; }
+.ssh-form :is(input,textarea,select,button) { scroll-margin-bottom: 105px; }
+@container ssh (max-width: 760px) {
+  .ssh-workspace:not([hidden]) { grid-template-columns: minmax(0,1fr); }
+  .ssh-workspace.detail-open .ssh-directory, .ssh-workspace:not(.detail-open,.single) .ssh-detail { display: none; }
+  .ssh-directory { border-right: 0; padding-top: 14px; }
+  .ssh-detail > .ssh-back { display: inline-flex; margin: 0 0 12px -10px; color: var(--text-dim); }
+  .ssh-detail { padding: 12px 18px 0; }
+  .ssh-page .chat-head { padding-inline: 14px; }
+  .ssh-toolbar { padding-block: 12px; }
+  .ssh-help[open] { width: 100%; }
+  .ssh-help p { position: static; width: auto; box-shadow: none; }
+}
+@container ssh (max-width: 455px) {
+  .ssh-help summary { padding-block: 4px; }
+  .ssh-toolbar { gap: 6px; }
+  .ssh-help summary .i { display: none; }
+  .ssh-page .seg button { padding: 8px 10px; }
+  .ssh-page :is(input:not([type=file]),select,textarea) { font-size: 16px; }
+}
+@container ssh-detail (max-width: 530px) {
+  .ssh-pair { grid-template-columns: minmax(0,1fr); }
+  .ssh-addr { grid-template-columns: 76px minmax(0,1fr); }
+  .ssh-addr > .field:first-child { grid-column: 1 / -1; }
+  .ssh-facts { grid-template-columns: minmax(0,1fr); gap: 14px; padding: 16px; }
+  .ssh-facts > div { display: flex; justify-content: space-between; gap: 14px; }
+  .ssh-facts dd { text-align: right; }
+  .ssh-facts dt { margin: 0; }
+  .ssh-trust { padding: 14px 16px; }
+  .ssh-log-tools .row { flex: 1 1 100%; }
+  .ssh-title > :first-child { flex-basis: 100%; }
+  .ssh-actions { padding-block: 10px max(10px,env(safe-area-inset-bottom)); }
+}
+@container ssh-detail (max-width: 370px) {
+  .ssh-actions .btn { flex: 1 1 auto; padding-inline: 8px; }
+  .ssh-actions .btn .i { display: none; }
+}

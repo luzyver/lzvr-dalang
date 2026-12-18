@@ -1,7 +1,8 @@
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
+import { AsyncButton, confirmDialog, Field, Icon, Seg, Switch } from './ui.js';
 import { closeSettings, guarded, isOwner, me, openSettings, toast, toggleSidebar, ui } from './store.js';
 import { Appearance } from './appearance.js';
 import { defaultChanges, settingsGroups } from './settings-nav.js';
@@ -58,7 +59,8 @@ function Defaults() {
   };
   useEffect(() => { load(); }, []);
   if (error) return html`<div class="row"><span class="form-error" role="alert">${error}</span><button class="btn" onClick=${load}>Retry</button></div>`;
-  if (!draft) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (!draft) return html`<p class="dim">These defaults apply when a chat has no model or reasoning effort of its own.</p>
+    <${Skeleton} kind="providers" rows=${2} label="Loading model defaults" />`;
 
   const changes = defaultChanges(saved, draft);
   const save = guarded(async () => {
@@ -106,7 +108,8 @@ function Defaults() {
 function SettingToggle({ title, description, checked, onChange, disabled }) {
   return html`<div class="setting-row">
     <div><strong>${title}</strong><div class="dim small">${description}</div></div>
-    <${Switch} title=${title} checked=${checked} onChange=${onChange} disabled=${disabled} />
+    ${checked == null ? html`<span class="skeleton sk-switch" role="status" aria-label=${'Loading ' + title}></span>`
+      : html`<${Switch} title=${title} checked=${checked} onChange=${onChange} disabled=${disabled} />`}
   </div>`;
 }
 
@@ -114,45 +117,62 @@ function LimitInput({ label, hint, value, max, onChange }) {
   const change = (next) => onChange(Math.max(0, Math.min(max, Math.trunc(next) || 0)));
   return html`<div class="limit-row">
     <div><strong>${label}</strong><div class="dim small">${hint}</div></div>
-    <div class="number-stepper">
+    ${value == null ? html`<span class="number-stepper skeleton sk-form" role="status" aria-label=${'Loading ' + label}></span>`
+      : html`<div class="number-stepper">
       <button aria-label=${`Decrease ${label.toLowerCase()}`} disabled=${value <= 0} onClick=${() => change(value - 1)}>−</button>
       <input type="number" aria-label=${label} min="0" max=${max} value=${value} onInput=${(e) => change(e.currentTarget.value)} />
       <button aria-label=${`Increase ${label.toLowerCase()}`} disabled=${value >= max} onClick=${() => change(value + 1)}>+</button>
-    </div>
+    </div>`}
   </div>`;
 }
 
+function useSettingsData(path, prepare = value => value) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const load = async () => {
+    setError('');
+    try { setData(prepare(await api(path))); }
+    catch (e) {
+      if (data == null) setError(e.message);
+      else toast(e.message, 'err');
+    }
+  };
+  useEffect(() => { load(); }, [path]);
+  const pending = error ? html`<div class="row"><span class="form-error" role="alert">${error}</span>
+      <button class="btn" onClick=${load}>Try again</button></div>`
+    : null;
+  return [data, setData, pending, load];
+}
+
 function SubagentLimits() {
-  const [p, setP] = useState(null);
-  useEffect(() => { api('/api/settings/subagents').then(setP).catch((e) => toast(e.message, 'err')); }, []);
+  const [p, setP, pending] = useSettingsData('/api/settings/subagents');
   const save = guarded(async () => {
     await api('/api/settings/subagents', { method: 'PUT', body: p });
     toast('Sub-agent settings saved');
   });
-  if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (pending) return pending;
   return html`<p class="dim">Choose how much work a chat can delegate to other agents.</p>
     <section class="form-section">
       <header><h2>Delegation limits</h2><p>Sub-agents report back to their parent and can use the same model and effort or a lower one.</p></header>
       <div class="form-controls">
-        <${LimitInput} label="Sub-agents per chat" max=${50} value=${p.maxChildren} hint="Set to 0 to disable sub-agents. Maximum 50."
+        <${LimitInput} label="Sub-agents per chat" max=${50} value=${p?.maxChildren} hint="Set to 0 to disable sub-agents. Maximum 50."
           onChange=${(maxChildren) => setP({ ...p, maxChildren })} />
-        <${LimitInput} label="Delegation depth" max=${5} value=${p.maxDepth} hint="At level 1, only your chat can delegate. Maximum 5."
+        <${LimitInput} label="Delegation depth" max=${5} value=${p?.maxDepth} hint="At level 1, only your chat can delegate. Maximum 5."
           onChange=${(maxDepth) => setP({ ...p, maxDepth })} />
       </div>
     </section>
     <section class="form-section">
       <header><h2>Approvals</h2><p>Applies to work within the same project.</p></header>
-      <${SettingToggle} title="Send work automatically" checked=${p.autoSend} onChange=${(autoSend) => setP({ ...p, autoSend })}
+      <${SettingToggle} title="Send work automatically" checked=${p?.autoSend} onChange=${(autoSend) => setP({ ...p, autoSend })}
         description="When off, each prompt waits in Approvals." />
     </section>
-    <div class="form-actions"><${AsyncButton} class="btn primary" onClick=${save}>Save changes<//></div>`;
+    <div class="form-actions"><${AsyncButton} class="btn primary" disabled=${!p} onClick=${save}>Save changes<//></div>`;
 }
 
 /** A PUT replaces the whole policy. Keep all its switches on the saved values until it succeeds. */
 function useSavedPolicy(path) {
-  const [policy, setPolicy] = useState(null);
+  const [policy, setPolicy, pending] = useSettingsData(path);
   const [saving, setSaving] = useState(false);
-  useEffect(() => { api(path).then(setPolicy).catch((e) => toast(e.message, 'err')); }, [path]);
   const save = guarded(async (next) => {
     setSaving(true);
     try {
@@ -161,20 +181,20 @@ function useSavedPolicy(path) {
       toast("Saved: applies from each chat's next turn");
     } finally { setSaving(false); }
   });
-  return { policy, saving, save };
+  return { policy, saving, save, pending };
 }
 
 /** Whether chat agents may commit and push themselves. By default the person does both from the Git panel. */
 function AgentGit() {
-  const { policy: p, saving, save } = useSavedPolicy('/api/settings/agent-git');
-  if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  const { policy: p, saving, save, pending } = useSavedPolicy('/api/settings/agent-git');
+  if (pending) return pending;
   return html`<p class="dim">Control what agents can do in Git. You can always commit and push from the Git panel.</p>
     <section class="form-section">
       <header><h2>Agent permissions</h2><p>Changes save automatically and apply from the next turn.</p></header>
       <div class="form-controls">
-    <${SettingToggle} title="Allow commits" checked=${p.commit} disabled=${saving} onChange=${(commit) => save({ ...p, commit })}
+    <${SettingToggle} title="Allow commits" checked=${p?.commit} disabled=${saving} onChange=${(commit) => save({ ...p, commit })}
       description="Agents can create commits using the same message rules as the Git panel." />
-    <${SettingToggle} title="Allow pushes" checked=${p.push} disabled=${saving} onChange=${(push) => save({ ...p, push })}
+    <${SettingToggle} title="Allow pushes" checked=${p?.push} disabled=${saving} onChange=${(push) => save({ ...p, push })}
       description="Agents can push commits to a remote repository." />
       </div>
     </section>`;
@@ -182,22 +202,19 @@ function AgentGit() {
 
 /** Impeccable's design detector: after an agent edits a UI file, its findings go into the agent's context. */
 function DesignHook() {
-  const { policy: p, saving, save } = useSavedPolicy('/api/settings/design-hook');
-  if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  const { policy: p, saving, save, pending } = useSavedPolicy('/api/settings/design-hook');
+  if (pending) return pending;
   return html`<section class="form-section">
     <header><h2>Design detector</h2><p>Changes save automatically.</p></header>
-    <${SettingToggle} title="Check UI edits" checked=${p.enabled} disabled=${saving} onChange=${(enabled) => save({ enabled })}
+    <${SettingToggle} title="Check UI edits" checked=${p?.enabled} disabled=${saving} onChange=${(enabled) => save({ enabled })}
       description="Impeccable checks UI files after edits and again at the end of a turn. Projects with their own hook use that instead." />
   </section>`;
 }
 
 /** The automatic reviewer: after a person's chat changes files, a read-only sub-chat checks the work and sends back what is wrong. */
 function ReviewerSettings() {
-  const [p, setP] = useState(null);
+  const [p, setP, pending] = useSettingsData('/api/settings/reviewer', r => ({ ...r, guide: r.guide || r.defaultGuide }));
   const [models, setModels] = useState([]);
-  useEffect(() => {
-    api('/api/settings/reviewer').then((r) => setP({ ...r, guide: r.guide || r.defaultGuide })).catch((e) => toast(e.message, 'err'));
-  }, []);
   // The models of the chosen agent, as in its defaults above.
   const backend = p?.backend;
   useEffect(() => {
@@ -210,7 +227,7 @@ function ReviewerSettings() {
     await api('/api/settings/reviewer', { method: 'PUT', body: { ...body, guide: p.guide.trim() === defaultGuide.trim() ? '' : p.guide.trim() } });
     toast('Reviewer settings saved');
   });
-  if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (!p) return pending || html`<${Skeleton} kind="form" rows=${3} label="Loading reviewer settings" />`;
   return html`<section class="form-section review-options">
     <header><h2>Automatic review</h2><p>Reviews use your account quota. Choose who checks the changes and how often.</p></header>
     <div class="form-controls">
@@ -251,7 +268,7 @@ function ReviewerSettings() {
 
 /** Custom skills: instructions written here, run in any chat by typing `/custom <name>` at the start of a prompt. */
 function CustomSkills() {
-  const [list, setList] = useState(null);
+  const [list, setList, pending] = useSettingsData('/api/settings/custom-skills');
   const [editing, setEditing] = useState(0);
   const nameInput = useRef(null);
   const focusNew = useRef(false);
@@ -259,7 +276,6 @@ function CustomSkills() {
     if (focusNew.current) nameInput.current?.focus();
     focusNew.current = false;
   }, [editing, list?.length]);
-  useEffect(() => { api('/api/settings/custom-skills').then(setList).catch((e) => toast(e.message, 'err')); }, []);
   const save = guarded(async () => {
     // Said here in plain words: the server would refuse the same with a schema error.
     const names = list.map((s) => s.name.toLowerCase());
@@ -277,7 +293,7 @@ function CustomSkills() {
     await api('/api/settings/custom-skills', { method: 'PUT', body: { skills: list } });
     toast('Custom skills saved');
   });
-  if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (list == null) return pending || html`<${Skeleton} kind="resources" rows=${3} label="Loading settings" />`;
   const edit = (i, patch) => setList(list.map((s, j) => (j === i ? { ...s, ...patch } : s)));
   const add = () => {
     focusNew.current = true;
@@ -320,11 +336,9 @@ function CustomSkills() {
 
 /** PDF templates: a .docx uploaded here with placeholders to fill, used in any chat by mentioning `@template:name`. */
 function Templates() {
-  const [list, setList] = useState(null);
+  const [list, , pending, load] = useSettingsData('/api/settings/templates');
   const [draft, setDraft] = useState({ name: '', description: '', file: null });
   const picker = useRef(null);
-  const load = () => api('/api/settings/templates').then(setList).catch((e) => toast(e.message, 'err'));
-  useEffect(() => { load(); }, []);
   const upload = guarded(async () => {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(draft.name)) throw new Error('Name: use letters, digits, "-" and "_"');
     if (!draft.file) throw new Error('Choose a .docx file');
@@ -343,7 +357,7 @@ function Templates() {
     await api(`/api/settings/templates/${encodeURIComponent(name)}`, { method: 'DELETE' });
     await load();
   });
-  if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (list == null) return pending || html`<${Skeleton} kind="resources" rows=${3} label="Loading settings" />`;
   return html`
     <p class="dim">Mention <code>@template:name</code> with your data in a chat to generate a PDF.</p>
     <div class="resource-layout">

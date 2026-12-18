@@ -1,8 +1,9 @@
 // The composer: prompt box with its draft, attachments, the queue, model and effort, Stop and Send.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { DRIVERS, EngineIcon, Icon } from './ui.js';
+import { DRIVERS, EngineIcon, Icon, BusyDots } from './ui.js';
 import { focusCommand, placePopup } from './popup.js';
 import { tokens, usageText, usageTitle } from './format.js';
 import { guarded, toast } from './store.js';
@@ -98,7 +99,7 @@ function useMentions(box, setText) {
   const kind = at && MENTION_KINDS[at.kind];
   const menu = at && html`<div class="mention-pop" ref=${pop} role="listbox" aria-label=${kind.label}>
     <div class="menu-label">${kind.label}</div>
-    ${!list ? html`<div class="mention-empty">Loading…</div>`
+    ${!list ? html`<${Skeleton} kind="compact" rows=${3} label="Loading suggestions" />`
       : !items.length ? html`<div class="mention-empty">${list.length ? 'No match' : kind.none}</div>`
       : items.map((x, i) => html`<button key=${x.id} type="button" role="option" aria-selected=${i === sel}
           class=${cx('menu-item', i === sel && 'active')} title=${x.note || x.label}
@@ -334,7 +335,7 @@ export function Composer({ id, files, setFiles, reuse }) {
         <${ContextMeter} context=${conv?.context_usage} total=${conv?.token_usage} />
         ${running && html`<button class="btn sm stop" onClick=${stop} aria-label="Stop" title="Stop the running turn"><${Icon} name="square" /><span>Stop</span></button>`}
         <button class="send" aria-label=${running ? 'Queue' : 'Send'} title=${running ? 'Queue (runs after this turn)' : 'Send'} disabled=${!text.trim() || sending} onClick=${send}>
-          <${Icon} name=${sending ? 'loader-circle' : 'arrow-up'} spin=${sending} />
+          ${sending ? html`<${BusyDots} />` : html`<${Icon} name="arrow-up" />`}
         </button>
       </div>
     </div>

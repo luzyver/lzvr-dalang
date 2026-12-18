@@ -1,26 +1,32 @@
 // The sidebar: new chat and search, Approvals / Scheduled, the chats by project, by status or archived, the tools,
 // account usage and settings.
-// Also the Add project and project access dialogs.
+// Also the Add project dialog.
+import { More, Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { plural, projectInitials } from './format.js';
-import { ProjectButtons, projectMark } from './project-rail.js';
+import { plural } from './format.js';
+import { ProjectButtons, projectMark, projectGlyph } from './project-rail.js';
 import { AsyncButton, confirmDialog, Field, Icon, Logo, Menu, MenuItem, Modal, Seg } from './ui.js';
 import {
-  approvals, personalApprovals, dbApprovals, sshApprovals, goHome, guarded, isOwner, loadProjects, me, newChat, openChat, openSettings, openSqlEditor, openView, railProjects, route,
-  pins, selectProject, setGroupBy, togglePin, toggleCollapsed, toggleInspector, toggleSidebar, ui,
+  approvals, personalApprovals, dbApprovals, sshApprovals, goHome, guarded, isOwner, loadAccountLists, loadProjects, me, newChat, openChat, openSettings, openSqlEditor, openView, railProjects, route,
+  pins, projectPhase, selectProject, setGroupBy, togglePin, toggleCollapsed, toggleInspector, toggleSidebar, ui,
 } from './store.js';
+import { openProjectSettings } from './project-settings.js';
 import { scheduleCount } from './schedules.js';
 import { ago, archiveGroups, byStatus, canArchive, chatLists, isUnread, needs, projectGroups, railProject, WHY } from './inbox.js';
 import { removeChat, rootOf } from './agent-tree.js';
 
 /** Per backend, the first account that is ready and how much of its tightest usage window is left. */
 export const usage = signal([]);
+export const usagePending = signal(true);
+me.subscribe(() => { usage.value = []; usagePending.value = true; });
 export async function refreshUsage() {
+  const owner = me.peek();
   try {
-    const [codex, claude] = await Promise.all([api('/api/accounts'), api('/api/accounts?backend=claude')]);
+    const [codex, claude] = await loadAccountLists();
+    if (me.peek() !== owner) return;
     const pick = (label, list) => {
       const a = list.find((x) => x.enabled && x.loggedIn !== false && !x.blockedUntil) || list.find((x) => x.enabled);
       if (!a) return null;
@@ -31,6 +37,7 @@ export async function refreshUsage() {
     };
     usage.value = [pick('Codex', codex), pick('Claude Code', claude)].filter(Boolean);
   } catch { /* shown on the next refresh */ }
+  finally { if (owner === me.peek()) usagePending.value = false; }
 }
 
 /** Who may open a project (the server enforces it). The owner always may; anyone else may only pick what keeps them in. */
@@ -38,49 +45,6 @@ const ACCESS = { all: 'Everyone', owner: 'Owner only' };
 const grantable = () => Object.keys(ACCESS).filter((k) => isOwner.value || k !== 'owner');
 /** The same in words: below "Everyone" a project is the owner's and that of the users it is shared with. */
 const accessLabel = (p) => (p.access === 'all' ? ACCESS.all : p.members?.length ? 'Owner and selected users' : ACCESS.owner);
-
-/** The project whose access dialog is open. */
-const sharing = signal(null);
-
-/** Who may open a project: everyone, or the owner and the users ticked here. */
-function ProjectAccess({ p }) {
-  const [access, setAccess] = useState(p.access);
-  const [members, setMembers] = useState(new Set(p.members || []));
-  const [users, setUsers] = useState(null);
-  const [error, setError] = useState('');
-  useEffect(() => { api('/api/users').then(setUsers, (e) => setError(e.message)); }, []);
-  const close = () => { sharing.value = null; };
-  const toggle = (id) => () => { const next = new Set(members); if (!next.delete(id)) next.add(id); setMembers(next); };
-  const save = async () => {
-    setError('');
-    try {
-      await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { access, members: [...members] } });
-      close();
-      await loadProjects();
-    } catch (e) { setError(e.message); }
-  };
-  // The owner always may; anyone else may pick "selected users" only while they are one of them (the server checks).
-  const levels = [['all', 'Everyone'], ['owner', 'Selected users']];
-  const hint = { all: 'Every user of this panel may open it.', owner: 'The owner always has access. Select anyone else who can open this project.' }[access];
-  return html`<div class="dialog-body">
-    <div class="dialog-head"><h2><${Icon} name="users" /><span>Access to ${p.name}</span></h2><button class="icon-btn" aria-label="Close" onClick=${close}><${Icon} name="x" /></button></div>
-    <${Seg} label="Who may open it" value=${access} onChange=${setAccess} options=${levels} />
-    <div class="dim small">${hint}</div>
-    ${access !== 'all' && html`<div class="member-list" role="group" aria-label="Users">
-      ${!users ? html`<div class="dim small">Loading users…</div>`
-        : !users.length ? html`<div class="dim small">No users yet. Add them in Settings → Users.</div>`
-        : users.map((u) => html`<label key=${u.id} class="row member">
-          <input type="checkbox" checked=${members.has(u.id)} onChange=${toggle(u.id)} />
-          <span class="member-info"><span class="member-name">${u.name}${u.name === me.value?.name ? ' (you)' : ''}</span>
-            ${u.email && html`<span class="dim small">${u.email}</span>`}</span></label>`)}
-    </div>`}
-    ${error && html`<div class="form-error">${error}</div>`}
-    <div class="row end"><button class="btn" onClick=${close}>Cancel</button>
-      <${AsyncButton} class="btn primary" icon="check" onClick=${save}>Save<//></div>
-  </div>`;
-}
-export const ProjectAccessModal = () => html`<${Modal} open=${!!sharing.value} label="Project access" class="dialog" onClose=${() => { sharing.value = null; }}>
-  ${sharing.value && html`<${ProjectAccess} key=${sharing.value.id} p=${sharing.value} />`}<//>`;
 
 /** `my-app` from `git@github.com:acme/my-app.git` or `https://host/acme/my-app`. */
 const repoName = (url) => url.trim().replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).pop() || '';
@@ -193,7 +157,7 @@ function ProjectMenu({ p, archive = false }) {
     ${archive && html`<div class="menu-label">${p.name} · ${p.sandbox}</div>
       <${MenuItem} icon="square-pen" onClick=${newChat(p)}>New chat<//>`}
     <${MenuItem} icon="git-branch" onClick=${newChat(p, true)}>New chat in own worktree<//>
-    <${MenuItem} icon="users" title=${`Now: ${accessLabel(p)}`} onClick=${() => { sharing.value = p; }}>Access…<//>
+    <${MenuItem} icon="settings" onClick=${() => openProjectSettings(p)}>Project settings<//>
     <div class="menu-sep"></div>
     <${MenuItem} icon="trash-2" danger onClick=${remove}>Remove project<//>
   <//>`;
@@ -214,11 +178,11 @@ function StatusList() {
     ${!attention.length && !running.length && !rest.length && html`<div class="side-empty">No chats yet.</div>`}`;
 }
 
-function ProjectOption({ project, current, onClick }) {
+function ProjectOption({ project, onClick }) {
   return html`<button type="button" role="menuitem" class="menu-item" title=${project.path}
-    aria-current=${current || undefined} onClick=${onClick}>
-    <span class=${projectMark(project.id)} aria-hidden="true">${projectInitials(project.name)}</span>
-    <span>${project.name}</span>${current && html`<${Icon} name="check" />`}
+    onClick=${onClick}>
+    <span class=${projectMark(project.id)} aria-hidden="true">${projectGlyph(project)}</span>
+    <span>${project.name}</span>
   </button>`;
 }
 
@@ -246,7 +210,9 @@ function Rail({ selected, browse }) {
     ${nav('shield-check', 'Approvals', () => openView('approvals'), view === 'approvals', waiting)}
     ${nav('clock', 'Scheduled', () => openView('schedules'), view === 'schedules', scheduleCount.value)}
     ${nav('inbox', 'Chats by status', () => browse('status'), ui.groupBy.value === 'status')}
-    <${ProjectButtons} selected=${selected} browse=${browse} />
+    ${projectPhase.value === 'projects' && !railProjects.value.length
+      ? html`<${Skeleton} kind="rail" rows=${6} label="Loading projects" />`
+      : html`<${ProjectButtons} selected=${selected} browse=${browse} />`}
     ${nav('plus', 'Add project', () => { ui.addProject.value = true; })}
     <div class="spacer"></div>
     ${nav('database', 'SQL Editor', openSqlEditor)}
@@ -258,6 +224,7 @@ function Rail({ selected, browse }) {
 /** Project and archive lists share the same rows. Search temporarily opens matching archive groups. */
 function ChatGroup({ label, rows, project, searching }) {
   const [expanded, setExpanded] = useState(true);
+  const [limit, setLimit] = useState(30);
   const saved = project && !searching;
   const open = saved ? !ui.collapsed.value.has(project.id) : expanded;
   const current = openTop();
@@ -265,7 +232,7 @@ function ChatGroup({ label, rows, project, searching }) {
     <div class="group-bar">
       <button class="group-head" aria-expanded=${open} onClick=${() => saved ? toggleCollapsed(project.id) : setExpanded(!open)}>
         ${project ? html`
-          <span class=${projectMark(project.id)} aria-hidden="true">${projectInitials(project.name)}</span>
+          <span class=${projectMark(project.id)} aria-hidden="true">${projectGlyph(project)}</span>
           <span class="project-name" title=${project.path}>${project.name}</span>
           <span class="count">${rows.length}</span>`
           : html`${label === 'Pinned' && html`<${Icon} name="pin" class="tiny" />`}${label}`}
@@ -273,8 +240,10 @@ function ChatGroup({ label, rows, project, searching }) {
       </button>
       ${project && html`<${ProjectMenu} p=${project} archive />`}
     </div>
-    ${open && html`<div class="chats flat">${rows.map(x => html`<${ChatRow} key=${x.conv.id} c=${x.conv}
-      agents=${x.agents} why=${needs(x.conv, x.agents)} archived=${!!project || x.archived} active=${x.conv.id === current} />`)}</div>`}
+    ${open && html`<div class="chats flat">${rows.slice(0, limit).map(x => html`<${ChatRow} key=${x.conv.id} c=${x.conv}
+      agents=${x.agents} why=${needs(x.conv, x.agents)} archived=${!!project || x.archived} active=${x.conv.id === current} />`)}
+      ${rows.length > limit && html`<${More} key=${limit} onMore=${() => setLimit(limit + 30)}>Show more chats<//>`}
+    </div>`}
   </div>`;
 }
 
@@ -348,14 +317,7 @@ export function Sidebar({ settingsNav }) {
     <${Rail} selected=${selected?.id} browse=${browse} />
     <div class="chat-index">
       <div class="index-head">
-        <${Menu} class="project-picker" icon="chevron-down" text=${title} label="Switch project" align="start" buttonClass="project-title">
-          ${railProjects.value.map(p => html`<${ProjectOption} key=${p.id} project=${p} current=${selected?.id === p.id}
-            onClick=${() => browse('project', p.id)} />`)}
-          <div class="menu-sep"></div>
-          <${MenuItem} icon="folder-plus" onClick=${() => { ui.addProject.value = true; }}>Add project<//>
-          <${MenuItem} icon="inbox" onClick=${() => browse('status')}>Chats by status<//>
-          <${MenuItem} icon="archive" onClick=${() => browse('archive')}>Archived chats<//>
-        <//>
+        <h2 class="project-title" title=${title}>${title}</h2>
         ${by === 'archive' && html`<span class="archive-count">${plural(chatLists.value.archived.length, 'chat')}</span>`}
         ${selected && html`<span class="project-meta">
           <${Tag} ...${SANDBOX_TAGS[project.sandbox]} />
@@ -363,7 +325,13 @@ export function Sidebar({ settingsNav }) {
         </span><${ProjectMenu} p=${project} />`}
         ${hide}
       </div>
-      ${selected || by === 'archive' ? html`<${ChatList} key=${selected ? `project-${project.id}` : 'archive'} project=${selected} />` : html`
+      ${projectPhase.value === 'error' ? html`<div class="side-section">
+        <button class="btn" onClick=${guarded(loadProjects)}>Retry loading chats</button>
+      </div>` : projectPhase.value !== 'ready' ? html`<div class="project-chats">
+        <div class="side-actions skeleton" aria-hidden="true"><span class="sk-action"></span>
+          ${by !== 'status' && html`<span class="sk-action sk-search"></span>`}</div>
+        <div class="side-section"><${Skeleton} kind="index" rows=${7} label="Loading chats" /></div>
+      </div>` : selected || by === 'archive' ? html`<${ChatList} key=${selected ? `project-${project.id}` : 'archive'} project=${selected} />` : html`
         <div class="side-actions"><${NewChat} /></div>
         <div class="side-section" key=${by}>
           ${by === 'status' ? html`<${StatusList} />` : html`
@@ -373,6 +341,7 @@ export function Sidebar({ settingsNav }) {
         <${Icon} name=${by === 'archive' ? 'chevron-left' : 'archive'} />${by === 'archive' ? 'Back to chats' : 'Archived chats'}
         ${by !== 'archive' && html`<span class="count">${chatLists.value.archived.length || ''}</span>`}
       </button>
+      ${usagePending.value && html`<${Skeleton} kind="usage" label="Loading account usage" />`}
       ${usage.value.length > 0 && html`<div class="side-bottom">
       ${usage.value.map((u) => html`<button class="usage" key=${u.label} title=${`${u.label} · ${u.name}`} onClick=${() => openSettings(u.label === 'Codex' ? 'codex' : 'claude')}>
         <div class="usage-row"><span>${u.label === 'Claude Code' ? 'Claude' : u.label}</span><span class=${cx(u.blocked ? 'warn' : 'dim')}>${u.blocked ? 'at limit' : u.left == null ? '' : `${u.left}% left`}</span></div>

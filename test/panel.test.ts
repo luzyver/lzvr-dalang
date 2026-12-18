@@ -27,7 +27,7 @@ describe('panel', () => {
   it('serves every module the panel imports, with the names it imports', async () => {
     const { app } = setupApp();
     const seen = new Set<string>();
-    const queue = ['/app.js', '/js/code-editor.js']; // the editor's module loads with import(), so it is walked too
+    const queue = ['/app.js'];
     // Our modules export one declaration at a time; the vendored (minified) ones end with `export{a as b,...}`.
     const exports = (src: string, name: string) => new RegExp(`^export (async )?(function|const|class|let) ${name}\\b`, 'm').test(src)
       || [...src.matchAll(/export\s*\{([^}]*)\}/g)].some(([, list = '']) => list.split(',').some((e) => e.trim().split(/\s+as\s+/).pop() === name))
@@ -40,6 +40,7 @@ describe('panel', () => {
       expect(res.statusCode, url).toBe(200);
       // import x from '…'; import { a, b as c } from '…'; import x, { a } from '…'; import '…'; and the vendored from"./x.js"
       const imports = [
+        ...[...res.body.matchAll(/import\('([.][^']+)'\)/g)].map(([, path = '']) => ({ path, names: [] as string[] })),
         ...[...res.body.matchAll(/^import\s+(?:([\w$]+)\s*,?\s*)?(?:\{([^}]+)\})?\s*(?:from\s*)?'(\.[^']+)';/gm)]
           .map(([, def, names = '', path = '']) => ({ path, names: [...(def ? ['default'] : []), ...names.split(',').map((n) => n.trim().split(/\s+as\s+/)[0]!).filter(Boolean)] })),
         ...[...res.body.matchAll(/from\s*"(\.\/[^"]+)"/g)].map(([, path = '']) => ({ path, names: [] as string[] })),
@@ -51,6 +52,7 @@ describe('panel', () => {
         queue.push(target);
       }
     }
+    for (const name of ['settings', 'inspector', 'ssh-hosts', 'code-editor', 'sql-editor']) expect(seen).toContain(`/js/${name}.js`);
     expect(seen.size).toBeGreaterThan(20);
     expect(seen).toContain('/vendor/preact.js');
   });

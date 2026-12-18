@@ -1,17 +1,18 @@
 // An open chat: the header (context, run state, branch), the thread and the composer. Its state lives in `chat`, which
 // the inspector (Changes, Schedules, Info) reads too.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { batch, signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { Icon, Menu, MenuItem } from './ui.js';
 import {
-  approvals, clickupApprovals, workspaceApprovals, refreshWorkspaceApprovals, dbApprovals, sshApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
+  refreshWorkspaceApprovals, findConv, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
 } from './store.js';
 import { groupTurns, historyPage, startStream, ThreadModel } from './stream.js';
 import { Turn } from './thread.js';
 import { Composer } from './composer.js';
-import { ApprovalCard, ClickUpApprovalCard, WorkspaceApprovalCard, DbApprovalCard, SshApprovalCard } from './approvals.js';
+import { chatRequests, ChatRequest } from './approvals.js';
 import { MemoryModal } from './memory.js';
 import { clock } from './format.js';
 
@@ -20,6 +21,7 @@ export const chat = {
   id: signal(null),
   conv: signal(null),
   git: signal(null),
+  gitError: signal(''),
   queue: signal([]),
   version: signal(0),
   model: new ThreadModel(),
@@ -88,10 +90,18 @@ export async function refreshQueue(id = chat.id.value) {
   if (chat.id.value === id) chat.queue.value = q;
 }
 export async function refreshGit(id = chat.id.value) {
-  const s = await api(`/api/conversations/${id}/git`);
-  if (chat.id.value !== id) return;
-  chat.git.value = s;
-  autoOpenInspector(id, s?.files?.length);
+  const session = chat.session;
+  const current = () => chat.session === session && chat.id.peek() === id;
+  if (current()) chat.gitError.value = '';
+  try {
+    const s = await api(`/api/conversations/${id}/git`);
+    if (!current()) return;
+    chat.git.value = s;
+    autoOpenInspector(id, s?.files?.length);
+  } catch (e) {
+    if (current() && !chat.git.peek()) chat.gitError.value = e.message;
+    throw e;
+  }
 }
 
 const TURN_END = new Set(['turn.completed', 'turn.failed', 'turn.status', 'process.exit', 'user.prompt']);
@@ -180,6 +190,7 @@ export function ChatView({ id, focusEvent, hidden }) {
       chat.id.value = id;
       chat.conv.value = found?.conv || null;
       chat.git.value = null;
+      chat.gitError.value = '';
       chat.queue.value = [];
       chat.model = new ThreadModel();
       chat.older.value = null;
@@ -301,11 +312,8 @@ export function ChatView({ id, focusEvent, hidden }) {
   const conv = chat.conv.value || found?.conv;
   const running = conv?.status === 'running';
   const turns = groupTurns(model.blocks);
-  if (running && !turns.length) turns.push({ key: 'starting', history: [], notes: [] });
-  const waiting = approvals.value.filter((a) => a.to_conv === id);
-  const writes = dbApprovals.value.filter((a) => a.conv === id);
-  const commands = sshApprovals.value.filter((a) => a.conv === id);
-  const clickups = clickupApprovals.value.filter((a) => a.conv === id);
+  if (chat.older.value && running && !turns.length) turns.push({ key: 'starting', history: [], notes: [] });
+  const requests = chatRequests(id);
   const older = chat.older.value;
 
   return html`<main class="main chat-drop-zone" hidden=${hidden} onDragOver=${onDragOver} onDrop=${onDrop}
@@ -314,9 +322,10 @@ export function ChatView({ id, focusEvent, hidden }) {
     <${ChatHead} turns=${turns} onJump=${jump} earlier=${earlier} project=${found?.project} conv=${found?.conv} />
     <div class="thread" ref=${scroller} onScroll=${onScroll}>
       <div class="thread-inner">
+        ${!older && !model.blocks.length && html`<${Skeleton} kind="chat" label="Loading chat history" />`}
         ${older?.more && html`<button class="btn sm thread-earlier" disabled=${older.loading} onClick=${() => earlier()}>
-          ${older.loading ? html`<${Icon} name="loader-circle" spin />Loading earlier turns…` : html`<${Icon} name="arrow-up" />Load earlier turns`}</button>`}
-        ${older && !model.blocks.length && !running && html`<div class="thread-empty">
+          ${older.loading ? html`<${Skeleton} kind="line" label="Loading earlier turns" />` : html`<${Icon} name="arrow-up" />Load earlier turns`}</button>`}
+        ${older && !model.blocks.length && !running && !requests.length && html`<div class="thread-empty">
           <div class="empty-icon"><${Icon} name="message-square" /></div>
           <strong>Start the conversation</strong>
           <span class="dim">${found?.project?.name}: the agent works in ${conv?.worktree ? `its own worktree on ${conv.branch}` : 'the project folder'}.</span>
@@ -325,11 +334,7 @@ export function ChatView({ id, focusEvent, hidden }) {
           focusEvent=${focusEvent} active=${running && turn === turns.at(-1) ? model : null}
           backend=${conv?.backend} root=${conv?.worktree || found?.project?.path} conversationId=${id}
           onReuse=${(text) => reuse.current?.(text)} />`)}
-        ${waiting.map((a) => html`<${ApprovalCard} key=${a.id} a=${a} />`)}
-        ${writes.map((a) => html`<${DbApprovalCard} key=${`db${a.id}`} a=${a} />`)}
-        ${commands.map((a) => html`<${SshApprovalCard} key=${`ssh${a.id}`} a=${a} />`)}
-        ${workspaceApprovals.value.filter(a => a.conv === id).map(a => html`<${WorkspaceApprovalCard} key=${a.id} a=${a} />`)}
-        ${clickups.map((a) => html`<${ClickUpApprovalCard} key=${`cu${a.id}`} a=${a} />`)}
+        ${requests.map(row => html`<${ChatRequest} key=${row.key} row=${row} />`)}
       </div>
     </div>
     <${Composer} reuse=${reuse} files=${files} setFiles=${setFiles} id=${id} />

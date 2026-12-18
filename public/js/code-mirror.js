@@ -41,7 +41,12 @@ const theme = EditorView.theme({
   '.cm-panel.cm-search': { padding: '6px 10px', fontFamily: 'var(--font)', fontSize: '12.5px' },
   '.cm-panel.cm-search input, .cm-panel.cm-search button': { minHeight: '26px', fontSize: '12.5px', margin: '2px 3px', borderRadius: 'var(--r-sm)' },
   '.cm-panel.cm-search input[type=checkbox]': { minHeight: 0, verticalAlign: 'middle' },
-  '.cm-panel.cm-search input.cm-textfield': { width: 'auto', padding: '2px 8px' },
+  '.cm-panel.cm-search input.cm-textfield': {
+    width: 'auto', padding: '2px 8px', backgroundColor: 'var(--surface)', color: 'var(--text)',
+    caretColor: 'currentColor', borderColor: 'var(--line-strong)',
+  },
+  '.cm-panel.cm-search input.cm-textfield::placeholder': { color: 'var(--text-dim)', opacity: 1 },
+  '.cm-panel.cm-search input.cm-textfield:focus': { borderColor: 'var(--accent-text)' },
   '.cm-panel.cm-search button': { border: '1px solid var(--line-strong)', background: 'var(--surface)', padding: '0 8px', backgroundImage: 'none', color: 'var(--text)' },
   '.cm-panel.cm-search button[name=close]': { border: 0, background: 'none', fontSize: '18px', color: 'var(--text-dim)' },
   '.cm-panel.cm-search label': { fontSize: '12.5px', color: 'var(--text-dim)' },

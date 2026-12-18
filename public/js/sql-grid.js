@@ -2,9 +2,10 @@
 // for a result that is a table's rows (SELECT * FROM a table with a primary key), a WHERE filter, sorting by a column
 // on the server, and editing: change cells, add and delete rows, see the statements they make, then submit them in
 // one transaction (after seeing them once more).
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
-import { AsyncButton, Icon, Modal, Spinner } from './ui.js';
+import { AsyncButton, Icon, Modal } from './ui.js';
 import { copyText } from './code.js';
 import { toast } from './store.js';
 
@@ -50,7 +51,7 @@ function ValuePanel({ col, value, editable, onApply, onClose }) {
 /** The statements the pending edits make, as the server would run them (values written in). */
 function Statements({ list, error }) {
   if (error) return html`<div class="form-error" role="alert">${error}</div>`;
-  if (!list) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (!list) return html`<${Skeleton} kind="code" rows=${4} />`;
   return html`<pre class="mono sql-preview">${list.join('\n')}</pre>`;
 }
 

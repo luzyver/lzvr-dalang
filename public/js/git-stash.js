@@ -1,9 +1,10 @@
 // Stashes: uncommitted work put aside (new files too) and brought back later, here or in another chat of the same
 // repository, since git keeps one list per repository. Each one lists its files, and a file opens to its diff.
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Icon, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Icon, Seg } from './ui.js';
 import { guarded, toast } from './store.js';
 import { DiffView } from './diff.js';
 import { plural } from './format.js';
@@ -75,7 +76,7 @@ export function Stashes({ id, branch, changes, onClose, onDone }) {
     </div>
     <div class="stash-list">
       ${error ? html`<div class="stash-empty" role="alert"><span>${error}</span><button class="btn sm" onClick=${load}>Retry</button></div>`
-        : !list ? html`<div class="stash-empty" role="status"><${Spinner} /> Loading stashes…</div>`
+        : !list ? html`<${Skeleton} kind="stashes" rows=${3} label="Loading stashes" />`
         : !list.length ? html`<div class="stash-empty"><${Icon} name="inbox" /><strong>No stashes yet</strong>
             <span>Stashes saved in any chat using this repository will appear here.</span></div>`
         : html`<div class="stash-summary"><strong>Saved stashes (${list.length})</strong><span>Shared across this repository</span></div>
@@ -97,7 +98,7 @@ export function Stashes({ id, branch, changes, onClose, onDone }) {
                 <${Icon} class="tiny" name=${file?.path === f.path ? 'chevron-down' : 'chevron-right'} />
               </button>
               ${file?.path === f.path && html`<div class="stash-diff">${file.error ? html`<div class="form-error" role="alert">${file.error}</div>` : file.diff == null
-                ? html`<div class="pane-loading"><${Spinner} /> Loading diff…</div>` : html`<${DiffView} diff=${file.diff} path=${f.path} mode=${mode} />`}</div>`}
+                ? html`<${Skeleton} kind="diff" mode=${mode} rows=${12} label="Loading diff" />` : html`<${DiffView} diff=${file.diff} path=${f.path} mode=${mode} />`}</div>`}
             </div>`)}
           </div>`}
         </div>`)}`}

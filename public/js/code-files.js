@@ -1,5 +1,7 @@
 // The code editor's file manager: a lazily loaded tree of the chat's folder with git's marks, and what can be done to
 // a file or folder there (new, rename, delete, upload, download, copy path).
+import { FileMark } from './code-labels.js';
+import { Skeleton } from './loading.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { batch, signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
@@ -238,6 +240,34 @@ export function FileTree({ convId, rootName, canWrite, writeBlocked, onOpen, onR
     if (dropDir !== dir) setDropDir(dir);
   };
 
+  // Rove through the visible tree without opening files on arrow navigation.
+  function navigate(e, entry, expanded) {
+    if (e.target !== e.currentTarget) return;
+    const row = e.currentTarget;
+    const items = [...row.parentNode.querySelectorAll('[role=treeitem]')];
+    const i = items.indexOf(row);
+    const depth = item => Number(item.style.getPropertyValue('--depth'));
+    let next;
+    switch (e.key) {
+      case 'Enter': case ' ': row.click(); break;
+      case 'ArrowDown': next = items[i + 1]; break;
+      case 'ArrowUp': next = items[i - 1]; break;
+      case 'Home': next = items[0]; break;
+      case 'End': next = items.at(-1); break;
+      case 'ArrowRight':
+        if (entry.dir && !expanded) row.click();
+        else if (items[i + 1] && depth(items[i + 1]) > depth(row)) next = items[i + 1];
+        break;
+      case 'ArrowLeft':
+        if (expanded) row.click();
+        else next = items.slice(0, i).reverse().find(item => depth(item) < depth(row));
+        break;
+      default: return;
+    }
+    e.preventDefault();
+    next?.focus();
+  }
+
   const rows = [];
   const walk = (dir, depth) => {
     const ed = editing && editing.kind !== 'rename' && editing.parent === dir ? editing : null;
@@ -246,7 +276,10 @@ export function FileTree({ convId, rootName, canWrite, writeBlocked, onOpen, onR
         onCommit=${(name) => create(ed.kind, dir, name)} onCancel=${() => { tree.editing.value = null; }} />`);
     }
     const entries = dirs.get(dir);
-    if (!entries) { if (open.has(dir)) rows.push(html`<div key=${`load:${dir}`} class="tree-row dim" style=${{ '--depth': depth }}><span class="tree-twisty"></span>Loading…</div>`); return; }
+    if (!entries) {
+      if (open.has(dir)) rows.push(html`<${Skeleton} key=${`load:${dir}`} kind="explorer" mode=${depth} rows=${dir ? 2 : 10} label="Loading files" />`);
+      return;
+    }
     for (const ent of entries) {
       const path = join(dir, ent.name);
       const entry = { ...ent, path };
@@ -257,7 +290,9 @@ export function FileTree({ convId, rootName, canWrite, writeBlocked, onOpen, onR
       }
       const m = mark(marks.get(path));
       const isOpen = ent.dir && open.has(path);
-      rows.push(html`<div key=${path} role="treeitem" aria-expanded=${ent.dir ? isOpen : undefined} aria-selected=${selected === path} tabindex="-1"
+      rows.push(html`<div key=${path} role="treeitem" aria-expanded=${ent.dir ? isOpen : undefined} aria-selected=${selected === path} aria-level=${depth + 1}
+        tabindex=${(selected ? selected === path : rows.length === 0) ? 0 : -1}
+        onKeyDown=${e => navigate(e, entry, isOpen)}
         class=${cx('tree-row', selected === path && 'selected', m && `git-${m[1]}`, ent.dir && dropDir === path && 'drop')}
         style=${{ '--depth': depth }} title=${path}
         onClick=${() => { tree.selected.value = path; if (ent.dir) toggleDir(convId, path); else onOpen(path); }}
@@ -265,7 +300,8 @@ export function FileTree({ convId, rootName, canWrite, writeBlocked, onOpen, onR
         onDragOver=${ent.dir ? (e) => dragOver(e, path) : undefined} onDragLeave=${ent.dir ? () => setDropDir(null) : undefined}
         onDrop=${ent.dir ? (e) => onDrop(e, path) : undefined}>
         <span class="tree-twisty">${ent.dir && html`<${Icon} name=${isOpen ? 'chevron-down' : 'chevron-right'} class="tiny" />`}</span>
-        <${Icon} name=${ent.dir ? (isOpen ? 'folder-open' : 'folder') : 'file'} class="tree-icon" />
+        ${ent.dir ? html`<${Icon} name=${isOpen ? 'folder-open' : 'folder'} class="tree-icon" />`
+          : html`<${FileMark} name=${ent.name} />`}
         <span class="tree-name">${ent.name}</span>
         ${m && html`<span class="tree-mark" title=${m[1]}>${m[0]}</span>`}
         <button class="icon-btn xs tree-more" aria-label=${`Actions for ${ent.name}`} onClick=${(e) => showMenu(e, entry)}><${Icon} name="ellipsis" /></button>

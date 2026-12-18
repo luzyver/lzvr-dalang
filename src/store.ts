@@ -15,6 +15,8 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
   sandbox TEXT NOT NULL DEFAULT 'workspace-write', access TEXT NOT NULL DEFAULT 'all');
+CREATE TABLE IF NOT EXISTS project_icons (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -138,7 +140,7 @@ function workspaceSourceKey(target: WorkspaceJob['target']) {
 const WORKSPACE_JOB_TTL = 7 * 86400_000;
 
 /** `access`: who may open it (see canAccess). `members`: ids of the users it is shared with on top of that (see canOpen). */
-export interface Project { id: string; name: string; path: string; sandbox: string; access: ProjectAccess; members: string[] }
+export interface Project { id: string; name: string; path: string; icon: string; sandbox: string; access: ProjectAccess; members: string[] }
 type ProjectRow = Omit<Project, 'members'> & { members: string };
 const toProject = (r: ProjectRow): Project => ({ ...r, members: JSON.parse(r.members) as string[] });
 export interface TurnSelection { backend: Backend; model: string }
@@ -347,6 +349,7 @@ export class Store {
     this.dropColumn('projects', 'backend'); // a project no longer has an agent of its own: each chat has one
     this.ensureColumn('projects', 'access', "TEXT NOT NULL DEFAULT 'all'");
     this.ensureColumn('projects', 'members', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('projects', 'icon', "TEXT NOT NULL DEFAULT ''"); // Empty uses initials.
     this.run("UPDATE projects SET access='all' WHERE access='dev'"); // 'dev' (owner, admins and devs) was the same as 'all'
     // Users no longer have a role (every one of them may do what admins could). A project that was for the owner and
     // the admins stays with exactly those people: it becomes one shared with them by name.
@@ -868,7 +871,7 @@ export class Store {
   setReview(convId: string, r: ReviewState): void { this.setKv(`review:${convId}`, JSON.stringify(r)); }
 
   createProject(name: string, path: string, sandbox = 'workspace-write', access: ProjectAccess = 'all', members: string[] = []): Project {
-    const p = { id: randomUUID(), name, path, sandbox, access, members };
+    const p = { id: randomUUID(), name, path, icon: '', sandbox, access, members };
     this.run('INSERT INTO projects (id,name,path,sandbox,access,members) VALUES (?,?,?,?,?,?)', p.id, name, path, sandbox, access, JSON.stringify(members));
     return p;
   }
@@ -876,6 +879,20 @@ export class Store {
     const changed = Number(this.run('UPDATE projects SET access=?, members=? WHERE id=?', access, JSON.stringify(members), id).changes) > 0;
     if (changed) this.accessChanged();
     return changed;
+  }
+  projectIcon(id: string): Uint8Array | null {
+    return this.get<{ data: Uint8Array }>('SELECT data FROM project_icons WHERE project_id=?', id)?.data ?? null;
+  }
+  /** Keep image bytes out of the frequently polled project list. Only send a new version on replacement. */
+  updateProjectSettings({ id, name, sandbox, access, members }: Omit<Project, 'path' | 'icon'>, image?: Uint8Array | null): void {
+    this.atomically(() => {
+      const version = image === undefined ? null : image ? 'ico-' + randomUUID() : '';
+      this.run('UPDATE projects SET name=?, icon=COALESCE(?,icon), sandbox=?, access=?, members=? WHERE id=?',
+        name, version, sandbox, access, JSON.stringify(members), id);
+      if (image) this.run('INSERT OR REPLACE INTO project_icons(project_id,data) VALUES (?,?)', id, image);
+      else if (image === null) this.run('DELETE FROM project_icons WHERE project_id=?', id);
+    });
+    this.accessChanged();
   }
   listProjects(): Project[] { return this.all<ProjectRow>('SELECT * FROM projects ORDER BY name').map(toProject); }
   getProject(id: string): Project | null { const r = this.get<ProjectRow>('SELECT * FROM projects WHERE id=?', id); return r ? toProject(r) : null; }

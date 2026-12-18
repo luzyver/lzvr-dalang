@@ -1,10 +1,12 @@
 // The code editor's Search view (Ctrl+Shift+F, or Ctrl+Shift+H with replace): find text in every file of the chat's
 // folder, as in VS Code's sidebar: match case, whole word, regex, files to include and exclude, and replace all.
+import { FileMark } from './code-labels.js';
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { confirmDialog, Icon, Spinner } from './ui.js';
+import { confirmDialog, Icon, BusyDots } from './ui.js';
 import { toast } from './store.js';
 
 const nameOf = (p) => p.slice(p.lastIndexOf('/') + 1);
@@ -121,9 +123,8 @@ export function SearchView({ convId, shown, canWrite, writeBlocked, onOpen, onRe
 
   return html`<section class="search-pane" aria-label="Search" onKeyDown=${keys}>
     <div class="pane-head">
-      <span class="pane-title">Search</span>
+      <span class="pane-title">Find in files</span>
       <div class="spacer"></div>
-      ${search.busy.value && html`<${Spinner} class="tiny dim" />`}
       <button class="icon-btn sm" aria-label="Refresh" title="Search again" onClick=${() => runSearch(convId)}><${Icon} name="refresh-cw" /></button>
       <button class="icon-btn sm" aria-label="Collapse all" title="Collapse all" disabled=${!r?.results?.length}
         onClick=${() => { search.collapsed.value = new Set(r.results.map((f) => f.path)); }}><${Icon} name="minimize-2" /></button>
@@ -148,7 +149,7 @@ export function SearchView({ convId, shown, canWrite, writeBlocked, onOpen, onRe
             onInput=${(e) => { search.replace.value = e.currentTarget.value; }}
             onKeyDown=${(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) replaceAll(); }} />
           <button class="sr-toggle" title="Replace all (Ctrl+Enter)" aria-label="Replace all" disabled=${replacing || !r?.results?.length || !canWrite} onClick=${replaceAll}>
-            ${replacing ? html`<${Spinner} class="tiny" />` : html`<${Icon} name="check" />`}</button>
+            ${replacing ? html`<${BusyDots} class="tiny" />` : html`<${Icon} name="check" />`}</button>
         </div>
       </div>`}
       <div class="sr-row">
@@ -163,16 +164,17 @@ export function SearchView({ convId, shown, canWrite, writeBlocked, onOpen, onRe
           spellcheck="false" aria-label="Files to exclude" onInput=${(e) => { search.exclude.value = e.currentTarget.value; }} /></div>`}
     </div>
     <div class="sr-results">
+      ${search.busy.value && html`<${Skeleton} kind="compact" rows=${3} label="Searching files" />`}
       ${r?.error && html`<div class="sr-note err">${r.error}</div>`}
       ${r?.results && html`<div class="sr-note">${r.count ? `${r.count}${r.truncated ? '+' : ''} ${r.count === 1 ? 'result' : 'results'} in ${r.results.length} ${r.results.length === 1 ? 'file' : 'files'}${r.truncated ? ' (showing the first ones)' : ''}` : 'No results.'}</div>`}
       ${r?.results?.map((f) => html`<div key=${f.path} class="sr-file">
-        <div class="sr-file-head" title=${f.path} onClick=${() => toggleFile(f.path)}>
-          <${Icon} name=${collapsed.has(f.path) ? 'chevron-right' : 'chevron-down'} class="tiny" /><${Icon} name="file" class="tree-icon" />
+        <button class="sr-file-head" aria-expanded=${!collapsed.has(f.path)} title=${f.path} onClick=${() => toggleFile(f.path)}>
+          <${Icon} name=${collapsed.has(f.path) ? 'chevron-right' : 'chevron-down'} class="tiny" /><${FileMark} name=${nameOf(f.path)} />
           <span class="sr-file-name">${nameOf(f.path)}</span><span class="sr-file-dir">${parentOf(f.path)}</span>
           <span class="sr-count">${f.matches.length}</span>
-        </div>
-        ${!collapsed.has(f.path) && f.matches.map((m) => html`<div class="sr-match" title=${`${f.path}:${m.line}:${m.col}`}
-          onClick=${() => onOpen(f.path, { line: m.line, col: m.col, len: m.len })}><${Preview} m=${m} /></div>`)}
+        </button>
+        ${!collapsed.has(f.path) && f.matches.map((m) => html`<button class="sr-match" title=${`${f.path}:${m.line}:${m.col}`}
+          onClick=${() => onOpen(f.path, { line: m.line, col: m.col, len: m.len })}><span class="match-line">${m.line}</span><${Preview} m=${m} /></button>`)}
       </div>`)}
     </div>
   </section>`;

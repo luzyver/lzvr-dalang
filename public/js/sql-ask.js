@@ -1,10 +1,11 @@
 // "Ask the agent" from the SQL editor: a question to a chat (an existing one or a new one in a project), with what the
 // agent needs attached: the connection, the query, its error or the first rows of its result, and the tables involved.
 // The chat opens in the panel's own tab afterwards.
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, Field, Icon, Spinner } from './ui.js';
+import { AsyncButton, Field, Icon } from './ui.js';
 import { toast } from './store.js';
 
 const FENCE = '`'.repeat(3);
@@ -72,7 +73,7 @@ export function AskAgent({ context, suggestion, onClose }) {
   };
   return html`<div class="dialog-body">
     <div class="dialog-head"><h2><${Icon} name="bot" /><span>Ask the agent</span></h2><button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
-    ${projects == null ? html`<div class="pane-loading"><${Spinner} /> Loading projects…</div>`
+    ${projects == null ? html`<${Skeleton} kind="compact" label="Loading projects" />`
       : !projects.length ? html`<p class="dim">There is no project to ask in. Add one in the panel first.</p>` : html`
       <div class="row wrap">
         <${Field} label="Project"><select value=${project} onChange=${(e) => setProject(e.currentTarget.value)}>

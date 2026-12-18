@@ -1,6 +1,7 @@
 // The code editor's palette, as in VS Code: one box whose first character picks what it does. Plain text goes to a file
 // (Ctrl+P), `>` runs a command (Ctrl+Shift+P), `@` jumps to a symbol of the open file (Ctrl+Shift+O) and `:` to a line
 // (Ctrl+G).
+import { Skeleton } from './loading.js';
 import { useEffect, useMemo, useRef, useState } from '../vendor/preact-hooks.js';
 import { signal } from '../vendor/signals.js';
 import { html, cx } from './lib.js';
@@ -125,7 +126,7 @@ export function Palette({ convId, commands, symbols, lines, recent, onOpenFile, 
       : t ? html`<button class="palette-item active" onClick=${() => pick()}><${Icon} name="chevron-right" />
           <span>Go to line ${t.line}${t.col > 1 ? `, column ${t.col}` : ''}</span></button>`
         : `Type a line number between 1 and ${total} (line:column also works).`}</div>`;
-  } else if (items === null) body = html`<div class="palette-empty">Loading…</div>`;
+  } else if (items === null) body = html`<${Skeleton} kind="compact" />`;
   else if (!n) {
     body = html`<div class="palette-empty">${mode === 'symbol' ? (symbols() ? 'No symbols found in this file.' : 'Open a text file to see its symbols.')
       : mode === 'command' ? 'No matching command.' : 'No matching file.'}</div>`;

@@ -32,6 +32,8 @@
 .rail-projects:empty { min-height: 0; padding: 0; }
 .project-mark { width: 36px; height: 36px; border-radius: 11px; font-weight: 650; font-size: 12px;
   color: color-mix(in srgb, var(--mark), black 46%); background: color-mix(in srgb, var(--mark) 21%, var(--bg-side)); }
+.project-mark:has(> img) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.project-mark > img { width: 80%; height: 80%; object-fit: contain; pointer-events: none; }
 .rail-projects .project-mark { cursor: grab; user-select: none; -webkit-touch-callout: none; font-size: 13px; }
 .rail-projects.sorting, .rail-projects.sorting .project-mark { cursor: grabbing; }
 .rail-projects.sorting { overflow-anchor: none; }
@@ -50,12 +52,12 @@
 .chat-index, .project-chats { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .chat-index { padding: env(safe-area-inset-top) 14px max(14px, env(safe-area-inset-bottom)); }
 .index-head { display: flex; align-items: center; height: 76px; gap: 3px; flex: none; }
-.project-picker { flex: 1; min-width: 0; }
-.project-picker .project-title { border-radius: var(--r-md); }
-.project-title { display: flex; align-items: center; max-width: 100%; gap: 6px; border: 0; background: none; font-size: 20px; font-weight: 630; letter-spacing: -.03em; padding: 4px 6px; }
-.project-title span:not(.i) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-title .i { order: 1; color: var(--text-dim); width: 15px; }
-.project-picker .menu-pop, .new-chat-menu .menu-pop { width: min(282px, calc(100vw - 16px)); }
+.project-title {
+  flex: 1; min-width: 0; margin: 0; padding: 4px 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 20px; font-weight: 630; letter-spacing: -.03em;
+}
+.new-chat-menu .menu-pop { width: min(282px, calc(100vw - 16px)); }
 .menu-item .project-mark { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 8px; font-size: 11px; }
 .menu-item:has(.project-mark) { padding: 7px 11px 7px 8px; }
 .menu-item .project-mark + span { flex: 1; }

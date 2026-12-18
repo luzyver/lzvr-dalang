@@ -1,7 +1,8 @@
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Field, Icon, Seg, Spinner, Switch } from './ui.js';
+import { AsyncButton, confirmDialog, Field, Icon, Seg, Switch } from './ui.js';
 import { guarded, isOwner, openSettings, projects, refreshWorkspaceApprovals, route, toast } from './store.js';
 import { copyText } from './code.js';
 import { DatabaseReadChoice, ProjectChoices } from './workspace-connect.js';
@@ -37,7 +38,7 @@ function ClickUpCard() {
     try { setResult({ ok: true, ...(await api('/api/settings/clickup/test', { method: 'POST' })) }); }
     catch (e) { setResult({ ok: false, error: e.message }); }
   };
-  if (s == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (s == null) return html`<${Skeleton} kind="form" rows=${3} label="Loading settings" />`;
   const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
   return html`<section class="form-section">
     <header><h2>API access</h2><p>Use your personal key for tasks, messages, time tracking and Docs.</p></header>
@@ -508,7 +509,7 @@ function WorkspaceInboundCard({ personal }) {
     <div class="form-controls">
     ${!window.isSecureContext ? html`<span class="small" role="status">${hint}</span>`
       : error ? html`<div class="form-error" role="alert">${error}</div>`
-      : !active ? html`<${Spinner} />` : html`
+      : !active ? html`<${Skeleton} kind="form" rows=${1} label="Loading server settings" />` : html`
       <${Field} label="MCP server URL" hint=${active.oauth_url
         ? 'Add this URL in Workspace → Settings → Outside services. Sign in to Dalang and choose projects.'
         : 'Workspace needs OAuth. Set LZVR_ORIGIN to the public HTTPS origin and disable authentication bypass.'}>
@@ -549,7 +550,7 @@ export function McpSection({ tab }) {
   };
   const load = () => api('/api/settings/mcp-servers').then(setList).catch((e) => toast(e.message, 'err'));
   useEffect(() => { if (owner) load(); }, [owner]);
-  if (list == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (list == null) return html`<${Skeleton} kind="form" rows=${3} label="Loading settings" />`;
   const server = list.find((s) => s.name === tab);
   const current = tab === 'clickup' || tab === 'valid.workspace' || tab === 'add' || server ? tab : 'clickup';
   const tabs = [['clickup', 'ClickUp', true], ['valid.workspace', 'Valid Workspace', true]];

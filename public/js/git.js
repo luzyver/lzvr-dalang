@@ -2,10 +2,11 @@
 // their diffs, commit (or amend) and push, undo the last commit, revert, discard, stash, fetch, pull and push, sync with
 // the remote or the base branch and settle conflicts, switch or create a branch, browse the history, undo an agent
 // turn from its checkpoints, and open, follow and merge a Merge Request for the chat's branch.
-import { useEffect, useMemo, useState } from '../vendor/preact-hooks.js';
+import { Skeleton } from './loading.js';
+import { useEffect, useMemo, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Empty, Field, Icon, Menu, MenuItem, Modal, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Empty, Field, Icon, Menu, MenuItem, Modal, Seg } from './ui.js';
 import { filterFiles, lineTotals, pickVisible } from './git-selection.js';
 import { guarded, loadProjects, toast } from './store.js';
 import { chat, refreshGit } from './chat-view.js';
@@ -49,26 +50,39 @@ export function diffFingerprint(text) {
  * without its status changing (an agent turn, a terminal). A diff already shown stays until the new one arrives, and
  * diffs of files no longer listed are dropped. `load(path)` fetches one on demand.
  */
-function useDiffs(id, files, version) {
+function useDiffs(id, files, version, visible) {
   const [cache, setCache] = useState({});
-  const fetchOne = (path) => {
-    setCache((d) => (Object.hasOwn(d, path) ? d : { ...d, [path]: null }));
-    const save = (diff) => {
-      const entry = { diff, stats: diffStats(diff) };
-      setCache((d) => ({ ...d, [path]: entry }));
-    };
-    api(`/api/conversations/${id}/git/diff?path=${encodeURIComponent(path)}`)
-      .then((r) => save(r.diff), () => save(''));
-  };
-  useEffect(() => setCache({}), [id]);
+  const request = useRef(null);
+  const priority = useRef(null);
+  useEffect(() => { setCache({}); priority.current = null; }, [id]);
   useEffect(() => {
+    if (!visible || !version) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     const listed = new Set(files.map((f) => f.path));
     setCache((d) => Object.fromEntries(Object.entries(d).filter(([p]) => listed.has(p))));
-    // The first ones, and any other already opened.
-    const paths = new Set([...files.slice(0, MAX_DIFFS).map((f) => f.path), ...Object.keys(cache).filter((p) => listed.has(p))]);
-    paths.forEach(fetchOne);
-  }, [id, version]);
-  return [cache, (path) => { if (!Object.hasOwn(cache, path)) fetchOne(path); }];
+    const started = new Set();
+    const fetchOne = async (path) => {
+      if (started.has(path) || !listed.has(path) || signal.aborted || cache[path]?.version === version) return;
+      started.add(path);
+      let diff;
+      try { ({ diff } = await api(`/api/conversations/${id}/git/diff?path=${encodeURIComponent(path)}`, { signal })); }
+      catch { diff = ''; }
+      if (signal.aborted) return;
+      const entry = { diff, stats: diffStats(diff), version };
+      setCache((d) => ({ ...d, [path]: entry }));
+    };
+    // A selection jumps ahead of background line counts. Closing the panel cancels the queue.
+    const paths = [...files.slice(0, MAX_DIFFS).map(f => f.path), ...Object.keys(cache)];
+    if (priority.current) paths.unshift(priority.current);
+    request.current = fetchOne;
+    const worker = async () => {
+      while (paths.length && !signal.aborted) await fetchOne(paths.shift());
+    };
+    for (let i = 0; i < 3; i++) void worker();
+    return () => { controller.abort(); request.current = null; };
+  }, [id, version, visible]);
+  return [cache, path => { priority.current = path; request.current?.(path); }];
 }
 
 /**
@@ -119,7 +133,7 @@ function Branches({ id, current, onClose, onDone }) {
     ${name && list && !known && html`<${AsyncButton} class="btn primary sm" icon="plus" onClick=${go(name, true)}>Create branch ${name} from ${current || 'HEAD'}<//>`}
     ${error && html`<div class="form-error">${error}</div>`}
     <div class="palette-list branch-list">
-      ${!list ? html`<div class="dim small"><${Spinner} /> Loading…</div>` : html`
+      ${!list ? html`<${Skeleton} kind="compact" />` : html`
         ${[['Local', list.local], ['Remote', list.remote]].map(([label, names]) => {
           const matches = names.filter(match);
           return matches.length > 0 && html`<div class="branch-group">${label} <span>${matches.length}</span></div>
@@ -224,7 +238,7 @@ function CommitCredentials({ id, c, onCheck, onSaved }) {
   const [editing, setEditing] = useState(false);
   useEffect(() => setEditing(false), [id]);
   if (c === false) return html`<div class="small warn">Could not read Git credentials.</div>`;
-  if (!c) return html`<div class="id-card id-loading"><div class="id-row"><${Spinner} /><span class="dim small">Reading git config…</span></div></div>`;
+  if (!c) return html`<${Skeleton} kind="compact" rows=${2} label="Reading Git settings" />`;
   const a = c.author;
   const push = c.check?.push;
   // HTTPS through the gh/glab login: the forge account is also who pushes.
@@ -368,7 +382,7 @@ function DiffDialog({ files, current, diffs, mode, setMode, onPick, onRevert, on
       <button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button>
     </div>
     <div class="diff-dialog-body">
-      ${d == null ? html`<div class="pane-loading"><${Spinner} /> Loading diff…</div>` : html`<${DiffView} diff=${d} path=${current.path} mode=${mode} picks=${picks} onPick=${onPickHunk} />`}
+      ${d == null ? html`<${Skeleton} kind="diff" mode=${mode} rows=${12} label="Loading diff" />` : html`<${DiffView} diff=${d} path=${current.path} mode=${mode} picks=${picks} onPick=${onPickHunk} />`}
     </div>
   </div>`;
 }
@@ -393,9 +407,9 @@ function EditMessage({ id, head, onClose, onDone }) {
   </div>`;
 }
 
-export function useChanges(id) {
+export function useChanges(id, visible) {
   const s = chat.git.value;
-  const [cache, loadDiff] = useDiffs(id, s?.files || [], s);
+  const [cache, loadDiff] = useDiffs(id, s?.files || [], s, visible);
   // The file list, review and commit panel share one fetch and one line count per diff.
   const summary = useMemo(() => {
     const files = s?.files || [];
@@ -409,7 +423,11 @@ export function useChanges(id) {
     }
     return { files, diffs, stats, totals: lineTotals(files, stats) };
   }, [cache, s]);
-  return { s, loadDiff, ...summary };
+  const error = chat.gitError.value;
+  const pending = !s && (error ? html`<div class="form-error" role="alert">${error}
+      <button class="btn" onClick=${guarded(() => refreshGit(id))}>Try again</button></div>`
+    : html`<${Skeleton} kind="files" rows=${6} label="Loading changes" />`);
+  return { s, loadDiff, pending, ...summary };
 }
 
 export function ChangesPane({ id, changes }) {
@@ -441,7 +459,7 @@ export function ChangesPane({ id, changes }) {
   const current = files.find((f) => f.path === selected) || null;
   useEffect(() => { if (current) loadDiff(current.path); }, [current?.path]);
 
-  if (!s) return html`<div class="pane-loading"><${Spinner} /> Loading…</div>`;
+  if (!s) return changes.pending;
   if (!s.repo) return html`<${Empty} icon="git-branch" title="Not a git repository">There is nothing to commit or revert in this chat's folder.<//>`;
 
   const picked = files.filter((f) => !unpicked.has(f.path)).map((f) => f.path);

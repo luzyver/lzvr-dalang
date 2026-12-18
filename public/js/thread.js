@@ -1,8 +1,9 @@
 // Rendering a chat's thread: prompts, answers, foldable groups of tool steps, notes and what is running now.
+import { Skeleton, useNear } from './loading.js';
 import { Component } from '../vendor/preact.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
-import { Icon, Menu, MenuItem, Modal, Seg, Spinner } from './ui.js';
+import { Icon, Menu, MenuItem, Modal, Seg, BusyDots } from './ui.js';
 import { Markdown } from './markdown.js';
 import { DiffPath, DiffView, diffStats } from './diff.js';
 import { copyText } from './code.js';
@@ -66,7 +67,7 @@ function useFull(s, conversationId) {
 }
 
 const stepStat = (s) => s.stat || diffStats(s.diff);
-const Loading = () => html`<div class="diff-empty"><${Spinner} /></div>`;
+const Loading = () => html`<${Skeleton} kind="code" rows=${8} label="Loading details" />`;
 
 const ExitCode = ({ exit }) => (exit == null ? null
   : html`<span class=${cx('exit', exit === 0 ? 'ok' : 'bad')}><${Icon} name=${exit === 0 ? 'check' : 'x'} />exit ${exit}</span>`);
@@ -127,13 +128,13 @@ function StepCommandDialog({ list, current, conversationId, onPick, onClose }) {
 /** A thought, in full once opened. */
 function Reasoning({ s, conversationId }) {
   const full = useFull(s, conversationId);
-  return html`<div class="step-body"><div class="reasoning">${full ? full.text : html`<${Spinner} />`}</div></div>`;
+  return html`<div class="step-body"><div class="reasoning">${full ? full.text : html`<${Skeleton} kind="code" rows=${3} />`}</div></div>`;
 }
 
 /** What a tool call sent and got back, in full once opened. */
 function ToolBody({ s, conversationId }) {
   const full = useFull(s, conversationId);
-  return html`<div class="step-body">${!full ? html`<${Spinner} />` : full.body ? html`<pre class="output">${full.body}</pre>` : html`<div class="reasoning">No output.</div>`}</div>`;
+  return html`<div class="step-body">${!full ? html`<${Skeleton} kind="code" />` : full.body ? html`<pre class="output">${full.body}</pre>` : html`<div class="reasoning">No output.</div>`}</div>`;
 }
 
 function Step({ s, root, conversationId, onOpen }) {
@@ -252,7 +253,7 @@ function Activity({ model, steps, onOpen, root, conversationId }) {
       <div class="plan-track" aria-hidden="true">${plan.map((p, i) => html`<i class=${p?.completed ? 'done' : i === current ? 'current' : ''}></i>`)}</div>
       <ol class="plan-list" ref=${planList}>${plan.map((p, i) => html`<li class=${i === current ? 'current' : p?.completed ? 'done' : ''}>
         <div class="plan-row">
-          <${Icon} name=${p?.completed ? 'check' : i === current ? 'loader-circle' : 'circle-dashed'} spin=${i === current} />
+          <${Icon} name=${p?.completed ? 'check' : i === current ? 'play' : 'circle-dashed'} />
           <span>${p?.text}</span>${!p?.completed && i !== current && html`<small>Pending</small>`}
           ${i === current && inline && liveSince && html`<span class="step-time"><${Elapsed} since=${liveSince} /></span>`}
         </div>
@@ -260,7 +261,7 @@ function Activity({ model, steps, onOpen, root, conversationId }) {
       </li>`)}</ol>`
       : steps.length > 0 && html`<ol class="steps recent">${steps.slice(-5).map((s) => html`<${Step} key=${s.id} s=${s} root=${root} conversationId=${conversationId} onOpen=${onOpen} />`)}</ol>`}
     ${!inline && html`<div class="live" role="status">
-      <${Spinner} /><strong>${live?.label || 'Working'}</strong>
+      <${BusyDots} /><strong>${live?.label || 'Working'}</strong>
       ${liveSince && live && html`<span class="step-time"><${Elapsed} since=${liveSince} /></span>`}
     </div>`}
     ${!inline && live?.detail && html`<${LiveCommand} live=${live} />`}
@@ -379,22 +380,23 @@ function Attachment({ path }) {
   const [dir, name] = path.split(/[\\/]/).slice(-2);
   const url = `/api/uploads/${encodeURIComponent(dir)}/${encodeURIComponent(name)}`;
   const image = IMAGE.test(name);
+  const [preview, near] = useNear();
   const [src, setSrc] = useState(null);
   const [failed, setFailed] = useState(false);
   const [actual, setActual] = useState(false);
   const [open, setOpen] = useState(false);
   useEffect(() => {
-    if (!image) return;
+    if (!image || !near) return;
     let objectUrl = null;
     let live = true;
     fetchBlob(url).then((blob) => { objectUrl = URL.createObjectURL(blob); if (live) setSrc(objectUrl); else URL.revokeObjectURL(objectUrl); })
       .catch(() => live && setFailed(true));
     return () => { live = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [url]);
+  }, [url, near]);
   const download = () => downloadFile(url, name).catch((e) => toast(e.message, 'err'));
   if (image && !failed) {
-    return html`<button class="msg-thumb" disabled=${!src} title=${name} aria-label=${`Open ${name}`} onClick=${() => { setActual(false); setOpen(true); }}>
-        ${src ? html`<img src=${src} alt=${name} />` : html`<${Spinner} />`}
+    return html`<button ref=${preview} class="msg-thumb" disabled=${!src} title=${name} aria-label=${`Open ${name}`} onClick=${() => { setActual(false); setOpen(true); }}>
+        ${src ? html`<img src=${src} alt=${name} />` : html`<${Skeleton} kind="media" label="Loading image" />`}
       </button>
       <${Modal} open=${open} label=${name} class="image-modal" onClose=${() => setOpen(false)}>
         <div class="image-modal-bar"><span class="chip-text" title=${name}>${name}</span>

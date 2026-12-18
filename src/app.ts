@@ -3,6 +3,7 @@ import { workspaceInboundRoutes } from './workspace-inbound.js';
 import { workspaceApprovalRoutes, WORKSPACE_PATH } from './workspace-approvals.js';
 import { isWorkspaceEndpoint, validWorkspaceRoutes } from './valid-workspace.js';
 import { ArchiveCleanup } from './archive-cleanup.js';
+import { decodeProjectIcon } from './project-icon.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
@@ -638,20 +639,45 @@ export function buildApp(
     return reply.code(201).send(created);
   });
 
-  // `access`: the level; `members`: the users it is shared with on top of that. One left out stays as it is.
-  app.patch<{ Params: { id: string }; Body: { access?: ProjectAccess; members?: string[] } }>('/api/projects/:id', {
+  app.get<{ Params: { id: string; version: string } }>('/api/projects/:id/icon/:version', (req, reply) => {
+    const project = store.getProject(req.params.id);
+    if (!project || project.icon !== req.params.version || !canOpen(req.user!, project)) return notFound(reply);
+    const image = store.projectIcon(project.id);
+    if (!image) return notFound(reply);
+    return reply.header('cache-control', 'private, no-store').send({ data: Buffer.from(image).toString('base64') });
+  });
+
+  // Omitted fields keep their current value. Explicitly reject path even when the validator strips extra keys.
+  type ProjectSettings = { name?: string; icon?: unknown; sandbox?: string; access?: ProjectAccess; members?: string[] };
+  app.patch<{ Params: { id: string }; Body: ProjectSettings }>('/api/projects/:id', {
     schema: { body: {
       type: 'object', minProperties: 1, additionalProperties: false,
-      properties: { access: { enum: [...PROJECT_ACCESS] }, members: MEMBERS },
+      properties: {
+        path: false, name: { type: 'string', minLength: 1, maxLength: 160, pattern: '^[^\\x00-\\x1F\\x7F]+$' },
+        icon: {}, // Validate the original value below. Coercing null to '' would delete the icon.
+        sandbox: { enum: [...SANDBOXES] }, access: { enum: [...PROJECT_ACCESS] }, members: MEMBERS,
+      },
     } },
   }, (req, reply) => {
     const project = store.getProject(req.params.id);
-    if (!project) return notFound(reply);
+    if (!project || !canOpen(req.user!, project)) return notFound(reply);
+    if (!Object.keys(req.body).length) return reply.code(400).send({ error: 'no project settings supplied' });
+    if (req.body.sandbox !== undefined && req.user!.id !== null) {
+      return reply.code(403).send({ error: 'Only the owner can change the project sandbox.' });
+    }
+    const name = req.body.name?.trim() ?? project.name;
+    if (!name) return reply.code(400).send({ error: 'Enter a project name.' });
     const members = req.body.members ? memberIds(req.body.members) : project.members;
     if (!members) return reply.code(400).send({ error: 'members must be ids of users' });
     const access = req.body.access ?? project.access;
     if (!mayGrant(req.user!, access, members)) return reply.code(403).send({ error: LOCKED_OUT });
-    store.setProjectAccess(project.id, access, members);
+    let image: Buffer | null | undefined;
+    if (req.body.icon === '') image = null;
+    else if (req.body.icon !== undefined) {
+      image = decodeProjectIcon(req.body.icon);
+      if (!image) return reply.code(400).send({ error: 'Choose a valid .ico file up to 512 KB.' });
+    }
+    store.updateProjectSettings({ id: project.id, name, sandbox: req.body.sandbox ?? project.sandbox, access, members }, image);
     return store.getProject(project.id);
   });
 

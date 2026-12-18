@@ -1,12 +1,41 @@
-import { useEffect, useRef } from '../vendor/preact-hooks.js';
+import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { computed } from '../vendor/signals.js';
 import { html } from './lib.js';
+import { api } from './api.js';
 import { projectInitials } from './format.js';
-import { moveProject, projects, railProjects } from './store.js';
+import { me, moveProject, projects, railProjects } from './store.js';
 
 // Colors follow the original project list, independent of its display order.
 const marks = computed(() => new Map(projects.value.map((p, i) => [p.id, `project-mark mark-${i % 5}`])));
 export const projectMark = (id) => marks.value.get(id);
+
+// Share one authenticated request between the rail, Home, search and project settings.
+const images = new Map();
+me.subscribe(() => images.clear());
+projects.subscribe(list => {
+  const visible = new Set(list.map(p => p.icon));
+  for (const key of images.keys()) if (!visible.has(key)) images.delete(key);
+});
+
+function ProjectImage({ id, icon, name }) {
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    let active = true;
+    let request = images.get(icon);
+    if (!request) {
+      request = api(`/api/projects/${id}/icon/${icon}`).then(({ data }) => 'data:image/x-icon;base64,' + data);
+      images.set(icon, request);
+    }
+    request.then(url => { if (active) setSrc(url); }, () => {
+      if (images.get(icon) === request) images.delete(icon);
+    });
+    return () => { active = false; };
+  }, [id, icon]);
+  return src ? html`<img src=${src} alt="" draggable="false" onError=${() => setSrc('')} />` : projectInitials(name);
+}
+
+export const projectGlyph = p => p.icon?.startsWith('ico-')
+  ? html`<${ProjectImage} key=${p.icon} id=${p.id} icon=${p.icon} name=${p.name} />` : projectInitials(p.name);
 
 /** Preview the move without reparenting the captured button. Only a drop commits the new order. */
 function startDrag(e, gesture) {
@@ -122,7 +151,7 @@ export function ProjectButtons({ selected, browse }) {
       title=${`${p.name} · ${p.path}\nDrag or use Alt + ↑ / ↓ to reorder`}
       onPointerDown=${e => startDrag(e, gesture)} onKeyDown=${moveByKey}
       onClick=${e => { if (!e.detail || !gesture.current?.dragged) browse('project', p.id); }}>
-      ${projectInitials(p.name)}
+      ${projectGlyph(p)}
     </button>`)}
   </div>`;
 }

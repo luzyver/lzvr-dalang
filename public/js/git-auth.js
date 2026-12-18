@@ -1,9 +1,10 @@
 // Settings → Git (owner): the server's commit identity, SSH keys and gh/glab logins, so pushing and opening Merge
 // Requests can be set up without a shell on the VM. One tab per topic, each a list of rows like the commit card's.
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Empty, Icon, Menu, MenuItem, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Empty, Icon, Menu, MenuItem, Seg, BusyDots } from './ui.js';
 import { guarded, openSettings, toast } from './store.js';
 import { copyText } from './code.js';
 
@@ -222,7 +223,7 @@ function WebLogin({ host, https, onDone }) {
     </div>`;
   }
   return html`<div class="login-flow git-alt">
-    <div class="row"><${Spinner} /><span class="small">Open the page, enter the code and approve.</span><div class="spacer"></div>
+    <div class="row"><${BusyDots} /><span class="small">Open the page, enter the code and approve.</span><div class="spacer"></div>
       <button class="btn ghost danger sm" onClick=${cancel}>Cancel</button></div>
     <div class="row wrap">
       ${login.code && html`<code class="login-code">${login.code}</code>
@@ -288,7 +289,7 @@ function ForgeTab({ forge, keys, helpers, server, onHelpers }) {
 
   const lead = html`<${Lead}>Opens Merge Requests with <span class="mono">${f.cli}</span>, and can sign git in over HTTPS.
     ${server ? ` The login is kept by ${f.cli} itself, not by Dalang.` : ' The login is yours alone: the server\'s and other users\' are never used for you.'}<//>`;
-  if (status == null) return html`${lead}<div class="id-card"><div class="id-row"><${Spinner} /><span class="dim small">Asking ${f.cli}…</span></div></div>`;
+  if (status == null) return html`${lead}<${Skeleton} kind="compact" rows=${2} label="Checking sign-in" />`;
   if (!status.installed) {
     return html`${lead}<${Empty} icon="circle-alert" title=${`${f.cli} is not installed`}>Install it on the server (see "Merge Requests: gh and glab"
       in docs/setup.md), or point ${forge === 'github' ? 'GH_BIN' : 'GLAB_BIN'} at it, then restart Dalang.<//>`;
@@ -328,7 +329,7 @@ export function GitSection({ tab = 'identity' }) {
   const setTab = (next) => openSettings('git', next);
   const load = () => api('/api/settings/git').then(setS).catch((e) => toast(e.message, 'err'));
   useEffect(() => { load(); }, []);
-  if (s == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (s == null) return html`<${Skeleton} kind="form" rows=${3} label="Loading settings" />`;
   const server = s.scope === 'server';
   return html`<div class="git-settings">
     <div class=${cx('git-scope', server ? 'server' : 'user')}>

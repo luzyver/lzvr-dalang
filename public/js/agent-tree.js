@@ -38,7 +38,7 @@ const KIND = { reviewer: 'Reviewer' };
  */
 function stateOf(c) {
   if (waitingIn.value.get(c.id)) return { key: 'waiting', label: 'Needs approval', icon: 'shield-check' };
-  if (c.status === 'running') return { key: 'running', label: 'Working', icon: 'loader-circle', spin: true };
+  if (c.status === 'running') return { key: 'running', label: 'Working', icon: 'play' };
   if (c.status === 'failed') return { key: 'failed', label: 'Failed', icon: 'circle-x' };
   if (c.last_turn === 'completed') return { key: 'done', label: 'Done', icon: 'check' };
   if (c.last_turn === 'cancelled' || c.last_turn === 'interrupted') return { key: 'stopped', label: 'Stopped', icon: 'circle-alert' };
@@ -69,7 +69,7 @@ function AgentNode({ c, depth, current, rootProject, folded, toggle }) {
           <span class="agent-meta">${meta}${c.worktree && html` <${Icon} name="git-branch" class="tiny" />`}</span>
         </span>
         <span class=${cx('agent-state', state.key)} title=${unread ? `${state.label}, not read yet` : state.label}>
-          <span class="agent-state-label" aria-label=${state.label}><${Icon} name=${state.icon} class="tiny" spin=${state.spin} /><span>${state.label}</span></span>
+          <span class="agent-state-label" aria-label=${state.label}><${Icon} name=${state.icon} class="tiny" /><span>${state.label}</span></span>
           ${state.key !== 'running' && c.last_at && html`<span class="agent-when">${ago(c.last_at)}</span>`}
         </span>
       </a>

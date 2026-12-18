@@ -2,10 +2,11 @@
 // for every chat of it, and each person's own preferences, for their turns in any project (only they see those).
 // The chat header's button opens both: search, add, edit and remove.
 // Settings → Project memory: whether each finished turn is mined for them, and with what model.
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Empty, Field, Icon, Modal, Seg, Spinner, Switch } from './ui.js';
+import { AsyncButton, confirmDialog, Empty, Field, Icon, Modal, Seg, Switch } from './ui.js';
 import { guarded, toast } from './store.js';
 import { dateTime } from './format.js';
 
@@ -106,7 +107,7 @@ function MemoryList({ project, kind, draft, setDraft }) {
     </div>`}
     <div class="memory-list">
       ${error ? html`<div role="alert" class="form-error">${error} <button class="btn sm" onClick=${() => load()}>Retry</button></div>`
-        : list == null ? html`<div class="pane-loading"><${Spinner} /> Loading…</div>`
+        : list == null ? html`<${Skeleton} kind="memory" rows=${3} label="Loading memory" />`
         : !list.length ? html`<${Empty} icon="lightbulb" title=${q ? 'No matching memories' : 'No memories yet'}>
             ${q ? 'Try a different search.' : 'Add a memory to give future chats useful context.'}<//>`
         : html`<strong class="memory-count">${list.length} ${list.length === 1 ? 'memory' : 'memories'}</strong>
@@ -140,7 +141,7 @@ export function MemorySection() {
     setP(await api('/api/settings/memory', { method: 'PUT', body: { auto: p.auto, user: p.user, effort: p.effort, models: p.models } }));
     toast('Saved: applies from the next finished turn');
   });
-  if (p == null) return html`<div class="pane-loading"><${Spinner} /></div>`;
+  if (p == null) return html`<${Skeleton} kind="form" rows=${3} label="Loading settings" />`;
   const model = (b) => (v) => setP({ ...p, models: { ...p.models, [b]: v } });
   return html`
     <p class="dim">Project facts are shared across chats in a project. Personal preferences stay private and follow you across projects.</p>

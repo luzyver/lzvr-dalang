@@ -236,7 +236,6 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .diff-dialog-body { flex: 1; min-height: 0; overflow: auto; }
 .diff-dialog-body .diff-scroll { max-height: none; overflow: visible; }
 .diff-dialog-body .lines { font-size: 12.5px; }
-.diff-dialog-body .pane-loading { padding: 16px; }
 .lines { width: 100%; border-collapse: collapse; font: 12px/1.65 var(--mono); }
 .lines td { white-space: pre; padding: 0 10px 0 8px; vertical-align: top; }
 .lines td.no { width: 1%; min-width: 34px; color: var(--text-faint); text-align: right; user-select: none; padding: 0 6px; font-size: 11px; }
@@ -276,7 +275,6 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .id-sub > .ellip { flex: 0 1 auto; }
 .id-sub > .id-key { flex: 0 0 auto; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .id-verified { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.id-loading .id-row { color: var(--text-dim); }
 .id-form { display: grid; gap: 10px; padding: 12px; }
 .id-form-head { display: grid; gap: 2px; font-size: var(--fs-sm); }
 .id-form-head .dim { font-size: 12px; }
@@ -289,14 +287,6 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
   .commit-box > textarea, .git-search input:not([type=checkbox]) { font-size: 16px; }
 }
 .info { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px 18px; margin: 0; padding: 8px 9px 10px; font-size: var(--fs-sm); }
-#workspace-schedules .pane-stack { padding: 3px 6px 6px; grid-template-columns: minmax(0, 1fr); }
-#workspace-schedules .form-card { padding: 0; border: 0; }
-#workspace-schedules .form-card .row.wrap { align-items: flex-end; }
-#workspace-schedules .form-card .row.wrap > .field { flex-basis: 210px; }
-#workspace-schedules .form-card textarea { min-height: 74px; }
-#workspace-schedules .form-card .btn.primary { width: 100%; min-height: 38px; }
-#workspace-schedules .sched { padding: 12px; background: var(--bg-side); }
-#workspace-schedules .field-hint { overflow-wrap: anywhere; }
 .info dt { color: var(--text-faint); }
 .info dd { margin: 0; overflow-wrap: anywhere; }
 .info dd.mono { font-size: 12.5px; }
@@ -328,7 +318,7 @@ dialog.diff-modal { width: min(1280px, calc(100vw - 24px)); height: min(860px, c
 .stash-files .file:first-child { border-top: 0; }
 .stash-diff { border-top: 1px solid var(--line); }
 .stash-diff .diff-scroll { max-height: 50vh; }
-.stash-diff .pane-loading, .cp-none { padding: 10px 12px; }
+.cp-none { padding: 10px 12px; }
 @media (max-width: 640px) {
   .stash-row { flex-wrap: wrap; justify-content: flex-end; }
   .stash-title { flex: 1 0 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; }

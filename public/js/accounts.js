@@ -1,8 +1,9 @@
 // Codex / Claude Code accounts: the list with usage meters, and adding one by running the CLI's login on the server.
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Empty, Field, Icon, Spinner, Switch } from './ui.js';
+import { AsyncButton, confirmDialog, Empty, Field, Icon, BusyDots, Switch } from './ui.js';
 import { guarded, toast } from './store.js';
 import { refreshUsage } from './sidebar.js';
 import { copyText } from './code.js';
@@ -64,7 +65,7 @@ function AddAccount({ backend, label, onDone, relogin }) {
       ${pending ? html`<button class="btn danger" onClick=${cancel}>Cancel</button>` : html`<${AsyncButton} class="btn primary" icon="key-round" onClick=${start}>${relogin ? 'Sign in again' : 'Start login'}<//>`}
     </div>
     ${login && html`<div class="login-flow">
-      ${pending && html`<div class="row"><${Spinner} /><span>Waiting for the sign-in to finish…</span></div>`}
+      ${pending && html`<div class="row"><${BusyDots} /><span>Waiting for the sign-in to finish…</span></div>`}
       ${login.url && /^https:\/\//.test(login.url) && html`<a class="btn" href=${login.url} target="_blank" rel="noopener noreferrer"><${Icon} name="external-link" />Open the ${label} sign-in page</a>`}
       ${login.code && html`<div class="row"><span>Code</span><code class="login-code">${login.code}</code>
         <button class="btn sm" onClick=${() => copyText(login.code)}><${Icon} name="copy" />Copy</button></div>`}
@@ -103,7 +104,7 @@ export function AccountsSection({ backend }) {
     <div class="accounts-layout">
       <div class="account-list">
         <h2>${label} accounts</h2>
-        ${list == null ? html`<div class="pane-loading"><${Spinner} /></div>`
+        ${list == null ? html`<${Skeleton} kind="identities" rows=${2} />`
           : !list.length ? html`<${Empty} icon="key-round" title=${`No ${label} accounts yet`}>Add an account to start running chats.<//>`
             : list.map((a) => {
               const state = !a.enabled ? ['off', 'dim'] : a.loggedIn === false ? ['not logged in', 'err'] : a.blockedUntil ? ['at limit', 'warn'] : ['ready', 'ok'];

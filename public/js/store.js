@@ -16,6 +16,8 @@ export const now = signal(Date.now());
  */
 export const route = signal({ view: 'home' });
 export const approvals = signal([]);
+export const approvalsPending = signal(true);
+export const approvalErrors = signal([]);
 /** Database writes agents asked for on "write with approval" connections of the SQL editor. */
 export const dbApprovals = signal([]);
 /** Commands agents asked to run on SSH hosts set to "every command after approval". */
@@ -194,15 +196,69 @@ export function findConv(id) {
   return null;
 }
 
-export async function loadProjects() {
-  const list = await api('/api/projects');
-  const entries = await Promise.all(list.map(async (p) => [p.id, await api(`/api/projects/${p.id}/conversations`)]));
+// The onboarding check and sidebar quota display can share the same initial requests.
+let accountRequest;
+export function loadAccountLists() {
+  const user = me.peek();
+  if (accountRequest?.user === user) return accountRequest.promise;
+  const promise = Promise.all([api('/api/accounts'), api('/api/accounts?backend=claude')])
+    .finally(() => { if (accountRequest?.promise === promise) accountRequest = null; });
+  accountRequest = { user, promise };
+  return promise;
+}
+
+// Publish names first, but keep the cross-project chat tree atomic. A child can
+// belong to a different project and would briefly look like a top-level chat.
+export const projectPhase = signal('ready');
+export function beginProjectLoad() {
+  batch(() => {
+    projects.value = [];
+    convs.value = new Map();
+    projectPhase.value = 'projects';
+  });
+}
+
+let latestLoad;
+export function loadProjects({ poll = false } = {}) {
+  if (poll && latestLoad?.pending && latestLoad.user === me.peek()) return latestLoad.promise;
+  const request = { user: me.peek(), pending: true };
+  latestLoad = request;
+  request.promise = readProjects(request).finally(() => { request.pending = false; });
+  return request.promise;
+}
+
+async function readProjects(request) {
+  const initial = projectPhase.peek() !== 'ready';
+  const current = () => latestLoad === request && me.peek() === request.user;
+  if (initial) projectPhase.value = 'projects';
+  let list;
+  const entries = [];
+  try {
+    list = await api('/api/projects');
+    if (initial && current() && list.length) batch(() => {
+      projects.value = list;
+      projectPhase.value = 'chats';
+    });
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
+      while (request.pending && current() && next < list.length) {
+        const index = next++;
+        const { id } = list[index];
+        entries[index] = [id, await api(`/api/projects/${id}/conversations`)];
+      }
+    }));
+  } catch (error) {
+    if (current() && initial) projectPhase.value = 'error';
+    if (current()) throw error;
+  }
+  if (!current()) return latestLoad.user === request.user && latestLoad !== request ? latestLoad.promise : undefined;
   batch(() => {
     projects.value = list;
     convs.value = new Map(entries);
     now.value = Date.now();
+    projectPhase.value = 'ready';
+    if (!seen.value) { seen.value = {}; markSeen(entries.flatMap(([, l]) => l)); }
   });
-  if (!seen.value) { seen.value = {}; markSeen(entries.flatMap(([, l]) => l)); }
   // The open chat is gone (deleted elsewhere, or its project removed); the one in view is read as it changes.
   const r = route.value;
   if (r.view === 'chat' && !findConv(r.id)) goHome();
@@ -287,7 +343,7 @@ function clearSharedApprovals() {
   batch(() => { approvals.value = []; dbApprovals.value = []; sshApprovals.value = []; });
 }
 export function clearApprovals() {
-  batch(() => { clearSharedApprovals(); clickupApprovals.value = []; workspaceApprovals.value = []; workspaceApprovalError.value = ''; });
+  batch(() => { approvalsPending.value = true; approvalErrors.value = []; clearSharedApprovals(); clickupApprovals.value = []; workspaceApprovals.value = []; workspaceApprovalError.value = ''; });
 }
 
 // A new session must start empty even if its first poll fails.
@@ -320,26 +376,36 @@ export function refreshWorkspaceApprovals({ poll = false } = {}) {
   return request.promise;
 }
 
+const approvalFeeds = [
+  { key: 'chat', url: '/api/approvals', list: approvals },
+  { key: 'db', url: '/api/db/approvals', list: dbApprovals },
+  { key: 'ssh', url: '/api/ssh/approvals', list: sshApprovals },
+  { key: 'clickup', url: '/api/clickup/approvals', list: clickupApprovals },
+];
+
+let approvalRead = 0;
 export async function refreshApprovals({ poll = false } = {}) {
   const user = me.value;
   if (!user) return;
-  const stale = () => me.value !== user; // signed out or in as another meanwhile: the answer is not this session's
-  const workspace = refreshWorkspaceApprovals({ poll });
-  // Personal changes wait for whoever asked; the rest are anyone's to decide who may open what they are about.
-  try {
-    const clickup = await api('/api/clickup/approvals');
-    if (stale()) return;
-    clickupApprovals.value = clickup;
-  } catch (err) {
-    if (!stale() && err.status === 403) clickupApprovals.value = [];
-  }
-  if (stale()) return;
-  try {
-    const [chats, dbs, ssh] = await Promise.all([api('/api/approvals'), api('/api/db/approvals'), api('/api/ssh/approvals')]);
-    if (stale()) return;
-    batch(() => { approvals.value = chats; dbApprovals.value = dbs; sshApprovals.value = ssh; });
-  } catch { /* retried on the next tick */ }
-  await workspace;
+  const read = ++approvalRead;
+  // A slow or unavailable service must not hide requests from the others. A poll that
+  // started before a decision must not restore the old list after a newer read.
+  const reads = approvalFeeds.map(async feed => {
+    const { key, url, list } = feed;
+    let items, failure;
+    try { items = await api(url); } catch (error) { failure = error; }
+    if (me.value !== user || feed.applied > read) return;
+    feed.applied = read;
+    batch(() => {
+      if (!failure) list.value = items;
+      else if (failure.status === 403 || failure instanceof Unauthorized) list.value = [];
+      const errors = approvalErrors.peek();
+      if (failure && !errors.includes(key)) approvalErrors.value = [...errors, key];
+      if (!failure && errors.includes(key)) approvalErrors.value = errors.filter(k => k !== key);
+    });
+  });
+  await Promise.all([refreshWorkspaceApprovals({ poll }), ...reads]);
+  if (me.value === user) approvalsPending.value = false;
 }
 
 export function openSettings(section = 'appearance', tab) {

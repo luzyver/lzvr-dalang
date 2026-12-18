@@ -2,18 +2,21 @@
 // tabs in the middle and terminals below (VS Code's layout and keys, kept as quiet as the rest of the panel). Phones
 // get one pane at a time. Saving follows the agent's rules: never in a read-only project, and not while an agent works
 // in the folder.
+import { Skeleton } from './loading.js';
+import { LoadingFrame } from './loading-frames.js';
 import { useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { batch, signal } from '../vendor/signals.js';
 import * as cm from '../vendor/code/editor.js';
 import { html, cx } from './lib.js';
 import { api, downloadFile } from './api.js';
-import { confirmDialog, Empty, Icon, Logo, Modal, Resizer, Seg, Spinner } from './ui.js';
+import { confirmDialog, Empty, Icon, Logo, Modal, Resizer, Seg, BusyDots } from './ui.js';
 import { guarded, toast } from './store.js';
 import { theme } from './theme.js';
 import { copyText } from './code.js';
 import { blameGutter, blaming, createState, EditorView, loadLanguage, languageOf, openSearchPanel, symbolsOf, wrapOn, wrapping } from './code-mirror.js';
 import { CommitList, CommitView } from './history.js';
 import { beginNew, FileTree, refreshGitMarks, refreshTree, reveal, tree } from './code-files.js';
+import { FileMark, tabFolders } from './code-labels.js';
 import { Keys, openPalette, Palette } from './code-palette.js';
 import { search, SearchView } from './code-search.js';
 import { focusTerminal, newTerminal, setTerminalFontSize, TerminalPanel } from './code-terminal.js';
@@ -39,6 +42,7 @@ const ed = {
   cursor: signal({ line: 1, col: 1, sel: 0 }),
   /** phones: which pane shows */
   pane: signal('editor'),
+  termMax: signal(false),
   /** the first key of a chord (Ctrl+K) while the second is awaited */
   chord: signal(null),
   /** git: the commits of one file ({ path, commits }, commits null while loading), and one commit opened ({ hash, path }) */
@@ -110,6 +114,7 @@ async function load(doc) {
 }
 
 function activate(path) {
+  ed.termMax.value = false;
   if (view?.dalangDoc) view.dalangDoc.state = view.state;
   ed.active.value = path;
   persistTabs();
@@ -190,6 +195,7 @@ async function save(doc, { force = false } = {}) {
   const info = ed.info.value;
   if (info?.readOnly) { toast('read-only project: files cannot be changed here', 'err'); return; }
   if (!doc.dirty && !force && !doc.deletedOnDisk) return;
+  if (ed.busy.value) { toast('Saving paused while an agent is working in this folder.', 'err'); return; }
   const state = stateOf(doc);
   doc.saving = true;
   bump();
@@ -228,7 +234,7 @@ function reconfigure(doc, effects) {
 }
 
 /** Show (or, with `on` false, hide) who last changed each line of a file, in a gutter; a click opens that commit. */
-async function showBlame(doc, on = !doc.blame) {
+async function showBlame(doc, on = !doc?.blame) {
   if (!doc || doc.kind !== 'text') return;
   if (!on) { doc.blame = false; reconfigure(doc, blaming.reconfigure([])); bump(); return; }
   try {
@@ -264,7 +270,7 @@ function GitDialogs() {
       ${log && html`<div class="dialog-body history history-list">
         <div class="dialog-head"><h2><${Icon} name="history" /><span>History of <span class="mono">${nameOf(log.path)}</span></span></h2>
           <button class="icon-btn" aria-label="Close" onClick=${() => { ed.fileLog.value = null; }}><${Icon} name="x" /></button></div>
-        ${!log.commits ? html`<div class="dim small"><${Spinner} /> Loading…</div>`
+        ${!log.commits ? html`<${Skeleton} kind="history" rows=${7} label="Loading commits" />`
           : !log.commits.length ? html`<div class="dim small">No commits have changed this file yet.</div>`
           : html`<${CommitList} commits=${log.commits} query=${log.query || ''} setQuery=${query => { ed.fileLog.value = { ...log, query }; }}
             renderRow=${(c) => html`<div key=${c.hash} class="log-row" title="Show what this commit changed"
@@ -371,34 +377,78 @@ function Tabs() {
   const docs = ed.docs.value;
   const active = ed.active.value;
   const strip = useRef(null);
-  useEffect(() => { strip.current?.querySelector('.editor-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [active]);
+  const folders = tabFolders(docs);
+  const onTabKey = (e, doc) => {
+    if (e.target !== e.currentTarget) return;
+    const index = docs.indexOf(doc);
+    const position = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: docs.length - 1 }[e.key];
+    if (position !== undefined) {
+      e.preventDefault();
+      strip.current.children[(position + docs.length) % docs.length].focus();
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      activate(doc.path);
+    }
+  };
+  useLayoutEffect(() => {
+    const bar = strip.current;
+    const tab = bar?.querySelector('.editor-tab.active');
+    if (!tab) return;
+    const observer = new ResizeObserver(() => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    observer.observe(bar);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [active, docs.length]);
   if (!docs.length) return null;
-  return html`<div class="editor-tabs" role="tablist" ref=${strip}>
+  return html`<div class="editor-tabs" role="tablist" aria-label="Open files" ref=${strip}>
     ${docs.map((d) => html`<div key=${d.path} role="tab" aria-selected=${d.path === active} title=${d.path}
+      tabindex=${d.path === active ? 0 : -1} onKeyDown=${e => onTabKey(e, d)}
+      aria-label=${d.path + (d.dirty ? ', unsaved' : '')}
       class=${cx('editor-tab', d.path === active && 'active', d.dirty && 'dirty', d.deletedOnDisk && 'gone')}
       onClick=${() => activate(d.path)} onAuxClick=${(e) => { if (e.button === 1) close(d); }}>
+      <${FileMark} name=${d.name} />
       <span class="editor-tab-name">${d.name}</span>
-      ${d.saving ? html`<${Spinner} class="tiny" />` : html`<button class="icon-btn xs editor-tab-close" aria-label=${`Close ${d.name}`} title="Close (Alt+W)"
+      ${folders.has(d.path) && html`<span class="tab-folder">${folders.get(d.path)}</span>`}
+      ${d.saving ? html`<${BusyDots} class="tiny" />` : html`<button class="icon-btn xs editor-tab-close" aria-label=${`Close ${folders.has(d.path) ? d.path : d.name}`} title="Close (Alt+W)"
         onClick=${(e) => { e.stopPropagation(); close(d); }}><span class="dirty-dot"></span><${Icon} name="x" /></button>`}
     </div>`)}
   </div>`;
 }
 
+function SaveFile({ doc }) {
+  ed.version.value;
+  const dirty = doc.dirty || doc.deletedOnDisk;
+  const blocked = readOnly() ? 'Read-only project' : ed.busy.value ? 'Saving paused while an agent is working' : '';
+  const label = doc.saving ? 'Saving' : readOnly() ? 'Read-only' : dirty ? (blocked ? 'Paused' : 'Save') : 'Saved';
+  return html`<button class=${cx('btn code-save', dirty && !blocked && 'primary')}
+    disabled=${!!blocked || !dirty || doc.saving} title=${blocked || 'Save file (Ctrl+S)'}
+    onClick=${() => save(doc)}>
+    ${doc.saving ? html`<${BusyDots} />` : !dirty && !readOnly() && html`<${Icon} name="check" />`}
+    ${label}
+  </button>`;
+}
+
 function Crumbs({ doc }) {
+  ed.version.value;
   const parts = doc.path.split('/');
   return html`<div class="editor-crumbs">
-    <div class="crumb-path" title=${doc.path}>
+    <button class="crumb-path" aria-label=${`Copy path: ${doc.path}`} title=${`Copy path: ${doc.path}`}
+      onClick=${() => copyText(doc.path, 'path copied')}>
       ${parts.map((p, i) => html`${i > 0 && html`<${Icon} name="chevron-right" class="tiny" />`}<span class=${cx(i === parts.length - 1 && 'last')}>${p}</span>`)}
-    </div>
+    </button>
+    ${doc.kind === 'text' && html`<button class="crumb-btn" title="Find in file (Ctrl+F)" aria-label="Find in file"
+      onClick=${() => { view.focus(); openSearchPanel(view); }}><${Icon} name="search" /></button>`}
     ${doc.kind === 'text' && html`<button class=${cx('crumb-btn blame-toggle', doc.blame && 'on')} aria-pressed=${!!doc.blame}
       title="Blame: click a line in the gutter or press Alt+Enter in the editor to view its commit" onClick=${() => showBlame(doc)}><${Icon} name="git-commit-horizontal" /><span>Blame</span></button>`}
     <button class="crumb-btn" title="The commits that changed this file" onClick=${() => fileHistory(doc)}><${Icon} name="history" /><span>History</span></button>
     ${doc.kind === 'text' && html`<button class=${cx('crumb-btn', wrapOn.value && 'on')} aria-pressed=${wrapOn.value}
       title=${`Word wrap: ${wrapOn.value ? 'on' : 'off'} (Alt+Z)`} onClick=${() => setWrap(!wrapOn.value)}><${Icon} name="wrap-text" /><span>Wrap</span></button>`}
+    ${doc.kind === 'text' && html`<${SaveFile} doc=${doc} />`}
   </div>`;
 }
 
 function Banner({ doc }) {
+  ed.version.value;
   if (doc.deletedOnDisk) {
     return html`<div class="editor-banner warn"><${Icon} name="triangle-alert" />
       <span>This file was deleted or moved on disk. Saving creates it again.</span>
@@ -413,22 +463,33 @@ function Banner({ doc }) {
   return null;
 }
 
-function EditorArea() {
+function EditorStart({ commands }) {
+  const actions = [
+    ['quickOpen', 'search', 'Go to file'],
+    ['findInFiles', 'folder', 'Search in files'],
+    ['commands', 'square-code', 'All commands'],
+    ...(closed.length ? [['reopen', 'history', 'Reopen closed file']] : []),
+    ...(ed.info.value.terminal ? [['terminal', 'terminal', 'Toggle terminal']] : []),
+  ];
+  return html`<div class="code-start">
+    <${Icon} name="code-xml" />
+    <h1>Open a file</h1>
+    <p>Choose a file in Explorer or find one by name.</p>
+    ${actions.map(([id, icon, label]) => {
+      const command = commands.find(c => c.id === id);
+      return html`<button onClick=${command.run}><${Icon} name=${icon} />${label}<${Keys} keys=${command.keys} /></button>`;
+    })}
+  </div>`;
+}
+
+function EditorArea({ commands }) {
   ed.version.value;
   const doc = activeDoc();
   const download = guarded(() => downloadFile(`/api/conversations/${ed.convId}/files/download?path=${encodeURIComponent(doc.path)}`, doc.name));
-  const placeholder = !doc ? html`<${Empty} icon="code-xml" title="No file open">
-        Pick a file in the tree, or go to one by name.
-        <div class="ide-keys">
-          <span><${Keys} keys="Ctrl+P" /> Go to file</span>
-          <span><${Keys} keys="Ctrl+Shift+P" /> All commands</span>
-          <span><${Keys} keys="Ctrl+Shift+F" /> Search in files</span>
-          ${ed.info.value?.terminal && html`<span><${Keys} keys="Ctrl+\`" /> Terminal</span>`}
-        </div>
-        <button class="btn sm" onClick=${() => openPalette('')}><${Icon} name="search" />Go to file</button>
-      <//>`
-    : doc.kind === 'loading' ? html`<div class="editor-loading"><${Spinner} /></div>`
-      : doc.kind === 'error' ? html`<${Empty} icon="circle-alert" title="Could not open this file">${doc.error}<//>`
+  const placeholder = !doc ? html`<${EditorStart} commands=${commands} />`
+    : doc.kind === 'loading' ? html`<${Skeleton} kind="code" rows=${12} label="Loading file" />`
+      : doc.kind === 'error' ? html`<${Empty} icon="circle-alert" title="Could not open this file">${doc.error}
+          <button class="btn" onClick=${() => { doc.kind = 'loading'; bump(); load(doc); }}>Try again</button><//>`
         : doc.kind === 'binary' || doc.kind === 'large' ? html`<${Empty} icon="file" title=${doc.kind === 'binary' ? 'Binary file' : 'File too large to edit'}>
             ${doc.kind === 'binary' ? 'This file is not text, so the editor does not show it.' : 'Files over 5 MB open as a download only.'}
             <button class="btn sm" onClick=${download}><${Icon} name="arrow-down-to-line" />Download</button><//>`
@@ -451,19 +512,18 @@ function StatusBar() {
   const c = ed.cursor.value;
   const text = doc?.kind === 'text';
   return html`<footer class="ide-status">
-    ${info?.conv.branch && html`<span class="ide-stat" title="Branch of this chat's worktree"><${Icon} name="git-branch" />${info.conv.branch}</span>`}
-    ${ed.busy.value && html`<span class="ide-stat warn"><${Spinner} />Agent working · saving paused</span>`}
+    ${info?.conv.branch && html`<span class="ide-stat code-branch" title=${info.conv.branch}><${Icon} name="git-branch" /><span>${info.conv.branch}</span></span>`}
+    ${ed.busy.value && html`<span class="ide-stat warn"><${BusyDots} />Agent working · saving paused</span>`}
     ${info?.readOnly && html`<span class="ide-stat"><${Icon} name="shield-alert" />Read-only</span>`}
     ${ed.chord.value && html`<span class="ide-stat accent">(${ed.chord.value}) was pressed. Waiting for the second key…</span>`}
     <div class="spacer"></div>
     ${text && html`
-      <button class="ide-stat" title="Go to line (Ctrl+G)" onClick=${() => openPalette(':')}>Ln ${c.line}, Col ${c.col}${c.sel ? ` (${c.sel} selected)` : ''}</button>
+      <button class="ide-stat code-cursor" title="Go to line (Ctrl+G)" onClick=${() => openPalette(':')}>Ln ${c.line}, Col ${c.col}${c.sel ? ` (${c.sel} selected)` : ''}</button>
       <span class="ide-stat hide-mobile">${doc.indent === '\t' ? 'Tabs' : `Spaces: ${doc.indent.length}`}</span>
       <span class="ide-stat hide-mobile">${doc.crlf ? 'CRLF' : 'LF'}</span>
       <span class="ide-stat hide-mobile">UTF-8</span>
       <button class="ide-stat hide-mobile" title="Toggle word wrap (Alt+Z)" onClick=${() => setWrap(!wrapOn.value)}>${wrapOn.value ? 'Wrap' : 'No wrap'}</button>
-      <span class="ide-stat">${doc.langName}</span>
-      <span class=${cx('ide-stat', doc.dirty && 'accent')}>${doc.saving ? 'Saving…' : doc.dirty ? 'Unsaved' : 'Saved'}</span>`}
+      <span class="ide-stat code-language">${doc.langName}</span>`}
   </footer>`;
 }
 
@@ -472,8 +532,19 @@ export function CodeEditor({ id }) {
   const [filesShown, setFilesShown] = useState(pref('dalang-code-files', true));
   const [side, setSide] = useState('files');
   const [termShown, setTermShown] = useState(pref('dalang-code-term', false));
-  const [termMax, setTermMax] = useState(false);
-  const [treeW, setTreeW] = useState(pref('dalang-code-tree-w', 260));
+  const termMax = ed.termMax.value;
+  const setTermMax = on => { ed.termMax.value = on; };
+  const [narrow, setNarrow] = useState(mobile());
+  useEffect(() => {
+    const query = matchMedia('(max-width: 760px)');
+    const update = () => setNarrow(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  const [focusMode, setFocusMode] = useState(false);
+  const filesVisible = filesShown && !focusMode;
+  const termVisible = termShown && !focusMode;
+  const [treeW, setTreeW] = useState(pref('dalang-code-tree-w', 292));
   const [termH, setTermH] = useState(pref('dalang-code-term-h', 280));
   const [fontPx, setFontPx] = useState(pref('dalang-code-fs', 13));
   const sizes = useRef({ treeW, termH });
@@ -484,7 +555,7 @@ export function CodeEditor({ id }) {
   // Load the chat's folder, and reopen the files this tab had open last time.
   useEffect(() => {
     ed.convId = id;
-    batch(() => { ed.info.value = null; ed.error.value = null; ed.docs.value = []; ed.active.value = null; });
+    batch(() => { ed.termMax.value = false; ed.info.value = null; ed.error.value = null; ed.docs.value = []; ed.active.value = null; });
     api(`/api/conversations/${id}/code`).then((i) => {
       batch(() => { ed.info.value = i; ed.busy.value = i.busy; });
       refreshGitMarks(id);
@@ -526,10 +597,11 @@ export function CodeEditor({ id }) {
     return () => { clearInterval(timer); removeEventListener('focus', focus); };
   }, [info]);
 
-  const toggleFiles = (v = !filesShown) => { setFilesShown(v); keep('dalang-code-files', v); };
-  const toggleTerm = (v = !termShown) => {
+  const toggleFiles = (v = !filesVisible) => { setFocusMode(false); setFilesShown(v); keep('dalang-code-files', v); };
+  const toggleTerm = (v = !termVisible) => {
     if (!info?.terminal) return;
     if (mobile()) { ed.pane.value = ed.pane.value === 'terminal' ? 'editor' : 'terminal'; return; }
+    setFocusMode(false);
     setTermShown(v);
     keep('dalang-code-term', v);
     if (v) focusTerminal();
@@ -557,6 +629,11 @@ export function CodeEditor({ id }) {
     if (list.length < 2) return;
     const i = list.findIndex((d) => d.path === ed.active.value);
     activate(list[(i + step + list.length) % list.length].path);
+  };
+  const toggleFocus = () => {
+    setFocusMode(!focusMode);
+    setTermMax(false);
+    requestAnimationFrame(() => view?.focus());
   };
   const findInFiles = (replace) => {
     const sel = textDoc() && view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to);
@@ -593,6 +670,7 @@ export function CodeEditor({ id }) {
     { id: 'prevTab', title: 'View: Open Previous Editor', keys: 'Ctrl+Alt+Left', run: () => tabStep(-1) },
     ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ id: `tab${n}`, title: `View: Open Editor ${n}`, keys: `Alt+${n}`, hidden: true,
       run: () => { const d = n === 9 ? ed.docs.value.at(-1) : ed.docs.value[n - 1]; if (d) activate(d.path); } })),
+    ...(!narrow ? [{ id: 'focus', title: 'View: Toggle Focus Mode', run: toggleFocus }] : []),
     { id: 'sidebar', title: 'View: Toggle Side Bar', keys: 'Ctrl+B', run: () => toggleFiles() },
     { id: 'explorer', title: 'View: Show Explorer', keys: 'Ctrl+Shift+E', scope: 'any', run: () => {
       showSide('files');
@@ -607,10 +685,10 @@ export function CodeEditor({ id }) {
     ...(info?.terminal ? [
       { id: 'terminal', title: 'View: Toggle Terminal', keys: 'Ctrl+`', scope: 'any', run: () => toggleTerm() },
       { id: 'newTerminal', title: 'Terminal: Create New Terminal', keys: 'Ctrl+Shift+`', scope: 'any', run: () => {
-        if (mobile()) ed.pane.value = 'terminal'; else if (!termShown) toggleTerm(true);
+        if (mobile()) ed.pane.value = 'terminal'; else if (!termVisible) toggleTerm(true);
         newTerminal(id).then(() => focusTerminal());
       } },
-      { id: 'termMax', title: 'Terminal: Toggle Maximized Panel', run: () => { if (!termShown) toggleTerm(true); setTermMax(!termMax); } },
+      { id: 'termMax', title: 'Terminal: Toggle Maximized Panel', run: () => { if (!termVisible) toggleTerm(true); setTermMax(!termMax); } },
     ] : []),
     { id: 'wrap', title: 'View: Toggle Word Wrap', keys: 'Alt+Z', run: () => setWrap(!wrapOn.value) },
     { id: 'blame', title: 'Git: Toggle Blame', run: () => showBlame(activeDoc()) },
@@ -706,25 +784,29 @@ export function CodeEditor({ id }) {
     return html`<div class="ide-error"><${Empty} icon="circle-alert" title="The code editor cannot open">${ed.error.value}
       <a class="btn sm" href="/">Back to Dalang</a><//></div>`;
   }
-  if (!info) return html`<div class="ide-error"><${Spinner} /></div>`;
+  if (!info) return html`<${LoadingFrame} name="CodeEditor" />`;
 
   const panes = [['files', 'Files', 'folder'], ['editor', 'Editor', 'code-xml'], ...(info.terminal ? [['terminal', 'Terminal', 'terminal']] : [])];
-  return html`<div class=${cx('ide', !filesShown && 'no-files', !termShown && 'no-term', termMax && 'term-max')} data-pane=${pane}
+  return html`<div class=${cx('ide code-page', !filesVisible && 'no-files', !termVisible && 'no-term', termMax && 'term-max')} data-pane=${pane}
     style=${{ '--tree-w': `${treeW}px`, '--term-h': `${termH}px`, '--code-fs': `${fontPx}px` }}>
     <header class="ide-head">
-      <a class="ide-brand" href=${`/#c=${encodeURIComponent(id)}`} title="Back to the chat" aria-label="Back to the chat"><${Logo} size=${22} /></a>
-      <div class="crumbs">
-        <span class="crumb-project">${info.project.name}</span>
-        <${Icon} name="chevron-right" class="tiny dim crumb-sep" />
-        <span class="crumb-title" title=${info.conv.title || 'New chat'}>${info.conv.title || 'New chat'}</span>
+      <div class="code-location">
+        <a class="ide-brand" href=${`/#c=${encodeURIComponent(id)}`} title="Back to the chat" aria-label="Back to the chat"><${Logo} size=${30} /></a>
+        <div class="crumbs">
+          <span class="crumb-project" title=${info.project.name}>${info.project.name}</span>
+          <${Icon} name="chevron-right" class="tiny dim crumb-sep" />
+          <span class="crumb-title" title=${info.conv.title || 'New chat'}>${info.conv.title || 'New chat'}</span>
+        </div>
       </div>
-      ${info.conv.worktree && html`<span class="ide-chip" title="This chat works in its own worktree"><${Icon} name="git-branch" />${info.conv.branch}</span>`}
-      <div class="spacer"></div>
-      <button class="ide-search" onClick=${() => openPalette('')} title="Go to file (Ctrl+P); type > for commands">
+      <button class="ide-search" aria-label="Go to file" onClick=${() => openPalette('')} title="Go to file (Ctrl+P)">
         <${Icon} name="search" /><span>Go to file</span><kbd class="hide-mobile">Ctrl P</kbd></button>
-      <button class="icon-btn hide-mobile" aria-label="All commands" title="All commands (Ctrl+Shift+P)" onClick=${() => openPalette('>')}><${Icon} name="chevron-right" /></button>
-      <button class=${cx('icon-btn hide-mobile', filesShown && 'on')} aria-pressed=${filesShown} aria-label="Side bar" title="Side bar (Ctrl+B)" onClick=${() => toggleFiles()}><${Icon} name="panel-left" /></button>
-      ${info.terminal && html`<button class=${cx('icon-btn hide-mobile', termShown && 'on')} aria-pressed=${termShown} aria-label="Terminal" title="Terminal (Ctrl+\`)" onClick=${() => toggleTerm()}><${Icon} name="panel-bottom" /></button>`}
+      <div class="code-tools">
+        <button class="icon-btn" aria-label="All commands" title="All commands (Ctrl+Shift+P)" onClick=${() => openPalette('>')}><${Icon} name="square-code" /></button>
+        <button class=${cx('icon-btn hide-mobile', filesVisible && 'on')} aria-pressed=${filesVisible} aria-label="Side bar" title="Side bar (Ctrl+B)" onClick=${() => toggleFiles()}><${Icon} name="panel-left" /></button>
+        ${info.terminal && html`<button class=${cx('icon-btn hide-mobile', termVisible && 'on')} aria-pressed=${termVisible} aria-label="Terminal" title="Terminal (Ctrl+\`)" onClick=${() => toggleTerm()}><${Icon} name="terminal" /></button>`}
+        <button class="icon-btn hide-mobile" aria-label="Focus mode" aria-pressed=${focusMode} title=${focusMode ? 'Exit focus mode' : 'Focus mode'}
+          onClick=${toggleFocus}><${Icon} name=${focusMode ? 'minimize-2' : 'maximize-2'} /></button>
+      </div>
     </header>
     <div class="ide-body">
       <div class="ide-files">
@@ -745,16 +827,16 @@ export function CodeEditor({ id }) {
       </div>
       <${Resizer} dir="v" onMove=${(dx) => {
         start.current ??= sizes.current.treeW;
-        setTreeW(Math.min(Math.max(start.current + dx, 160), Math.min(640, innerWidth - 320)));
+        setTreeW(Math.min(Math.max(start.current + dx, 232), Math.min(640, innerWidth - 380)));
       }} onEnd=${() => { start.current = null; keep('dalang-code-tree-w', sizes.current.treeW); }} />
       <div class="ide-main">
-        <${EditorArea} />
+        <${EditorArea} commands=${commands} />
         ${info.terminal && html`
           <${Resizer} dir="h" onMove=${(_dx, dy) => {
             start.current ??= sizes.current.termH;
-            setTermH(Math.min(Math.max(start.current - dy, 120), innerHeight - 200));
+            setTermH(Math.min(Math.max(start.current - dy, 120), Math.max(120, innerHeight - 288)));
           }} onEnd=${() => { start.current = null; keep('dalang-code-term-h', sizes.current.termH); }} />
-          <div class="ide-term"><${TerminalPanel} convId=${id} shown=${termShown || pane === 'terminal'} maximized=${termMax}
+          <div class="ide-term"><${TerminalPanel} convId=${id} shown=${narrow ? pane === 'terminal' : termVisible} maximized=${termMax}
             onMaximize=${() => setTermMax(!termMax)} onHide=${() => toggleTerm(false)} /></div>`}
       </div>
     </div>

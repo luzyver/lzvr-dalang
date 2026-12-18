@@ -1,8 +1,9 @@
 // User management: create users with an email, change it, issue a new API token, delete.
+import { Skeleton } from './loading.js';
 import { useEffect, useState } from '../vendor/preact-hooks.js';
 import { html } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Field, Icon, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Field, Icon } from './ui.js';
 import { guarded, toast } from './store.js';
 import { copyText } from './code.js';
 
@@ -61,7 +62,7 @@ export function UsersSection() {
         <button class="btn" onClick=${() => copyText(reveal.token)}><${Icon} name="copy" />Copy</button>
         <button class="icon-btn" aria-label="Hide token" onClick=${() => setReveal(null)}><${Icon} name="x" /></button></div>
     </section>`}
-    ${users == null ? html`<div class="pane-loading"><${Spinner} /></div>` : html`<div class="table-wrap"><table class="users">
+    ${users == null ? html`<${Skeleton} kind="users" rows=${4} />` : html`<div class="table-wrap"><table class="users">
       <thead><tr><th>Name</th><th>Email</th><th></th></tr></thead>
       <tbody>${users.map((u) => html`<tr key=${u.id}>
         <td><strong>${u.name}</strong></td>

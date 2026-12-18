@@ -1,27 +1,35 @@
 // Dalang panel: the app shell. Preact components (js/*) render from signals (js/store.js); there is no build step.
 // Every server-provided string is rendered as text, never parsed as HTML (highlighted code is the one exception: see
 // js/highlight.js).
+import { lazyView } from './js/loading.js';
+import { LoadingFrame } from './js/loading-frames.js';
 import { render } from './vendor/preact.js';
 import { useEffect, useState } from './vendor/preact-hooks.js';
 import { html, cx } from './js/lib.js';
 import { ConfirmDialog, Toasts } from './js/ui.js';
-import { openChat, route, toast, ui } from './js/store.js';
+import { openChat, route, ui } from './js/store.js';
 import { initTheme } from './js/theme.js';
 import { WorkspaceConsent } from './js/workspace-connect.js';
 import { bootSession, session, workspaceConsentId } from './js/session.js';
 import { finishMcpSignIn } from './js/clickup-connect.js';
 import { Login } from './js/login.js';
-import { AddProjectModal, ProjectAccessModal, Sidebar } from './js/sidebar.js';
+import { ProjectSettingsModal } from './js/project-settings.js';
+import { AddProjectModal, Sidebar } from './js/sidebar.js';
 import { ChatView } from './js/chat-view.js';
-import { Inspector } from './js/inspector.js';
 import { SchedulesView } from './js/schedules.js';
 import { ApprovalsView } from './js/approvals.js';
-import { SshHostsView } from './js/ssh-hosts.js';
 import { Home } from './js/home.js';
 import { CommandPalette } from './js/palette.js';
-import { SettingsNav, SettingsView } from './js/settings.js';
 
 initTheme();
+
+const settingsModule = () => import('./js/settings.js');
+const SettingsView = lazyView(settingsModule, 'SettingsView', 'main');
+const SettingsNav = lazyView(settingsModule, 'SettingsNav', 'nav');
+const SshHostsView = lazyView(() => import('./js/ssh-hosts.js'), 'SshHostsView', 'main');
+const Inspector = lazyView(() => import('./js/inspector.js'), 'Inspector', 'inspector');
+const CodeTab = lazyView(() => import('./js/code-editor.js'), 'CodeEditor', 'boot');
+const SqlTab = lazyView(() => import('./js/sql-editor.js'), 'SqlEditor', 'boot');
 
 // Below this breakpoint the project sidebar is a drawer. Settings keeps its index inline.
 const drawer = matchMedia('(max-width: 900px)');
@@ -52,32 +60,18 @@ function Shell() {
         : r.view === 'approvals' ? html`<${ApprovalsView} />`
         : r.view === 'ssh' ? html`<${SshHostsView} />`
           : html`<${Home} />`}
-    ${chat && html`<${Inspector} key=${`workspace-${chat.id}`} id=${chat.id} />`}
+    ${chat && html`<${Inspector} key=${`workspace-${chat.id}`} id=${chat.id} visible=${!!inspector} />`}
     <div class="scrim" onClick=${close}></div>
     <${CommandPalette} />
     <${AddProjectModal} />
-    <${ProjectAccessModal} />
+    <${ProjectSettingsModal} />
   </div>`;
-}
-
-/** The code editor fills its own tab; its module (with CodeMirror and xterm.js) loads only there. */
-function CodeTab({ id }) {
-  const [mod, setMod] = useState(null);
-  useEffect(() => { import('./js/code-editor.js').then(setMod, (e) => toast(`the code editor did not load: ${e.message}`, 'err')); }, []);
-  return mod ? html`<${mod.CodeEditor} id=${id} />` : html`<div class="boot"></div>`;
-}
-
-/** The SQL editor fills its own tab too, with the same CodeMirror bundle. */
-function SqlTab() {
-  const [mod, setMod] = useState(null);
-  useEffect(() => { import('./js/sql-editor.js').then(setMod, (e) => toast(`the SQL editor did not load: ${e.message}`, 'err')); }, []);
-  return mod ? html`<${mod.SqlEditor} />` : html`<div class="boot"></div>`;
 }
 
 function App() {
   const s = session.value;
   const r = route.value;
-  const main = s !== 'in' ? (s === 'out' ? html`<${Login} />` : html`<div class="boot"></div>`)
+  const main = s !== 'in' ? (s === 'out' ? html`<${Login} />` : html`<${LoadingFrame} name=${location.pathname.startsWith('/sql') ? 'SqlEditor' : location.pathname.startsWith('/code') ? 'CodeEditor' : 'Home'} hiddenSidebar=${ui.sidebarHidden.value} />`)
     : workspaceConsentId ? html`<${WorkspaceConsent} id=${workspaceConsentId} />`
     : r.view === 'code' ? html`<${CodeTab} id=${r.id} />` : r.view === 'sql' ? html`<${SqlTab} />` : html`<${Shell} />`;
   return html`${main}<${Toasts} /><${ConfirmDialog} />`;

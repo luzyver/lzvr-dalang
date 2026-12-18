@@ -246,7 +246,14 @@ prints a personal API token **once** (only a hash is stored), for the HTTP/MCP A
 out all their sessions; **Delete** removes their token and sessions at once. Over `/mcp`, the available tools depend on
 the enabled integrations.
 
-Each project has an **access** setting, picked when it is added and changeable from its menu in the sidebar (**Access…**):
+Open **Project settings** from the project's **⋯** menu in the sidebar or the gear beside its name on Home.
+Anyone who can open the project can change its display name, upload an `.ico` file up to 512 KB or restore its initials, and manage access.
+The folder path is fixed. Renaming a project keeps its folder and chats in place.
+
+Only the owner can change an existing project's sandbox. The new setting applies from the next agent turn.
+Turns already running keep their original permissions.
+
+Choose who can open the project under **Project access**.
 
 | Access | Who may open it |
 |---|---|

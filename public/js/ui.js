@@ -6,8 +6,8 @@ import { toasts, dismissToast } from './store.js';
 import { focusCommand, placePopup } from './popup.js';
 
 /** A Lucide icon from /icons, drawn as a CSS mask so it takes the text colour. */
-export function Icon({ name, class: cls, spin }) {
-  return html`<span class=${cx('i', cls, spin && 'spin')} style=${{ '--m': `url(/icons/${name}.svg)` }} aria-hidden="true"></span>`;
+export function Icon({ name, class: cls }) {
+  return html`<span class=${cx('i', cls)} style=${{ '--m': `url(/icons/${name}.svg)` }} aria-hidden="true"></span>`;
 }
 
 /**
@@ -29,7 +29,8 @@ export const Logo = ({ size = 26 }) => html`<svg class="logo" width=${size} heig
   </g>
 </svg>`;
 
-export const Spinner = ({ class: cls }) => html`<${Icon} name="loader-circle" spin class=${cls} />`;
+// A small inline indicator keeps the action label visible during a write.
+export const BusyDots = ({ class: cls }) => html`<span class=${cx('busy-dots', cls)} aria-hidden="true"><span></span><span></span><span></span></span>`;
 
 /**
  * A native modal <dialog>: focus trap, Esc and the backdrop come for free. `open` drives it; `onClose` runs when the
@@ -176,7 +177,7 @@ export const Empty = ({ icon, title, children }) => html`
 export const Field = ({ label, hint, children }) => html`
   <label class="field"><span class="field-label">${label}</span>${children}${hint && html`<span class="field-hint">${hint}</span>`}</label>`;
 
-/** A button that shows a spinner while its async `onClick` runs, and cannot be pressed twice meanwhile. */
+/** A button that indicates progress while its async `onClick` runs, and cannot be pressed twice meanwhile. */
 export function AsyncButton({ onClick, class: cls, icon, busyText, title, disabled, children }) {
   const [busy, setBusy] = useState(false);
   const run = async (e) => {
@@ -184,7 +185,7 @@ export function AsyncButton({ onClick, class: cls, icon, busyText, title, disabl
     try { await onClick(e); } finally { setBusy(false); }
   };
   return html`<button class=${cls} title=${title} disabled=${busy || disabled} onClick=${run}>
-    ${busy ? html`<${Spinner} />` : icon && html`<${Icon} name=${icon} />`}${busy && busyText ? busyText : children}
+    ${busy ? html`<${BusyDots} />` : icon && html`<${Icon} name=${icon} />`}${busy && busyText ? busyText : children}
   </button>`;
 }
 

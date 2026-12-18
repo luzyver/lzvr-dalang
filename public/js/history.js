@@ -2,12 +2,14 @@
 // them (like `git log --graph`). Branch and tag names sit on the commits they point at. A commit opens to what it
 // changed: its message, its files and each file's diff; from there it can be cherry-picked, reverted or tagged. Compare
 // shows two branches, tags or commits side by side.
+import { Skeleton } from './loading.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
-import { AsyncButton, confirmDialog, Icon, Seg, Spinner } from './ui.js';
+import { AsyncButton, confirmDialog, Icon, Seg } from './ui.js';
 import { guarded } from './store.js';
-import { DiffView, diffStats } from './diff.js';
+import { DiffView } from './diff.js';
+import { DiffCount, useDiffPreview } from './diff-preview.js';
 import { filterCommits, initialDiffFiles } from './git-selection.js';
 import { copyText } from './code.js';
 import { Compare } from './compare.js';
@@ -80,12 +82,6 @@ function Ref({ name, remotes }) {
 }
 
 const STATUS = { A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed' };
-const MAX_DIFFS = 50; // files whose diff (and so their +/− counts) is fetched at once; the rest when opened
-
-const Stats = ({ diff }) => {
-  const st = diff ? diffStats(diff) : null;
-  return st && html`<span class="diffstat">${st.add > 0 && html`<b class="add">+${st.add}</b>`}${st.del > 0 && html`<b class="del">−${st.del}</b>`}</span>`;
-};
 
 /** Tag a commit, annotated when there is a message, and push the tag along when asked. */
 function TagForm({ id, hash, onClose, onDone }) {
@@ -111,29 +107,25 @@ function TagForm({ id, hash, onClose, onDone }) {
 export function CommitView({ id, hash, remotes, onBack, onDone, path: initialPath, line, backLabel = 'History' }) {
   const [c, setC] = useState(null);
   const [error, setError] = useState('');
-  const [diffs, setDiffs] = useState({});
   const [selected, setSelected] = useState(null);
   const activeFile = useRef(null);
   const [mode, setMode] = useState(innerWidth > 1100 ? 'split' : 'unified');
   const [tagging, setTagging] = useState(false);
-  const fetchDiff = (path) => {
-    setDiffs((d) => (path in d ? d : { ...d, [path]: null }));
-    api(`/api/conversations/${id}/git/commits/${hash}/diff?path=${encodeURIComponent(path)}`)
-      .then((r) => setDiffs((d) => ({ ...d, [path]: r.diff })), () => setDiffs((d) => ({ ...d, [path]: '' })));
-  };
+  const preview = useDiffPreview(c, `/api/conversations/${id}/git/commits/${hash}/diff?path=`, selected);
   useEffect(() => {
-    setC(null); setDiffs({}); setSelected(null); setError(''); setTagging(false);
-    api(`/api/conversations/${id}/git/commits/${hash}`).then((r) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setC(null); setSelected(null); setError(''); setTagging(false);
+    api(`/api/conversations/${id}/git/commits/${hash}`, { signal }).then((r) => {
+      if (signal.aborted) return;
       setC(r);
-      const batch = initialDiffFiles(r.files, initialPath, MAX_DIFFS);
-      setSelected(batch[0]?.path ?? null);
-      batch.forEach((f) => fetchDiff(f.path));
-    }, (e) => setError(e.message));
+      setSelected(initialDiffFiles(r.files, initialPath, 1)[0]?.path ?? null);
+    }, (e) => { if (!signal.aborted) setError(e.message); });
+    return () => controller.abort();
   }, [id, hash, initialPath]);
   useEffect(() => { activeFile.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
-  const pick = (path) => { setSelected(path); if (!(path in diffs)) fetchDiff(path); };
   const file = c?.files.find((f) => f.path === selected);
-  const d = file && diffs[file.path];
+  const d = preview.diff;
   // Copy this commit onto the checked-out branch, or add one that undoes it. Either may stop on conflicts.
   const apply = (how) => guarded(async () => {
     const what = how === 'revert' ? 'Add a commit that undoes this one' : 'Copy this commit onto the checked-out branch';
@@ -155,7 +147,7 @@ export function CommitView({ id, hash, remotes, onBack, onDone, path: initialPat
     ${line && html`<button class="icon-btn" aria-label="Close" onClick=${onBack}><${Icon} name="x" /></button>`}
   </div>`;
   if (error) return html`${head}<div class="form-error">${error}</div>`;
-  if (!c) return html`${head}<div class="dim small"><${Spinner} /> Loading…</div>`;
+  if (!c) return html`${head}<${Skeleton} kind="commit" mode=${mode} label="Loading commit" />`;
   return html`${head}
     ${tagging && html`<${TagForm} id=${id} hash=${c.hash} onClose=${() => setTagging(false)} onDone=${onDone} />`}
     <div class="commit-head">
@@ -170,7 +162,7 @@ export function CommitView({ id, hash, remotes, onBack, onDone, path: initialPat
     </div>
     ${!c.files.length ? html`<div class="dim small">This commit changed no files${c.parents.length > 1 ? ' against its first parent' : ''}.</div>` : html`
       <div class="commit-split commit-changes">
-        <select class="commit-picker" aria-label="Changed file" value=${selected} onChange=${(e) => pick(e.currentTarget.value)}>
+        <select class="commit-picker" aria-label="Changed file" value=${selected} onChange=${(e) => setSelected(e.currentTarget.value)}>
           ${c.files.map((f) => html`<option key=${f.path} value=${f.path}>${f.status} · ${f.path}</option>`)}
         </select>
         <div class="commit-files">
@@ -179,17 +171,17 @@ export function CommitView({ id, hash, remotes, onBack, onDone, path: initialPat
             const i = f.path.lastIndexOf('/');
             const letter = f.status in STATUS ? f.status : 'M';
             return html`<button key=${f.path} ref=${f.path === selected ? activeFile : null}
-              class=${cx('file', f.path === selected && 'selected')} aria-pressed=${f.path === selected} onClick=${() => pick(f.path)}>
+              class=${cx('file', f.path === selected && 'selected')} aria-pressed=${f.path === selected} onClick=${() => setSelected(f.path)}>
               <span class=${cx('fstat', (letter === 'C' || letter === 'T' ? 'M' : letter).toLowerCase())} title=${STATUS[letter] || 'modified'}>${letter}</span>
               <span class="commit-filename" title=${f.from ? `${f.from} → ${f.path}` : f.path}><strong>${f.path.slice(i + 1)}</strong>
                 ${i >= 0 && html`<span>${f.path.slice(0, i)}</span>`}</span>
-              <${Stats} diff=${diffs[f.path]} />
+              <${DiffCount} preview=${preview} path=${f.path} />
             </button>`;
           })}
         </div>
         <div class="commit-diff">
           ${file && html`<div class="commit-diff-path mono" title=${file.path}>${file.from ? `${file.from} → ` : ''}${file.path}</div>`}
-          ${d == null ? html`<div class="pane-loading"><${Spinner} /> Loading diff…</div>` : html`<${DiffView} diff=${d} path=${file.path} mode=${mode} />`}
+          ${d == null ? html`<${Skeleton} kind="diff" mode=${mode} rows=${12} label="Loading diff" />` : html`<${DiffView} diff=${d} path=${file.path} mode=${mode} />`}
         </div>
       </div>`}`;
 }
@@ -239,7 +231,7 @@ export function History({ id, onClose, onDone }) {
       <button class="btn ghost sm" title="Compare two branches, tags or commits" onClick=${() => setComparing(true)}><${Icon} name="git-compare" />Compare</button>
       <button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button></div>
     ${error && html`<div class="form-error">${error}</div>`}
-    ${!data ? !error && html`<div class="dim small"><${Spinner} /> Loading…</div>`
+    ${!data ? !error && html`<${Skeleton} kind="history" rows=${8} label="Loading commits" />`
       : !data.commits.length ? html`<div class="stash-empty"><${Icon} name="git-commit-horizontal" /><strong>No commits yet</strong>Your first commit will appear here.</div>`
       : html`<${CommitList} commits=${data.commits} query=${query} setQuery=${setQuery} graphWidth=${`${shown * LANE}px`}
         renderRow=${(c, i, filtered) => html`<div key=${c.hash} class="log-row" title="Show what this commit changed" onClick=${() => setOpen(c.hash)}>
