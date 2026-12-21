@@ -107,7 +107,7 @@ export async function refreshGit(id = chat.id.value) {
 
 const TURN_END = new Set(['turn.completed', 'turn.failed', 'turn.status', 'process.exit', 'user.prompt']);
 
-function ChatHead({ project, conv, turns, onJump, earlier, mobile }) {
+function ChatHead({ draft, project, conv, turns, onJump, earlier, mobile }) {
   const c = chat.conv.value || conv;
   const [memory, setMemory] = useState(false);
   const focused = ui.chatFocus.value;
@@ -149,16 +149,21 @@ function ChatHead({ project, conv, turns, onJump, earlier, mobile }) {
     <button class="icon-btn chat-max" aria-label="Focus chat" title=${focused ? 'Restore panels (Esc)' : 'Focus chat'} aria-pressed=${focused} onClick=${() => { ui.chatFocus.value = !focused; }}><${Icon} name=${focused ? 'minimize-2' : 'maximize-2'} /></button>
     <${Menu} label="Chat tools">
       ${project && html`<${MenuItem} icon="lightbulb" onClick=${() => setMemory(true)}>Memory<//>`}
-      <${MenuItem} icon="square-code" onClick=${() => openCodeEditor(chat.id.value)}>Open code editor<//>
+      ${!draft && html`<${MenuItem} icon="square-code" onClick=${() => openCodeEditor(chat.id.value)}>Open code editor<//>`}
     <//>
     <${MemoryModal} project=${project} open=${memory} onClose=${() => setMemory(false)} />
-    ${!mobile && html`<button class="icon-btn" aria-label="Inspector" title="Workspace · Changes, agents, schedules and chat info" aria-pressed=${!focused && ui.inspectorOpen.value} onClick=${() => toggleInspector(focused || !ui.inspectorOpen.value)}><${Icon} name="panel-right" /></button>`}
+    ${!mobile && !draft && html`<button class="icon-btn" aria-label="Inspector" title="Workspace · Changes, agents, schedules and chat info" aria-pressed=${!focused && ui.inspectorOpen.value} onClick=${() => toggleInspector(focused || !ui.inspectorOpen.value)}><${Icon} name="panel-right" /></button>`}
   </header>`;
 }
 
-export function ChatView({ id, focusEvent, hidden, mobile }) {
-  const found = findConv(id);
-  const [files, setFiles] = useState([]);
+export function ChatView({ id, focusEvent, hidden, mobile, draft, project }) {
+  const found = draft ? { project } : findConv(id);
+  const [attached, setAttached] = useState([]);
+  const files = draft ? draft.value.files : attached;
+  const setFiles = draft ? (update) => {
+    const state = draft.peek();
+    if (!state.sending) draft.value = { ...state, files: typeof update === 'function' ? update(state.files) : update };
+  } : setAttached;
   const [draggingFiles, setDraggingFiles] = useState(false);
   const onDragOver = (e) => {
     if (!e.dataTransfer.types.includes('Files')) return;
@@ -200,7 +205,7 @@ export function ChatView({ id, focusEvent, hidden, mobile }) {
       chat.gitError.value = '';
       chat.queue.value = [];
       chat.model = new ThreadModel();
-      chat.older.value = null;
+      chat.older.value = draft ? { more: false } : null;
       chat.events = [];
       chat.session++;
       chat.focus = null;
@@ -211,6 +216,7 @@ export function ChatView({ id, focusEvent, hidden, mobile }) {
 
   const session = chat.session;
   useEffect(() => {
+    if (draft) return;
     stick.current = true;
     hitShown.current = null;
     let frame = 0;
@@ -323,10 +329,10 @@ export function ChatView({ id, focusEvent, hidden, mobile }) {
   const requests = chatRequests(id);
   const older = chat.older.value;
 
-  return html`<main class="main chat-drop-zone" hidden=${hidden} inert=${mobile && ui.inspectorOpen.value} onDragOver=${onDragOver} onDrop=${onDrop}
+  return html`<main class="main chat-drop-zone" hidden=${hidden} inert=${mobile && !draft && ui.inspectorOpen.value} onDragOver=${onDragOver} onDrop=${onDrop}
     onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDraggingFiles(false); }}>
     ${draggingFiles && html`<div class="file-drop-hint"><span>Drop files to attach</span></div>`}
-    <${ChatHead} mobile=${mobile} turns=${turns} onJump=${jump} earlier=${earlier} project=${found?.project} conv=${found?.conv} />
+    <${ChatHead} draft=${draft} mobile=${mobile} turns=${turns} onJump=${jump} earlier=${earlier} project=${found?.project} conv=${found?.conv} />
     <div class="thread" ref=${scroller} onScroll=${onScroll}>
       <div class="thread-inner">
         ${!older && !model.blocks.length && html`<${Skeleton} kind="chat" label="Loading chat history" />`}
@@ -344,6 +350,6 @@ export function ChatView({ id, focusEvent, hidden, mobile }) {
         ${requests.map(row => html`<${ChatRequest} key=${row.key} row=${row} />`)}
       </div>
     </div>
-    <${Composer} reuse=${reuse} files=${files} setFiles=${setFiles} id=${id} />
+    <${Composer} draft=${draft} reuse=${reuse} files=${files} setFiles=${setFiles} id=${id} />
   </main>`;
 }

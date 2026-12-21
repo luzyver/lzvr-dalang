@@ -11,7 +11,7 @@ import { homedir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import multipart from '@fastify/multipart';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import type { AgentGitPolicy } from './agent-git.js';
 import type { DesignHookPolicy } from './design-hook.js';
 import { CUSTOM_SKILL_NAME, type CustomSkill } from './skills.js';
@@ -814,9 +814,11 @@ export function buildApp(
   });
 
   // Pattern starts with a letter/digit so the value can never be read as a CLI flag.
+  const modelSchema = { type: 'string', pattern: '^([A-Za-z0-9][A-Za-z0-9._:/[\\]-]{0,63})?$' };
+  const effortSchema = { type: 'string', enum: ['', 'low', 'medium', 'high', 'xhigh', 'max'] };
   app.put<{ Params: { id: string }; Body: { model: string } }>('/api/conversations/:id/model', {
     schema: { body: { type: 'object', required: ['model'], additionalProperties: false,
-      properties: { model: { type: 'string', pattern: '^([A-Za-z0-9][A-Za-z0-9._:/[\\]-]{0,63})?$' } } } },
+      properties: { model: modelSchema } } },
   }, (req, reply) => {
     if (!store.getConversation(req.params.id)) return notFound(reply);
     store.setModel(req.params.id, req.body.model);
@@ -827,7 +829,7 @@ export function buildApp(
   // chat so far. Not while a turn runs: it would record its old session's thread for the new CLI.
   app.put<{ Params: { id: string }; Body: { backend: Backend; model?: string } }>('/api/conversations/:id/backend', {
     schema: { body: { type: 'object', required: ['backend'], additionalProperties: false,
-      properties: { backend: { enum: [...BACKENDS] }, model: { type: 'string', pattern: '^([A-Za-z0-9][A-Za-z0-9._:/[\\]-]{0,63})?$' } } } },
+      properties: { backend: { enum: [...BACKENDS] }, model: modelSchema } } },
   }, (req, reply) => {
     const conv = store.getConversation(req.params.id);
     if (!conv) return notFound(reply);
@@ -841,7 +843,7 @@ export function buildApp(
 
   app.put<{ Params: { id: string }; Body: { effort: string } }>('/api/conversations/:id/effort', {
     schema: { body: { type: 'object', required: ['effort'], additionalProperties: false,
-      properties: { effort: { type: 'string', enum: ['', 'low', 'medium', 'high', 'xhigh', 'max'] } } } },
+      properties: { effort: effortSchema } } },
   }, (req, reply) => {
     if (!store.getConversation(req.params.id)) return notFound(reply);
     store.setEffort(req.params.id, req.body.effort);
@@ -932,17 +934,20 @@ export function buildApp(
     return store.uploadOwner(path) === user.id;
   };
 
-  app.post<{ Params: { id: string }; Body: { prompt: string; attachments?: string[] } }>('/api/conversations/:id/prompts', {
-    schema: { body: {
-      type: 'object', required: ['prompt'], additionalProperties: false,
-      properties: {
-        prompt: { type: 'string', minLength: 1 },
-        attachments: { type: 'array', items: { type: 'string' } },
-      },
-    } },
-  }, (req, reply) => {
-    const conv = store.getConversation(req.params.id);
-    if (!conv) return notFound(reply);
+  app.get<{ Params: { id: string } }>('/api/projects/:id/chat-defaults', (req, reply) =>
+    store.getProject(req.params.id) ? { backend: dispatcher.chatBackend(req.params.id) } : notFound(reply));
+
+  type Prompt = { prompt: string; attachments?: string[] };
+  type FirstPrompt = Prompt & { backend?: Backend; model?: string; effort?: string };
+  const promptFields = {
+    prompt: { type: 'string', minLength: 1 },
+    attachments: { type: 'array', items: { type: 'string' } },
+  };
+  const postPrompt = (first: boolean) => (
+    req: FastifyRequest<{ Params: { id: string }; Body: FirstPrompt }>, reply: FastifyReply,
+  ) => {
+    const existing = first ? null : store.getConversation(req.params.id);
+    if (first ? !store.getProject(req.params.id) : !existing) return notFound(reply);
     const files: string[] = [];
     for (const a of req.body.attachments ?? []) {
       const real = insideRoot(uploads, a);
@@ -950,12 +955,33 @@ export function buildApp(
       if (!mayUseUpload(real, req.user!)) return notFound(reply);
       files.push(real);
     }
-    for (const file of files) store.attachUpload(file, conv.project_id);
-    const queueId = store.enqueue(conv.id, req.body.prompt, files, req.user!.name, req.user!.name, '', undefined, '', req.user!.id ?? 'owner');
-    store.setDraft(conv.id, ''); // sent now, so the saved draft must not come back into the composer
-    dispatcher.kick(conv.id);
-    return reply.code(202).send({ queueId });
-  });
+    // A failed upload or enqueue must never leave an empty chat in the project.
+    const user = req.user!;
+    const { backend, model, effort, prompt } = req.body;
+    const { id, queueId } = store.atomically(() => {
+      const conv = existing ?? store.createConversation(req.params.id, backend ?? dispatcher.chatBackend(req.params.id));
+      const id = conv.id;
+      if (!existing && model) store.setModel(id, model);
+      if (!existing && effort) store.setEffort(id, effort);
+      for (const file of files) store.attachUpload(file, conv.project_id);
+      const queueId = store.enqueue(id, prompt, files, user.name, user.name, '', undefined, '', user.id ?? 'owner');
+      if (existing) store.setDraft(id, '');
+      return { id, queueId };
+    });
+    dispatcher.kick(id);
+    return reply.code(202).send(first ? { id, queueId } : { queueId });
+  };
+
+  app.post<{ Params: { id: string }; Body: FirstPrompt }>('/api/projects/:id/prompts', {
+    schema: { body: { type: 'object', required: ['prompt'], additionalProperties: false, properties: {
+      ...promptFields, prompt: { type: 'string', pattern: '\\S' },
+      backend: { enum: [...BACKENDS] }, model: modelSchema, effort: effortSchema,
+    } } },
+  }, postPrompt(true));
+
+  app.post<{ Params: { id: string }; Body: Prompt }>('/api/conversations/:id/prompts', {
+    schema: { body: { type: 'object', required: ['prompt'], additionalProperties: false, properties: promptFields } },
+  }, postPrompt(false));
 
   app.get<{ Params: { id: string } }>('/api/conversations/:id/queue', (req, reply) =>
     store.getConversation(req.params.id) ? store.listQueue(req.params.id) : notFound(reply));

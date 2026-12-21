@@ -11,7 +11,7 @@ export const isOwner = computed(() => me.value?.name === 'owner'); // the main t
 /** The time the chat lists were last loaded: what decides which chats count as archived (see inbox.js). */
 export const now = signal(Date.now());
 /**
- * What the main area shows: { view: 'home' } | { view: 'chat', id, focusEvent } | { view: 'schedules' } | { view: 'approvals' } | { view: 'ssh' },
+ * What the main area shows: { view: 'home' } | { view: 'draft', project, draft } | { view: 'chat', id, focusEvent } | { view: 'schedules' } | { view: 'approvals' } | { view: 'ssh' },
  * { view: 'settings', section, tab?, previous }, or, in a tab of its own, { view: 'code', id } or { view: 'sql' }.
  */
 export const route = signal({ view: 'home' });
@@ -311,7 +311,12 @@ async function readProjects(request) {
   });
   // The open chat is gone (deleted elsewhere, or its project removed); the one in view is read as it changes.
   const r = route.value;
-  if (r.view === 'chat' && !findConv(r.id)) goHome();
+  for (const id of drafts.keys()) if (!list.some(p => p.id === id)) drafts.delete(id);
+  const prior = r.view === 'settings' ? r.previous : r;
+  if (prior.view === 'draft' && !drafts.has(prior.project.id)) {
+    if (r.view === 'settings') route.value = { ...r, previous: { view: 'home' } };
+    else goHome();
+  } else if (r.view === 'chat' && !findConv(r.id)) goHome();
   else if (r.view === 'chat') markSeen([findConv(r.id).conv]);
   else if (r.view === 'settings' && r.previous.view === 'chat' && !findConv(r.previous.id)) {
     route.value = { ...r, previous: { view: 'home' } };
@@ -383,9 +388,58 @@ export function openSqlEditor() {
   window.open('/sql', 'dalang-sql');
 }
 
+// Unsent messages and their files belong to this signed-in session, never to the shared chat list.
+const drafts = new Map();
+me.subscribe(() => drafts.clear());
+
+export async function sendFirstPrompt(draft, prompt, attachments) {
+  const { project, backend, model, effort } = draft.peek();
+  if (drafts.get(project) !== draft) return;
+  const { id } = await api(`/api/projects/${project}/prompts`, {
+    method: 'POST', body: { prompt, attachments, backend, model, effort },
+  });
+  if (drafts.get(project) !== draft) return;
+  drafts.delete(project);
+  // The message is already queued. A failed sidebar refresh must not invite another send.
+  const current = route.peek();
+  const previous = current.view === 'settings' ? current.previous : current;
+  if (previous.draft === draft) {
+    const next = new Map(convs.peek());
+    const list = next.get(project) || [];
+    if (!list.some(c => c.id === id)) {
+      next.set(project, [...list, { id, project_id: project, backend, model, effort, title: prompt.slice(0, 80) }]);
+      convs.value = next;
+    }
+    if (current.view === 'settings') route.value = { ...current, previous: { view: 'chat', id } };
+    else openChat(id);
+  }
+  await loadProjects().catch(() => toast('Message sent. Could not refresh the chat list.', 'err'));
+}
+
 /** `worktree`: the chat gets its own git branch and folder, so it cannot collide with other chats in the project. */
 export const newChat = (project, worktree = false) => guarded(async () => {
-  const c = await api(`/api/projects/${project.id}/conversations`, { method: 'POST', body: worktree ? { worktree } : {} });
+  if (!worktree) {
+    const user = me.peek();
+    const current = route.peek();
+    let draft = drafts.get(project.id);
+    if (!draft) {
+      const { backend } = await api(`/api/projects/${project.id}/chat-defaults`);
+      if (user !== me.peek() || current !== route.peek()) return;
+      draft = signal({ project: project.id, backend, model: '', effort: '', text: '', files: [], sending: false });
+      drafts.set(project.id, draft);
+    }
+    batch(() => {
+      if (ui.groupBy.peek() === 'archive') setGroupBy('project');
+      ui.railId.value = project.id;
+      ui.sidebarOpen.value = false;
+      ui.palette.value = false;
+      ui.review.value = null;
+      route.value = { view: 'draft', project, draft };
+    });
+    setHash('');
+    return;
+  }
+  const c = await api(`/api/projects/${project.id}/conversations`, { method: 'POST', body: { worktree } });
   await loadProjects();
   if (ui.groupBy.peek() === 'archive') setGroupBy('project');
   openChat(c.id);

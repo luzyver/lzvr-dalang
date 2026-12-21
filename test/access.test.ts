@@ -103,6 +103,8 @@ describe('project access', () => {
     for (const h of [sari, budi]) {
       expect((await call(t, 'GET', `/api/projects/${p.owner!.id}/conversations`, h)).statusCode).toBe(404);
       expect((await call(t, 'POST', `/api/projects/${p.owner!.id}/conversations`, h)).statusCode).toBe(404);
+      expect((await call(t, 'GET', `/api/projects/${p.owner!.id}/chat-defaults`, h)).statusCode).toBe(404);
+      expect((await call(t, 'POST', `/api/projects/${p.owner!.id}/prompts`, h, { prompt: 'x' })).statusCode).toBe(404);
       expect((await call(t, 'GET', `/api/conversations/${p.owner!.conv}`, h)).statusCode).toBe(404);
       expect((await call(t, 'POST', `/api/conversations/${p.owner!.conv}/prompts`, h, { prompt: 'x' })).statusCode).toBe(404);
       expect((await call(t, 'GET', `/api/conversations/${p.owner!.conv}/git`, h)).statusCode).toBe(404);

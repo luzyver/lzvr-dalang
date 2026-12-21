@@ -6,7 +6,7 @@ import { api } from './api.js';
 import { DRIVERS, EngineIcon, Icon, BusyDots } from './ui.js';
 import { focusCommand, placePopup } from './popup.js';
 import { tokens, usageText, usageTitle } from './format.js';
-import { guarded, toast } from './store.js';
+import { guarded, sendFirstPrompt, toast } from './store.js';
 import { chat, refreshQueue } from './chat-view.js';
 import { MENTION, MENTION_KINDS, mentionKind, mentionText, menuItems, refreshes } from './mention-kinds.js';
 
@@ -180,20 +180,23 @@ function ContextMeter({ context, total }) {
   </button>`;
 }
 
-export function Composer({ id, files, setFiles, reuse }) {
-  const conv = chat.conv.value;
+export function Composer({ id, files, setFiles, reuse, draft }) {
+  const conv = draft ? draft.value : chat.conv.value;
+  const updateDraft = (patch) => { draft.value = { ...draft.peek(), ...patch }; };
   const running = conv?.status === 'running';
   const queue = chat.queue.value;
-  const { list, globalModel, globalEffort, backend } = useModelChoices(id, conv?.id === id ? conv.backend : null);
-  const [text, setText] = useState('');
-  const [sending, setSending] = useState(false);
+  const { list, globalModel, globalEffort, backend } = useModelChoices(id, draft || conv?.id === id ? conv.backend : null);
+  const [text, setText] = useState(() => draft?.peek().text || '');
+  const [busy, setBusy] = useState(false);
+  const sending = draft ? conv.sending : busy;
+  const setSending = draft ? (value) => updateDraft({ sending: value }) : setBusy;
   const box = useRef(null);
   const fileInput = useRef(null);
   const draftTimer = useRef(0);
   const draftLoaded = useRef(false);
   const mention = useMentions(box, (value) => { setText(value); saveDraft(value); });
 
-  useEffect(() => { setText(''); mention.close(); draftLoaded.current = false; }, [id]);
+  useEffect(() => { if (!draft) setText(''); mention.close(); draftLoaded.current = false; }, [id]);
   // The saved draft comes with the chat; it only fills an empty box, once.
   useEffect(() => {
     if (conv && conv.id === id && !draftLoaded.current) {
@@ -203,6 +206,7 @@ export function Composer({ id, files, setFiles, reuse }) {
   }, [conv, id]);
 
   const saveDraft = (value) => {
+    if (draft) return updateDraft({ text: value });
     clearTimeout(draftTimer.current);
     draftTimer.current = setTimeout(() => api(`/api/conversations/${id}/draft`, { method: 'PUT', body: { draft: value } }).catch(() => {}), 800);
   };
@@ -228,7 +232,7 @@ export function Composer({ id, files, setFiles, reuse }) {
 
   const send = guarded(async () => {
     const prompt = text.trim();
-    if (!prompt || sending) return;
+    if (!prompt || sending || draft?.peek().sending) return;
     mention.close();
     setSending(true);
     try {
@@ -238,6 +242,7 @@ export function Composer({ id, files, setFiles, reuse }) {
         form.append('file', f);
         attachments.push((await api('/api/uploads', { method: 'POST', form })).path);
       }
+      if (draft) return await sendFirstPrompt(draft, prompt, attachments);
       await api(`/api/conversations/${id}/prompts`, { method: 'POST', body: { prompt, attachments } });
       clearTimeout(draftTimer.current);
       setText('');
@@ -287,17 +292,20 @@ export function Composer({ id, files, setFiles, reuse }) {
     .map((v) => [v, v || globalEffort || 'default effort']);
 
   const setModel = guarded(async (value) => {
+    if (draft) return updateDraft({ model: value });
     await api(`/api/conversations/${id}/model`, { method: 'PUT', body: { model: value } });
     chat.conv.value = { ...chat.conv.value, model: value };
   });
   // Another CLI: a new session there, told the chat so far; model and effort go back to its defaults.
   const setBackend = guarded(async (value) => {
     if (value === conv?.backend) return;
+    if (draft) return updateDraft({ backend: value, model: '', effort: '' });
     await api(`/api/conversations/${id}/backend`, { method: 'PUT', body: { backend: value } });
     chat.conv.value = { ...chat.conv.value, backend: value, thread_id: null, model: '', effort: '', context_usage: null };
     toast(`Next turn runs on ${value === 'claude' ? 'Claude Code' : 'Codex'}, in a new session told this chat so far`);
   });
   const setEffort = guarded(async (value) => {
+    if (draft) return updateDraft({ effort: value });
     await api(`/api/conversations/${id}/effort`, { method: 'PUT', body: { effort: value } });
     chat.conv.value = { ...chat.conv.value, effort: value };
   });
@@ -314,22 +322,22 @@ export function Composer({ id, files, setFiles, reuse }) {
       ${mention.menu}
       ${files.length > 0 && html`<div class="attachments">
         ${files.map((f, i) => html`<span class="chip" key=${i}><${Icon} name="paperclip" /><span class="chip-text">${f.name}</span>
-          <button aria-label=${`Remove ${f.name}`} onClick=${() => setFiles(files.filter((_, j) => j !== i))}><${Icon} name="x" /></button></span>`)}
+          <button disabled=${draft && sending} aria-label=${`Remove ${f.name}`} onClick=${() => setFiles(files.filter((_, j) => j !== i))}><${Icon} name="x" /></button></span>`)}
       </div>`}
-      <textarea ref=${box} rows="1" value=${text} aria-label="Message"
+      <textarea ref=${box} rows="1" value=${text} aria-label="Message" readOnly=${draft && sending}
         placeholder=${running ? 'Queue a follow-up…' : chat.model.blocks.length ? 'Ask a follow-up or use @db, @ssh…' : `Message ${backend}…`}
         onInput=${(e) => { setText(e.currentTarget.value); saveDraft(e.currentTarget.value); mention.update(e.currentTarget); }}
         onKeyDown=${onKeyDown} onPaste=${onPaste} onBlur=${mention.close}
         onClick=${(e) => mention.update(e.currentTarget)}
         onKeyUp=${(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') mention.update(e.currentTarget); }}></textarea>
       <div class="composer-bar">
-        <button class="icon-btn" aria-label="Attach files" title="Attach files" onClick=${() => fileInput.current.click()}><${Icon} name="plus" /></button>
+        <button class="icon-btn" aria-label="Attach files" disabled=${draft && sending} title="Attach files" onClick=${() => fileInput.current.click()}><${Icon} name="plus" /></button>
         <input ref=${fileInput} type="file" multiple hidden onChange=${(e) => { const picked = [...e.currentTarget.files]; setFiles((current) => [...current, ...picked]); e.currentTarget.value = ''; }} />
         <div class="composer-opts">
         <${ChipSelect} key=${`${id}-agent`} icon=${conv?.backend === 'claude' ? 'asterisk' : 'terminal'} title=${running ? 'Agent (change it once this turn is done)' : 'Agent'}
-          value=${conv?.backend || 'codex'} options=${BACKEND_OPTIONS} disabled=${running} onChange=${setBackend} />
-        <${ChipSelect} key=${`${id}-${conv?.backend}-model`} icon="cpu" title="Model" value=${currentModel === globalModel ? '' : currentModel} options=${modelOptions} onChange=${setModel} />
-        <${ChipSelect} key=${`${id}-${conv?.backend}-effort`} icon="brain" title="Reasoning effort" value=${effortValue} options=${effortOptions} onChange=${setEffort} />
+          value=${conv?.backend || 'codex'} options=${BACKEND_OPTIONS} disabled=${running || (draft && sending)} onChange=${setBackend} />
+        <${ChipSelect} key=${`${id}-${conv?.backend}-model`} icon="cpu" title="Model" value=${currentModel === globalModel ? '' : currentModel} options=${modelOptions} disabled=${draft && sending} onChange=${setModel} />
+        <${ChipSelect} key=${`${id}-${conv?.backend}-effort`} icon="brain" title="Reasoning effort" value=${effortValue} options=${effortOptions} disabled=${draft && sending} onChange=${setEffort} />
         </div>
         <div class="spacer"></div>
         <${ContextMeter} context=${conv?.context_usage} total=${conv?.token_usage} />

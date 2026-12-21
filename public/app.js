@@ -48,14 +48,15 @@ function Shell() {
   const settings = r.view === 'settings';
   const docked = settings && !narrow && !ui.sidebarHidden.value;
   const prior = settings ? r.previous : r;
-  const chat = prior.view === 'chat' ? prior : null;
+  const draft = prior.view === 'draft' ? prior.draft : null;
+  const chat = draft ? { id: `draft-${prior.project.id}` } : prior.view === 'chat' ? prior : null;
   const focused = !settings && chat && !narrow && ui.chatFocus.value;
-  const inspector = !settings && chat && !focused && ui.inspectorOpen.value;
+  const inspector = !settings && chat && !draft && !focused && ui.inspectorOpen.value;
   const close = () => toggleInspector(false);
   return html`<div class=${cx('app', narrow && 'mobile-shell', !settings && 'with-rail', focused && 'focus-chat', inspector && ui.review.value === 'diff' && !ui.inspectorMax.value && 'review-dock', ui.sidebarHidden.value && 'no-side', !inspector && 'no-insp', inspector && ui.inspectorMax.value && 'insp-max')}
     style=${{ '--preferred-insp-w': `${ui.inspectorWidth.value}px` }}>
     ${!narrow && html`<${Sidebar} settingsNav=${docked && html`<${SettingsNav} route=${r} />`} />`}
-    ${chat && html`<${ChatView} key=${chat.id} id=${chat.id} focusEvent=${chat.focusEvent} hidden=${settings} mobile=${narrow} />`}
+    ${chat && html`<${ChatView} key=${chat.id} id=${chat.id} draft=${draft} project=${prior.project} focusEvent=${chat.focusEvent} hidden=${settings} mobile=${narrow} />`}
     ${settings ? html`<${SettingsView} route=${r} docked=${docked} />`
       : chat ? null
       : r.view === 'schedules' ? html`<${SchedulesView} />`
@@ -63,7 +64,7 @@ function Shell() {
         : r.view === 'ssh' ? html`<${SshHostsView} />`
           : narrow ? html`<${MobileInbox} />` : html`<${Home} />`}
     ${narrow && html`<${MobileNavigation} route=${r} />`}
-    ${chat && html`<${Inspector} key=${`workspace-${chat.id}`} id=${chat.id} visible=${!!inspector} mobile=${narrow} />`}
+    ${chat && !draft && html`<${Inspector} key=${`workspace-${chat.id}`} id=${chat.id} visible=${!!inspector} mobile=${narrow} />`}
     <div class="scrim" onClick=${close}></div>
     <${CommandPalette} />
     <${AddProjectModal} />
