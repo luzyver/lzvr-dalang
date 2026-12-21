@@ -286,7 +286,7 @@ the server's user (root, if the service runs as root), so share such projects on
 becomes one shared with the users who were admins then, by name. Database connections, SSH hosts and SSH keys that
 were for "Owner and admins" become **Everyone**: set them to **Owner only** if they should not be.
 
-An upload waiting to be attached is private to its uploader and the owner. Once attached, downloading or reusing it
+An upload waiting to be attached is private to its uploader and the owner. Once attached, previewing, downloading or reusing it
 requires access to at least one project it was attached to; current project permissions apply even to the original
 uploader. Upgrades recover these links from chat history and queued prompts. Legacy files with no such record remain
 owner-only; upload them again if another user needs them.

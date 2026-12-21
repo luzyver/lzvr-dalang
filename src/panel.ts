@@ -11,7 +11,7 @@ function folder(sub: string, ext: string, type: string): Record<string, [file: s
     .map((f) => [`/${sub}/${f}`, [`${sub}/${f}`, type]]));
 }
 
-const CSP = "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'";
+const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'";
 /**
  * The code editor's and the SQL editor's pages are the same shell under their own paths, since their CodeMirror and
  * xterm.js write their styles into <style> elements: there inline styles are allowed (inline scripts never), and the

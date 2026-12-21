@@ -1,0 +1,64 @@
+.pv-table {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.pv-table .pv-tools { flex: none; align-items: center; color: var(--text-dim); white-space: nowrap; }
+.pv-table .pv-tools input[type=search] { flex: 0 0 156px; min-height: 30px; padding: 4px 8px; color: var(--text); }
+.pv-table-status { margin: auto; color: var(--text-dim); }
+.pv-table-tabs { display: flex; flex: none; gap: 4px; padding: 6px; overflow-x: auto; border-top: 1px solid var(--line); }
+.pv-table-tabs button { flex: none; white-space: nowrap; }
+.pv-table-tabs button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); }
+.pv-table-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; isolation: isolate; overflow-anchor: none; }
+.pv-table-scroll:focus-visible, .pv-table [role=columnheader] button:focus-visible { outline-offset: -2px; }
+.pv-table [role=table] { position: relative; }
+.pv-table [role=row] { position: absolute; left: 0; width: 100%; height: 30px; }
+.pv-table [role=row] > div {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  display: block;
+  padding: 0 9px;
+  line-height: 29px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.pv-table [role=row].pv-table-head { position: sticky; top: 0; z-index: 2; }
+.pv-table [role=row] > [role=rowheader], .pv-table [role=columnheader] {
+  text-align: center;
+  background: var(--surface-3);
+  color: var(--text-dim);
+  font-weight: 550;
+}
+.pv-table [role=row] > [role=rowheader] { position: sticky; left: 0; width: 68px; z-index: 1; }
+.pv-table [role=row] > [role=columnheader] { padding: 0; }
+.pv-table [role=columnheader] button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0 9px;
+  gap: 6px;
+  color: var(--text);
+}
+.pv-table [role=columnheader] button span { overflow: hidden; text-overflow: ellipsis; }
+.pv-table [role=columnheader] button:hover { background: var(--hover); }
+.pv-table [role=row]:hover > [role=cell] { background: var(--surface-2); }
+.pv-table [role=columnheader][aria-sort] button, .pv-table [role=row] > .pv-table-hit {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}

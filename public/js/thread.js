@@ -1,5 +1,5 @@
 // Rendering a chat's thread: prompts, answers, foldable groups of tool steps, notes and what is running now.
-import { Skeleton, useNear } from './loading.js';
+import { Skeleton } from './loading.js';
 import { Component } from '../vendor/preact.js';
 import { useEffect, useRef, useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
@@ -7,7 +7,9 @@ import { Icon, Menu, MenuItem, Modal, Seg, BusyDots } from './ui.js';
 import { Markdown } from './markdown.js';
 import { DiffPath, DiffView, diffStats } from './diff.js';
 import { copyText } from './code.js';
-import { downloadFile, fetchBlob } from './api.js';
+import { PreviewButton } from './media.js';
+import { previewType } from './preview-type.js';
+import { downloadFile } from './api.js';
 import { toast } from './store.js';
 import { clock, duration, plural, tokens, usageTitle } from './format.js';
 import { fullStep } from './stream.js';
@@ -373,39 +375,10 @@ export class Turn extends Component {
   }
 }
 
-const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
-
-/** A file sent with a prompt: images as a thumbnail that opens larger, anything else as a chip that downloads it. */
 function Attachment({ path }) {
   const [dir, name] = path.split(/[\\/]/).slice(-2);
   const url = `/api/uploads/${encodeURIComponent(dir)}/${encodeURIComponent(name)}`;
-  const image = IMAGE.test(name);
-  const [preview, near] = useNear();
-  const [src, setSrc] = useState(null);
-  const [failed, setFailed] = useState(false);
-  const [actual, setActual] = useState(false);
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!image || !near) return;
-    let objectUrl = null;
-    let live = true;
-    fetchBlob(url).then((blob) => { objectUrl = URL.createObjectURL(blob); if (live) setSrc(objectUrl); else URL.revokeObjectURL(objectUrl); })
-      .catch(() => live && setFailed(true));
-    return () => { live = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [url, near]);
+  if (previewType(name)) return html`<${PreviewButton} attachment href=${url} filename=${name} />`;
   const download = () => downloadFile(url, name).catch((e) => toast(e.message, 'err'));
-  if (image && !failed) {
-    return html`<button ref=${preview} class="msg-thumb" disabled=${!src} title=${name} aria-label=${`Open ${name}`} onClick=${() => { setActual(false); setOpen(true); }}>
-        ${src ? html`<img src=${src} alt=${name} />` : html`<${Skeleton} kind="media" label="Loading image" />`}
-      </button>
-      <${Modal} open=${open} label=${name} class="image-modal" onClose=${() => setOpen(false)}>
-        <div class="image-modal-bar"><span class="chip-text" title=${name}>${name}</span>
-          <button class="icon-btn" aria-label=${actual ? 'Fit image' : 'Actual size'} title=${actual ? 'Fit image' : 'Actual size'}
-            onClick=${() => setActual(!actual)}><${Icon} name=${actual ? 'minimize-2' : 'maximize-2'} /></button>
-          <button class="icon-btn" aria-label="Download" title="Download" onClick=${download}><${Icon} name="arrow-down-to-line" /></button>
-          <button class="icon-btn" aria-label="Close" onClick=${() => setOpen(false)}><${Icon} name="x" /></button></div>
-        <div class=${cx('image-stage', actual && 'actual')} tabindex=${actual ? 0 : -1}><img src=${src} alt=${name} /></div>
-      <//>`;
-  }
   return html`<button class="chip msg-file" title=${`Download ${name}`} onClick=${download}><${Icon} name="paperclip" /><span class="chip-text">${name}</span></button>`;
 }

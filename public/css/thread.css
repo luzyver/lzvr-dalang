@@ -54,13 +54,6 @@
 .msg-thumb:hover { border-color: var(--text-faint); }
 .msg .chip.msg-file { height: 26px; padding: 0 10px; gap: 5px; font-family: inherit; font-size: 12.5px; font-weight: 500; line-height: normal; letter-spacing: 0; text-transform: none; border: 1px solid var(--line); border-radius: 99px; background: var(--surface); color: var(--text); cursor: pointer; }
 .msg .chip.msg-file:hover { background: var(--hover); }
-dialog.image-modal { display: none; flex-direction: column; width: fit-content; min-width: min(380px, calc(100vw - 24px)); }
-dialog.image-modal[open] { display: flex; }
-.image-stage { display: flex; overflow: auto; overscroll-behavior: contain; min-height: 0; background: var(--bg-side); }
-.image-stage img { display: block; margin: auto; flex: none; max-width: calc(100vw - 26px); max-height: calc(100dvh - 100px); object-fit: contain; }
-.image-stage.actual img { max-width: none; max-height: none; }
-.image-modal-bar { display: flex; flex: none; align-items: center; gap: 6px; padding: 12px 12px 12px 18px; border-bottom: 1px solid var(--popup-edge); font-size: var(--fs-sm); font-weight: 540; }
-.image-modal-bar .chip-text { flex: 1; min-width: 0; }
 .msg-meta { font-size: 12.5px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .msg-author { color: var(--text-dim); }
 .msg.agent { min-width: 0; font-size: 15.5px; line-height: 1.65; overflow-wrap: anywhere; }
@@ -116,7 +109,9 @@ dialog.image-modal[open] { display: flex; }
 .md h3, .md h4, .md h5, .md h6 { margin: 20px 0 8px; line-height: 1.3; letter-spacing: -.01em; }
 .md h3 { font-size: 17px; } .md h4 { font-size: 15.5px; } .md h5, .md h6 { font-size: 14.5px; }
 .md blockquote { margin: 0 0 12px; padding: 2px 14px; border-left: 3px solid var(--line-strong); color: var(--text-dim); }
-.md a.file-open { margin-left: 6px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 5px; font-size: .85em; text-decoration: none; white-space: nowrap; }
+.md .file-open { margin-left: 6px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 5px; font-size: .85em; text-decoration: none; white-space: nowrap; }
+.md button.file-open { background: transparent; color: var(--accent-text); cursor: pointer; font-family: inherit; }
+.md button.file-open:hover { background: var(--hover); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 .md .table-wrap { margin: 0 0 12px; }
 .md :not(pre) > code { background: var(--surface-3); border: 1px solid var(--line); border-radius: 5px; padding: .5px 5px; }

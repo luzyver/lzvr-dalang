@@ -4,7 +4,7 @@
 // D:\state\x.pdf and D:/state/x.pdf.
 const WINDOWS_PATH = /^[A-Za-z]:[\\/]/;
 
-export const INLINE = /`([^`]+)`|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])|\[([^\]]+)\]\((https?:\/\/[^\s)]+|sandbox:[^\s)]+|<(?:sandbox:|\/|[A-Za-z]:[\\/])[^>]+>|\/[^\s)]+|[A-Za-z]:[\\/][^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+export const INLINE = /`([^`]+)`|\*\*(.+?)\*\*|(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])|\[([^\]]+)\]\((https?:\/\/[^\s)]+|sandbox:[^\r\n)]+|<(?:sandbox:|\/|[A-Za-z]:[\\/])[^>]+>|\/[^\r\n)]+|[A-Za-z]:[\\/][^\r\n)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
 
 const OWN_DOWNLOAD = /^\/api\/conversations\/[^/]+\/files\/download$/;
 
