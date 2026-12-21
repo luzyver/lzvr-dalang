@@ -82,6 +82,7 @@ describe('panel', () => {
     const { app } = setupApp();
     const h = (await app.inject({ url: '/' })).headers;
     expect(h['content-security-policy']).toContain("default-src 'self'");
+    expect(h['content-security-policy']).toContain("media-src 'self' blob:;");
     expect(h['content-security-policy']).not.toContain('unsafe-inline');
     expect(h['x-frame-options']).toBe('DENY');
     // The code editor's page alone lets CodeMirror and xterm.js write <style> elements; scripts stay locked down.

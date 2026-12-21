@@ -54,6 +54,8 @@ For a server, follow the [VM](docs/setup.md#install-on-the-vm-no-docker) or [Doc
   upload an icon, share access or adjust the sandbox.
 - **Follow a run.** Inspect commands, edits and replies as they arrive. Queue another prompt, attach a file
   or schedule a recurring task. On mobile, open Approvals or Workspace while keeping your chat draft.
+- **Preview media.** Select an image, video or audio attachment in chat, or choose **View** beside a file
+  link in a reply. You can still download the file if your browser cannot play it.
 - **Review and publish.** Open **Review changes** to inspect a diff. Select the branch in Workspace to open
   Git, choose files or hunks, commit, push or create a merge request. The code editor and terminal use the
   chat's working directory.

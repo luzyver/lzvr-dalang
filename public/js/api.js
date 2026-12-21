@@ -54,8 +54,8 @@ export async function publicApi(path, body) {
 }
 
 /** A file from the API as a Blob: an <img> or a link cannot send the bearer token itself. */
-export async function fetchBlob(path) {
-  const res = await sessionFetch(path);
+export async function fetchBlob(path, signal) {
+  const res = await sessionFetch(path, { signal });
   if (res.status === 401) throw new Unauthorized();
   if (!res.ok) {
     let message = res.statusText;

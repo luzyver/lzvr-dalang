@@ -30,6 +30,16 @@ describe('links in an answer', () => {
     expect(render('[laporan](/data/state/chat-files/c1/laporan.html).')).toBe('<laporan|download><Open|file-open>.');
   });
 
+  it('offers View alongside downloads only for local, supported media', () => {
+    for (const name of ['photo.PNG', 'demo.mp4', 'clip.webm', 'song.mp3', 'voice.wav']) {
+      expect(render(`[file](/tmp/${name})`)).toBe('<file|download>View');
+    }
+    const url = 'https://dalang.test/api/conversations/c1/files/download?path=demo.mp4';
+    expect(render(url)).toBe(`<${url}|download>View`);
+    expect(render('[file](/tmp/page.svg)')).toBe('<file|download>');
+    expect(render('[file](https://example.org/demo.mp4)')).toBe('<file|external>');
+  });
+
   it('keeps a web link a link and leaves any other target as written', () => {
     expect(render('[situs](https://example.com/a.html)')).toBe('<situs|external>');
     expect(render('[c](data.xlsx)')).toBe('[c](data.xlsx)');

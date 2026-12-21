@@ -4,6 +4,7 @@ import { html } from './lib.js';
 import { CodeBlock } from './code.js';
 import { downloadFile, openPage } from './api.js';
 import { toast } from './store.js';
+import { MediaButton, mediaType } from './media.js';
 import { INLINE, localDownload, ownDownload } from './file-link.js';
 
 function inline(text, conversationId) {
@@ -14,8 +15,10 @@ function inline(text, conversationId) {
     if (m[1] != null) out.push(html`<code>${m[1]}</code>`);
     else if (m[2] != null) out.push(html`<strong>${inline(m[2], conversationId)}</strong>`);
     else if (m[3] != null) out.push(html`<em>${inline(m[3])}</em>`);
-    else if (m[4] != null) {
-      const file = localDownload(m[5], conversationId);
+    else {
+      const label = m[4] ?? m[6];
+      const target = m[5] ?? m[6];
+      const file = m[4] != null ? localDownload(target, conversationId) : ownDownload(target);
       if (file) {
         out.push(html`<a href=${file.href} download=${file.filename} onClick=${(event) => {
           event.preventDefault();
@@ -23,22 +26,15 @@ function inline(text, conversationId) {
             console.error('File download failed:', error);
             toast(`Could not download file: ${error.message}`, 'err');
           });
-        }}>${m[4]}</a>`);
+        }}>${label}</a>`);
         if (file.view) out.push(html`<a class="file-open" href="#" title="Open as a page in a new tab" onClick=${(event) => {
           event.preventDefault();
           void openPage(file.view.url, file.view.path).catch((error) => toast(`Could not open file: ${error.message}`, 'err'));
         }}>Open</a>`);
+        if (mediaType(file.filename)) out.push(html`<${MediaButton} key=${file.href + ':' + m.index} ...${file}>View<//>`);
       }
-      else if (/^https?:\/\//i.test(m[5])) out.push(html`<a href=${m[5]} target="_blank" rel="noopener noreferrer">${m[4]}</a>`);
+      else if (/^https?:\/\//i.test(target)) out.push(html`<a href=${target} target="_blank" rel="noopener noreferrer">${label}</a>`);
       else out.push(m[0]);
-    }
-    else {
-      const file = ownDownload(m[6]);
-      if (file) out.push(html`<a href=${file.href} download=${file.filename} onClick=${(event) => {
-        event.preventDefault();
-        void downloadFile(file.href, file.filename).catch((error) => toast(`Could not download file: ${error.message}`, 'err'));
-      }}>${m[6]}</a>`);
-      else out.push(html`<a href=${m[6]} target="_blank" rel="noopener noreferrer">${m[6]}</a>`);
     }
     last = m.index + m[0].length;
   }
