@@ -353,7 +353,10 @@ up HTTPS. Panel users other than the owner get their own setup there instead (se
   resolve the real host (see below). Removing an alias deletes only its own block (and that marker); the rest of the
   file, wildcard blocks and other comments included, stays as it is.
 - **GitHub / GitLab**: signs `gh` / `glab` in with a personal access token (passed on stdin), or for GitHub with the
-  browser sign-in (one-time code, like adding a Codex account; it asks for `admin:public_key` too). **Add id_ed25519** (one button per key)
+  browser sign-in with a one-time code. GitHub browser sign-in requests `admin:public_key` to upload SSH keys
+  and `workflow` to push changes under `.github/workflows/` over HTTPS. If an existing login lacks `workflow`,
+  sign in again and approve the additional permission. For a classic token, include `workflow` when needed.
+  **Add id_ed25519** (one button per key)
   uploads one of the server's public keys to the signed-in account (`gh ssh-key add` / `glab ssh-key add`).
 - **HTTPS** (remotes like `https://host/owner/repo.git`): "Also use this login for git over HTTPS" (or **Use for HTTPS**)
   makes git ask the CLI for the password: `gh auth setup-git` for GitHub, and for GitLab a

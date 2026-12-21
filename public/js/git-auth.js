@@ -11,7 +11,7 @@ import { copyText } from './code.js';
 const FORGE = {
   github: {
     label: 'GitHub', cli: 'gh', host: 'github.com',
-    tokenHint: 'Classic token with repo, read:org and gist (plus admin:public_key to upload SSH keys).',
+    tokenHint: 'Classic token with repo, read:org and gist. Add workflow to push workflow changes and admin:public_key to upload SSH keys.',
   },
   gitlab: {
     label: 'GitLab', cli: 'glab', host: 'gitlab.com',
@@ -218,7 +218,7 @@ function WebLogin({ host, https, onDone }) {
   if (!pending) {
     return html`<div class="git-alt">
       <${AsyncButton} class="btn sm" icon="external-link" onClick=${start} disabled=${!host.trim()}>Sign in with browser<//>
-      <span class="dim small">Approve a one-time code on github.com instead of pasting a token.</span>
+      <span class="dim small">Approve a one-time code on GitHub. Dalang also requests permission to upload SSH keys and update GitHub Actions workflows.</span>
       ${login?.status === 'failed' && html`<div class="form-error">Failed: ${login.error || 'unknown error'}</div>`}
     </div>`;
   }
