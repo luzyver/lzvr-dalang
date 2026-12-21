@@ -52,12 +52,21 @@
 .chat-index, .project-chats { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .chat-index { padding: env(safe-area-inset-top) 14px max(14px, env(safe-area-inset-bottom)); }
 .index-head { display: flex; align-items: center; height: 76px; gap: 3px; flex: none; }
-.project-title {
+.project-title, .index-head .project-switcher {
   flex: 1; min-width: 0; margin: 0; padding: 4px 6px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 20px; font-weight: 630; letter-spacing: -.03em;
 }
-.new-chat-menu .menu-pop { width: min(282px, calc(100vw - 16px)); }
+.menu.project-switcher { flex: 1; min-width: 0; padding: 0; overflow: visible; white-space: normal; }
+.project-switcher > button {
+  display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 5px 6px; border: 0;
+  background: none; border-radius: var(--r-md); font: inherit; letter-spacing: inherit;
+}
+.project-switcher > button:hover { background: var(--hover); }
+.project-switcher > button > span:not(.i) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-switcher > button > .i { order: 1; flex: none; width: 15px; height: 15px; color: var(--text-dim); }
+.project-switcher .menu-item[aria-current] { color: var(--accent-text); background: var(--accent-soft); }
+.project-switcher .menu-pop, .new-chat-menu .menu-pop { width: min(282px, calc(100vw - 16px)); }
 .menu-item .project-mark { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 8px; font-size: 11px; }
 .menu-item:has(.project-mark) { padding: 7px 11px 7px 8px; }
 .menu-item .project-mark + span { flex: 1; }
@@ -165,7 +174,7 @@
 @media (max-width: 900px) {
   .chat-index { padding-inline: 8px; }
   .index-head { height: 62px; }
-  .project-title { font-size: 17px; }
+  .project-title, .index-head .project-switcher { font-size: 17px; }
   .chat .chat-time, .chat .chat-branch { display: none; }
 }
 
