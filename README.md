@@ -48,7 +48,9 @@ For a server, follow the [VM](docs/setup.md#install-on-the-vm-no-docker) or [Doc
 ## Working with a chat
 
 - **Find the next task.** Home shows running chats, unread replies and pending approvals across projects.
-  Drag projects to reorder the sidebar. Open [Project settings](docs/setup.md#users) to change the name,
+  Select the project name above the chat list to switch projects on desktop or mobile. The menu follows
+  the sidebar order and marks the current project with a check. Drag projects in the sidebar to reorder them.
+  Open [Project settings](docs/setup.md#users) to change the name,
   upload an icon, share access or adjust the sandbox.
 - **Follow a run.** Inspect commands, edits and replies as they arrive. Queue another prompt, attach a file
   or schedule a recurring task. On mobile, open Approvals or Workspace while keeping your chat draft.

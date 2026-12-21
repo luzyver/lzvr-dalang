@@ -177,12 +177,20 @@ function StatusList() {
     ${!attention.length && !running.length && !rest.length && html`<div class="side-empty">No chats yet.</div>`}`;
 }
 
-function ProjectOption({ project, onClick }) {
-  return html`<button type="button" role="menuitem" class="menu-item" title=${project.path}
+function ProjectOption({ project, onClick, current }) {
+  return html`<button type="button" role="menuitem" class="menu-item" title=${project.path} aria-current=${current || undefined}
     onClick=${onClick}>
     <span class=${projectMark(project.id)} aria-hidden="true">${projectGlyph(project)}</span>
     <span>${project.name}</span>
+    ${current && html`<${Icon} name="check" />`}
   </button>`;
+}
+
+function ProjectSwitcher({ project, onSelect }) {
+  return html`<${Menu} icon="chevron-down" text=${project.name} label="Switch project" align="start" class="project-switcher">
+    ${railProjects.value.map(p => html`<${ProjectOption} key=${p.id} project=${p} current=${p.id === project.id}
+      onClick=${() => onSelect(p.id)} />`)}
+  <//>`;
 }
 
 /** Start a chat: straight away with one project, otherwise pick the project from a menu. */
@@ -266,18 +274,19 @@ function ProjectList({ project, query }) {
     ${!groups.length && html`<p class="side-empty">${query ? 'No matching chats.' : 'No active chats. Start a new chat or check the archive.'}</p>`}`;
 }
 
-export function ChatList({ project, mobile = false }) {
+export function ChatList({ project, mobile = false, onSelect }) {
   const [query, setQuery] = useState(null);
   const search = useRef(null);
   const input = useRef(null);
   const scope = project ? 'project chats' : 'archived chats';
   const action = query === null ? `Search ${scope}` : 'Close search';
   const closeSearch = () => { setQuery(null); search.current?.focus(); };
+  useEffect(() => { setQuery(null); }, [project?.id]);
   useEffect(() => { if (query === '') input.current?.focus(); }, [query]);
   return html`<div class="project-chats">
     <div class=${cx('side-actions', mobile && project && 'picker-title')}>
       ${query === null ? (mobile && project
-        ? html`<strong>${project.name}</strong>
+        ? html`<${ProjectSwitcher} project=${project} onSelect=${onSelect} />
           <${ProjectMenu} p=${project} />
           <button class="icon-btn" aria-label="New chat" onClick=${newChat(project)}><${Icon} name="square-pen" /></button>`
         : html`<${NewChat} project=${project} />`)
@@ -288,7 +297,7 @@ export function ChatList({ project, mobile = false }) {
         <${Icon} name=${query === null ? 'search' : 'x'} />
       </button>
     </div>
-    <div class="side-section">
+    <div class="side-section" key=${project?.id || 'archive'}>
       ${project ? html`<${ProjectList} project=${project} query=${query || ''} />` : html`<${ArchiveList} query=${query || ''} />`}
     </div>
   </div>`;
@@ -323,7 +332,8 @@ export function Sidebar({ settingsNav }) {
     <${Rail} selected=${selected?.id} browse=${browse} />
     <div class="chat-index">
       <div class="index-head">
-        <h2 class="project-title" title=${title}>${title}</h2>
+        ${selected ? html`<${ProjectSwitcher} project=${project} onSelect=${selectProject} />`
+          : html`<h2 class="project-title" title=${title}>${title}</h2>`}
         ${by === 'archive' && html`<span class="archive-count">${plural(chatLists.value.archived.length, 'chat')}</span>`}
         ${selected && html`<span class="project-meta">
           <${Tag} ...${SANDBOX_TAGS[project.sandbox]} />

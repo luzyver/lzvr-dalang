@@ -48,7 +48,7 @@
 .mobile-copy { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .mobile-copy strong { font-weight: 590; font-size: 15px; letter-spacing: -.015em; }
 .mobile-copy strong, .mobile-status > span:last-child, .mobile-title label > span:first-child,
-.picker-title strong, .picker-project > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.picker-project > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mobile-status, .mobile-time { font-size: 13px; color: var(--text-dim); }
 .mobile-status { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .mobile-status.warn { color: var(--warn); }
@@ -117,7 +117,7 @@ dialog.modal.mobile-sheet {
 .picker-project[aria-pressed=true] .project-mark { outline: 2px solid var(--accent-text); outline-offset: 3px; }
 .picker-project.dragging { z-index: 1; scale: 1.05; }
 .picker-title { gap: 2px; padding-left: 5px; font-size: 16px; }
-.picker-title strong { flex: 1; }
+.picker-title .project-switcher > button { min-height: 42px; font-weight: 650; }
 .picker-title .search-trigger { width: 42px; height: 42px; border: none; background: none; }
 .mobile-picker .project-chats { min-height: 0; }
 .mobile-picker .side-actions { margin: 0 5px 8px; }

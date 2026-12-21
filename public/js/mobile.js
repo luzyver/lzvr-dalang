@@ -98,7 +98,7 @@ function ChatPicker({ show, close, archive }) {
     ${project && html`<${ProjectButtons} horizontal selected=${project.id} browse=${(_, next) => setId(next)} />`}
     ${projectPhase.value === 'error' ? html`<button class="btn" onClick=${guarded(loadProjects)}>Retry loading chats</button>`
       : projectPhase.value !== 'ready' ? html`<${Skeleton} kind="index" rows=${5} label="Loading chats" />`
-      : project || archive ? html`<${ChatList} mobile key=${project?.id || 'archive'} project=${project} />`
+      : project || archive ? html`<${ChatList} mobile onSelect=${setId} project=${project} />`
       : html`<button class="btn" onClick=${addProject}>Add project</button>`}
     <${Action} icon="inbox" label="All projects" action="home" onClick=${() => { close(); goHome(); }} />
     <${Action} icon="ellipsis" label="More tools" onClick=${() => show('more')} />
