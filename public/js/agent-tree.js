@@ -5,15 +5,15 @@ import { useState } from '../vendor/preact-hooks.js';
 import { html, cx } from './lib.js';
 import { api } from './api.js';
 import { confirmDialog, Icon } from './ui.js';
-import { goHome, guarded, loadProjects, openChat } from './store.js';
-import { ago, isUnread, waitingIn } from './inbox.js';
+import { goHome, guarded, loadProjects, openChat, route, ui } from './store.js';
+import { ago, isUnread, railProject, waitingIn } from './inbox.js';
 import { descendants, family, rootOf } from './chat-family.js';
 import { TurnsSection } from './agent-turns.js';
 
 export { descendants, rootOf };
 
 /** Delete a chat after asking (its worktree, if it has one, and its sub-agents go too); from the open one, go home. */
-export const removeChat = (c, active) => guarded(async () => {
+export const removeChat = (c) => guarded(async () => {
   const under = descendants(c.id);
   const worktrees = [c, ...under].filter((x) => x.worktree).length;
   const agents = under.length ? ` Its ${under.length === 1 ? 'sub-agent is' : `${under.length} sub-agents are`} deleted with it.` : '';
@@ -26,7 +26,11 @@ export const removeChat = (c, active) => guarded(async () => {
     danger: true,
   })) return;
   await api(`/api/conversations/${c.id}`, { method: 'DELETE' });
-  if (active) goHome();
+  const current = route.peek();
+  if (current.view === 'chat' && (current.id === c.id || under.some((agent) => agent.id === current.id))) {
+    ui.railId.value = railProject.peek()?.id ?? null;
+    goHome();
+  }
   await loadProjects();
 });
 
@@ -74,7 +78,7 @@ function AgentNode({ c, depth, current, rootProject, folded, toggle }) {
         </span>
       </a>
       ${depth > 0 && html`<button class="icon-btn sm row-action" aria-label=${`Delete chat ${title}`} title="Delete chat"
-        onClick=${removeChat(c, active)}><${Icon} name="trash-2" /></button>`}
+        onClick=${removeChat(c)}><${Icon} name="trash-2" /></button>`}
     </div>
     ${children.length > 0 && open && html`<ul class="agent-kids" role="group">
       ${children.map((k) => html`<${AgentNode} key=${k.id} c=${k} depth=${depth + 1} current=${current} rootProject=${rootProject} folded=${folded} toggle=${toggle} />`)}

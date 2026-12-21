@@ -1,8 +1,8 @@
 // Chats across projects by what they need from a person: waiting on an approval, failed, finished with an answer not
 // read yet, running, or nothing for a while (archived). The sidebar's lists and the overview on Home read these.
 import { computed } from '../vendor/signals.js';
-import { approvals, personalApprovals, dbApprovals, now, isPinned, railProjects, ui, route, seen, sshApprovals } from './store.js';
-import { descendants, family, isTop, rootOf } from './chat-family.js';
+import { approvals, personalApprovals, dbApprovals, now, isPinned, railProjects, route, seen, sshApprovals } from './store.js';
+import { descendants, family, isTop } from './chat-family.js';
 import { toDate } from './format.js';
 
 /** How long a chat (with its agents) stays idle before it moves to the archive. */
@@ -117,12 +117,7 @@ export function archiveGroups(query = '') {
   return [...groups.values()].filter((group) => group.rows.length);
 }
 
-/** A project switch only changes the list. Opening a chat follows its top-level parent. */
-export const railProject = computed(() => {
-  const r = route.value.view === 'settings' ? route.value.previous : route.value;
-  return railProjects.value.find((p) => p.id === ui.railId.value)
-    ?? (r.view === 'chat' ? rootOf(r.id)?.project : null) ?? railProjects.value[0];
-});
+export { railProject } from './store.js';
 
 /** Group by local calendar date, using activity across the whole chat family. */
 export function projectGroups(id, query = '') {

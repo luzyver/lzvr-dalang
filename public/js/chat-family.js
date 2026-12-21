@@ -1,7 +1,10 @@
 // Which chat runs under which, across projects: a sub-agent may be started in another project than the chat that
 // started it. The sidebar, the status lists and the Agents tab all read this one index.
-import { computed } from '../vendor/signals.js';
-import { convs, projects } from './store.js';
+import { computed, signal } from '../vendor/signals.js';
+
+export const projects = signal([]);
+/** project id -> its chats */
+export const convs = signal(new Map());
 
 /** Every chat the panel has, by id with its project, and each chat's own sub-chats. */
 export const family = computed(() => {
