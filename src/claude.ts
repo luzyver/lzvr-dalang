@@ -81,6 +81,24 @@ function fileDiff(file: string, result: unknown): FileDiff {
  * (thread.started, item.*, turn.completed / turn.failed).
  */
 export class ClaudeEvents {
+  private readonly mcpServers: string[];
+
+  constructor(servers: readonly string[] = []) {
+    // Both server and tool names can contain "__". Prefer the longest configured prefix.
+    this.mcpServers = [...servers].sort((a, b) => b.length - a.length);
+  }
+
+  private mcpTool(name: string) {
+    if (!name.startsWith('mcp__')) return;
+    const qualified = name.slice('mcp__'.length);
+    const server = this.mcpServers.find((s) => qualified.startsWith(s + '__'))
+      ?? qualified.split('__', 1)[0];
+    if (!server) return;
+    const tool = qualified.slice(server.length + 2);
+    if (tool) return { server, tool };
+  }
+
+  private mcpCalls = new Map<string, { server: string; tool: string; arguments: Record<string, unknown> }>();
   private commands = new Map<string, string>(); // Bash tool_use id -> command, until its result arrives
   private edits = new Map<string, string>(); // file tool_use id -> path, until its result (with the patch) arrives
   private started = false;
@@ -192,7 +210,12 @@ export class ClaudeEvents {
       else if (b.type === 'tool_use') {
         this.answered = false;
         const name = b.name ?? 'tool';
-        if (name === 'Bash' && b.id) {
+        const mcp = this.mcpTool(name);
+        if (mcp && b.id) {
+          const call = { ...mcp, arguments: b.input ?? {} };
+          this.mcpCalls.set(b.id, call);
+          out.push({ type: 'item.started', item: { id: b.id, type: 'mcp_tool_call', ...call, status: 'in_progress' } });
+        } else if (name === 'Bash' && b.id) {
           const command = String(b.input?.command ?? '');
           this.commands.set(b.id, command);
           out.push({ type: 'item.started', item: { id: b.id, type: 'command_execution', command, status: 'in_progress' } });
@@ -209,13 +232,30 @@ export class ClaudeEvents {
   private toolResults(ev: CodexEvent): CodexEvent[] {
     const out: CodexEvent[] = [];
     for (const b of this.blocks(ev)) {
-      if (b.type === 'tool_result' && b.tool_use_id && this.edits.has(b.tool_use_id)) {
+      if (b.type !== 'tool_result' || !b.tool_use_id) continue;
+      const call = this.mcpCalls.get(b.tool_use_id);
+      if (call) {
+        this.mcpCalls.delete(b.tool_use_id);
+        const item = { id: b.tool_use_id, type: 'mcp_tool_call', ...call };
+        if (b.is_error) {
+          const error = { message: asText(b.content) || 'MCP tool call failed' };
+          out.push({ type: 'item.completed', item: { ...item, status: 'failed', error } });
+        } else {
+          // The panel shows non-text blocks by type only. Avoid storing binary payloads.
+          const content = Array.isArray(b.content)
+            ? b.content.map((c: Block) => c?.type === 'text' ? { type: 'text', text: c.text } : { type: c?.type })
+            : [{ type: 'text', text: asText(b.content) }];
+          out.push({ type: 'item.completed', item: { ...item, status: 'completed', result: { content } } });
+        }
+        continue;
+      }
+      if (this.edits.has(b.tool_use_id)) {
         const edit = this.edits.get(b.tool_use_id)!;
         this.edits.delete(b.tool_use_id);
         if (!b.is_error) out.push({ type: 'item.completed', item: { type: 'file_change', changes: [fileDiff(edit, ev.tool_use_result)] } });
         continue;
       }
-      if (b.type !== 'tool_result' || !b.tool_use_id || !this.commands.has(b.tool_use_id)) continue;
+      if (!this.commands.has(b.tool_use_id)) continue;
       const command = this.commands.get(b.tool_use_id)!;
       this.commands.delete(b.tool_use_id);
       // Claude Code reports no exit code, only whether the tool errored.
@@ -232,7 +272,9 @@ const resumesTurn = (ev: CodexEvent) => ev.type === 'assistant' || ev.type === '
   || ev.type === 'tool_progress' || (ev.type === 'system' && (ev.status === 'compacting' || ev.subtype === 'compact_boundary'));
 
 export async function* runClaudeTurn(o: ClaudeTurnOpts): AsyncGenerator<CodexEvent> {
-  const events = new ClaudeEvents();
+  const servers = Object.keys(o.mcpServers ?? {});
+  if (o.mcpUrl) servers.push('dalang');
+  const events = new ClaudeEvents(servers);
   // Claude can emit a successful result before the first command. Stream work immediately, but only
   // publish the last unsuperseded result once the process exits or its exit grace runs out.
   let result: CodexEvent | undefined;

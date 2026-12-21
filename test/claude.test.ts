@@ -63,6 +63,48 @@ describe('ClaudeEvents', () => {
     expect(ev[4]).toMatchObject({ usage: { input_tokens: 3, output_tokens: 4 } });
   });
 
+  it('matches the longest configured MCP server and preserves separators in tool names', () => {
+    const c = new ClaudeEvents(['my', 'my__server']);
+    const started = c.map(assistant(
+      { type: 'tool_use', id: 'a', name: 'mcp__my__server__query' },
+      { type: 'tool_use', id: 'b', name: 'mcp__my__server__query__all' },
+    ));
+    expect(started).toMatchObject([
+      { item: { server: 'my__server', tool: 'query' } },
+      { item: { server: 'my__server', tool: 'query__all' } },
+    ]);
+    expect(c.map({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }] } }))
+      .toMatchObject([{ type: 'item.completed', item: { server: 'my__server', tool: 'query' } }]);
+  });
+
+  it('pairs concurrent MCP results by ID and reports failures only once', () => {
+    const input = { sql: 'select 1' };
+    const query = { type: 'mcp_tool_call', id: 'a', server: 'dalang', tool: 'db_query', arguments: input };
+    const list = { type: 'mcp_tool_call', id: 'b', server: 'other-server', tool: 'list', arguments: {} };
+    const failure = { type: 'tool_result', tool_use_id: 'b', is_error: true, content: [{ type: 'text', text: 'denied' }] };
+    const ev = run([
+      assistant({ type: 'tool_use', id: 'a', name: 'mcp__dalang__db_query', input },
+        { type: 'tool_use', id: 'b', name: 'mcp__other-server__list', input: {} }),
+      { type: 'user', message: { content: [failure, { type: 'tool_result', tool_use_id: 'a', content: 'one row' }, failure] } },
+    ]);
+    expect(ev).toMatchObject([
+      { type: 'item.started', item: { ...query, status: 'in_progress' } },
+      { type: 'item.started', item: { ...list, status: 'in_progress' } },
+      { type: 'item.completed', item: { ...list, status: 'failed', error: { message: 'denied' } } },
+      { type: 'item.completed', item: { ...query, status: 'completed', result: { content: [{ type: 'text', text: 'one row' }] } } },
+    ]);
+  });
+
+  it('keeps MCP text blocks and omits binary image data from the thread', () => {
+    const content = [{ type: 'text', text: 'preview' }, { type: 'image', source: { data: 'binary' } }];
+    const ev = run([
+      assistant({ type: 'tool_use', id: 'a', name: 'mcp__example__preview' }),
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content }] } },
+    ]);
+    expect(ev[1]).toMatchObject({ item: { result: { content: [{ type: 'text', text: 'preview' }, { type: 'image' }] } } });
+    expect(JSON.stringify(ev)).not.toContain('binary');
+  });
+
   it('maps edits, other tools and thinking', () => {
     const ev = run([assistant(
       { type: 'thinking', thinking: 'hmm' },

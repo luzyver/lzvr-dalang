@@ -82,6 +82,11 @@ Point an MCP client at `https://<host>/mcp` with the bearer token (Streamable HT
 it claims to be comes from the token, not from anything it sends. A `send_prompt` from an agent into a *different*
 chat is held until you approve it in the panel (or `POST /api/approvals/:id/approve`).
 
+**MCP activity in chat.** While Codex or Claude Code runs an MCP tool, the chat shows **Calling** with the
+server and tool names. Open the response's activity history and select the tool to see its arguments,
+duration and result or error. For Claude Code, Dalang saves text results and shows non-text blocks by
+type, such as `[image]`. Earlier chats retain only the details recorded at the time.
+
 **Sub-agents and their models.** `create_conversation` takes `model`, `effort` and `backend`; `set_model` changes a
 chat's model or effort from its next turn on (its session carries on). `get_conversation` says what the chat runs with
 (`effective_model`, `effective_effort`: its own, else the panel's default; `null` leaves it to the CLI), and
