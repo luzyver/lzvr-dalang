@@ -1,0 +1,49 @@
+.pv-docx {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.pv-docx .pv-tools { flex: none; white-space: nowrap; }
+.pv-docx .pv-tools button { flex: none; }
+.pv-docx .pv-docx-percent { min-width: 5ch; font-variant-numeric: tabular-nums; }
+.pv-docx .pv-tools [aria-pressed=true] { color: var(--accent-text); background: var(--accent-soft); }
+.pv-docx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-3);
+  padding: 14px;
+  scrollbar-gutter: stable;
+}
+.pv-docx-stack { width: max-content; margin-inline: auto; }
+.pv-docx-page {
+  box-sizing: border-box;
+  background: white;
+  color: #111;
+  color-scheme: light;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 14%);
+  font: 11pt/1.15 Calibri, Arial, sans-serif;
+  text-align: start;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  user-select: text;
+  tab-size: 8;
+}
+.pv-docx-page + .pv-docx-page { margin-top: 18px; }
+.pv-docx-measure { visibility: hidden; }
+.pv-docx-block { display: flow-root; }
+.pv-docx-page :is(p,h1,h2,h3,h4,h5,h6) {
+  font: inherit;
+  color: inherit;
+  margin: 0 0 8pt;
+  white-space: pre-wrap;
+}
+.pv-docx-marker { display: inline-block; min-width: 18pt; text-indent: 0; padding-inline-end: 5pt; }
+.pv-docx-page img { max-width: 100%; height: auto; vertical-align: bottom; object-fit: contain; }
+.pv-docx-page table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.pv-docx-page :is(td,th) { border: .75pt solid #999; padding: 2pt 5pt; text-align: inherit; }
+.pv-docx-page :is(td,th) > p { margin: 0; }

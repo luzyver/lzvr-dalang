@@ -66,7 +66,11 @@ export async function fetchBlob(path, signal) {
 }
 
 export async function downloadFile(path, filename) {
-  const url = URL.createObjectURL(await fetchBlob(path));
+  downloadBlob(await fetchBlob(path), filename);
+}
+
+export function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 type VNode = { type: unknown; props: Record<string, unknown> & { children?: unknown } };
-let Markdown: (p: { text: string; conversationId: string }) => VNode;
+let Markdown: (p: { text: string; conversationId: string | false }) => VNode;
 
 beforeAll(async () => {
   // The renderer's imports reach the panel's store, which reads the window as it loads.
@@ -26,12 +26,12 @@ const render = (text: string) => shown(Markdown({ text, conversationId: 'c1' }))
 
 describe('links in an answer', () => {
   it('shows a file link once, as a download, with Open only for an HTML file', () => {
-    expect(render('Ini [data.xlsx](/data/state/chat-files/c1/data.xlsx) ya')).toBe('Ini <data.xlsx|download> ya');
+    expect(render('Ini [data.xlsx](/data/state/chat-files/c1/data.xlsx) ya')).toBe('Ini <data.xlsx|download>View ya');
     expect(render('[laporan](/data/state/chat-files/c1/laporan.html).')).toBe('<laporan|download><Open|file-open>.');
   });
 
   it('offers View alongside downloads only for local, supported media', () => {
-    for (const name of ['photo.PNG', 'demo.mp4', 'clip.webm', 'song.mp3', 'voice.wav']) {
+    for (const name of ['photo.PNG', 'demo.mp4', 'clip.webm', 'song.mp3', 'voice.wav', 'test.PDF', 'x.docx', 'x.xls', 'x.pptx', 'x.csv', 'x.tsv', 'x.zip', 'x.md', 'x.py']) {
       expect(render(`[file](/tmp/${name})`)).toBe('<file|download>View');
     }
     const url = 'https://dalang.test/api/conversations/c1/files/download?path=demo.mp4';
@@ -40,8 +40,24 @@ describe('links in an answer', () => {
     expect(render('[file](https://example.org/demo.mp4)')).toBe('<file|external>');
   });
 
+  it('supports spaces in local file links and leaves active file types download-only', () => {
+    expect(render('[sales](/tmp/Sales Q1.XLSX)')).toBe('<sales|download>View');
+    expect(render('[sales](</tmp/Sales Q1.XLSX>)')).toBe('<sales|download>View');
+    expect(render('[installer](/tmp/run.exe)')).toBe('<installer|download>');
+  });
+
   it('keeps a web link a link and leaves any other target as written', () => {
     expect(render('[situs](https://example.com/a.html)')).toBe('<situs|external>');
     expect(render('[c](data.xlsx)')).toBe('[c](data.xlsx)');
   });
+});
+
+it('skips inline markup in oversized joined preview blocks without changing normal chat', () => {
+  const preview = (text: string) => shown(Markdown({ text, conversationId: false }));
+  const line = '**bold**' + 'a'.repeat(2040);
+  for (const text of [`> ${line}\n> ${line}`, `- ${line}\n  ${line}`]) {
+    expect(preview(text)).toBe(`${line} ${line}`);
+    expect(render(text)).not.toContain('**');
+  }
+  expect(preview('> **bold**\n> more')).toBe('bold more');
 });

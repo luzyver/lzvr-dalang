@@ -7,7 +7,8 @@ import { Icon, Menu, MenuItem, Modal, Seg, BusyDots } from './ui.js';
 import { Markdown } from './markdown.js';
 import { DiffPath, DiffView, diffStats } from './diff.js';
 import { copyText } from './code.js';
-import { MediaButton, mediaType } from './media.js';
+import { PreviewButton } from './media.js';
+import { previewType } from './preview-type.js';
 import { downloadFile } from './api.js';
 import { toast } from './store.js';
 import { clock, duration, plural, tokens, usageTitle } from './format.js';
@@ -377,7 +378,7 @@ export class Turn extends Component {
 function Attachment({ path }) {
   const [dir, name] = path.split(/[\\/]/).slice(-2);
   const url = `/api/uploads/${encodeURIComponent(dir)}/${encodeURIComponent(name)}`;
-  if (mediaType(name)) return html`<${MediaButton} attachment href=${url} filename=${name} />`;
+  if (previewType(name)) return html`<${PreviewButton} attachment href=${url} filename=${name} />`;
   const download = () => downloadFile(url, name).catch((e) => toast(e.message, 'err'));
   return html`<button class="chip msg-file" title=${`Download ${name}`} onClick=${download}><${Icon} name="paperclip" /><span class="chip-text">${name}</span></button>`;
 }

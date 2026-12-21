@@ -40,16 +40,16 @@ const cache = new Map();
  * Highlighted HTML for `code`, or null while highlight.js loads (the caller shows plain text; reading `ready` here
  * re-renders it once loaded), for an unknown language, or for very long input.
  */
-export function highlight(code, lang) {
+export function highlight(code, lang, remember = true) {
   if (!lang || code.length > 20000) return null;
   if (!ready.value) { load(); return null; }
   if (!hljs.getLanguage(lang)) return null;
   const key = `${lang}\n${code}`;
-  let out = cache.get(key);
+  let out = remember ? cache.get(key) : undefined;
   if (out === undefined) {
     try { out = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value; } catch { out = null; }
     if (cache.size > 4000) cache.clear();
-    cache.set(key, out);
+    if (remember) cache.set(key, out);
   }
   return out;
 }

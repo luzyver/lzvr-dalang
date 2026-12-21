@@ -54,16 +54,6 @@
 .msg-thumb:hover { border-color: var(--text-faint); }
 .msg .chip.msg-file { height: 26px; padding: 0 10px; gap: 5px; font-family: inherit; font-size: 12.5px; font-weight: 500; line-height: normal; letter-spacing: 0; text-transform: none; border: 1px solid var(--line); border-radius: 99px; background: var(--surface); color: var(--text); cursor: pointer; }
 .msg .chip.msg-file:hover { background: var(--hover); }
-dialog.image-modal { display: none; flex-direction: column; width: fit-content; min-width: min(380px, calc(100vw - 24px)); }
-dialog.image-modal[open] { display: flex; }
-.image-stage { display: flex; overflow: auto; overscroll-behavior: contain; min-height: 0; background: var(--bg-side); }
-.image-stage img { display: block; margin: auto; flex: none; max-width: calc(100vw - 26px); max-height: calc(100dvh - 100px); object-fit: contain; }
-.image-stage.actual img { max-width: none; max-height: none; }
-.image-stage video { display: block; margin: auto; max-width: 100%; max-height: calc(100dvh - 100px); }
-.image-stage audio { width: 100%; min-width: 0; margin: 20px; }
-.image-stage > span { padding: 24px; margin: auto; font-size: var(--fs-sm); }
-.image-modal-bar { display: flex; flex: none; align-items: center; gap: 6px; padding: 12px 12px 12px 18px; border-bottom: 1px solid var(--popup-edge); font-size: var(--fs-sm); font-weight: 540; }
-.image-modal-bar .chip-text { flex: 1; min-width: 0; }
 .msg-meta { font-size: 12.5px; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .msg-author { color: var(--text-dim); }
 .msg.agent { min-width: 0; font-size: 15.5px; line-height: 1.65; overflow-wrap: anywhere; }

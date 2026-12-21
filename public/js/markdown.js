@@ -4,26 +4,30 @@ import { html } from './lib.js';
 import { CodeBlock } from './code.js';
 import { downloadFile, openPage } from './api.js';
 import { toast } from './store.js';
-import { MediaButton, mediaType } from './media.js';
+import { PreviewButton } from './media.js';
+import { previewType } from './preview-type.js';
 import { INLINE, localDownload, ownDownload } from './file-link.js';
 
+export const PREVIEW_INLINE_LIMIT = 4096;
 function inline(text, conversationId) {
+  // Quotes and wrapped list items may join many individually short lines.
+  if (conversationId === false && text.length >= PREVIEW_INLINE_LIMIT) return [text];
   const out = [];
   let last = 0;
   for (const m of text.matchAll(INLINE)) {
     if (m.index > last) out.push(text.slice(last, m.index));
     if (m[1] != null) out.push(html`<code>${m[1]}</code>`);
     else if (m[2] != null) out.push(html`<strong>${inline(m[2], conversationId)}</strong>`);
-    else if (m[3] != null) out.push(html`<em>${inline(m[3])}</em>`);
+    else if (m[3] != null) out.push(html`<em>${inline(m[3], conversationId)}</em>`);
     else {
       const label = m[4] ?? m[6];
       const target = m[5] ?? m[6];
+      if (conversationId === false) { out.push(label); last = m.index + m[0].length; continue; }
       const file = m[4] != null ? localDownload(target, conversationId) : ownDownload(target);
       if (file) {
         out.push(html`<a href=${file.href} download=${file.filename} onClick=${(event) => {
           event.preventDefault();
           void downloadFile(file.href, file.filename).catch((error) => {
-            console.error('File download failed:', error);
             toast(`Could not download file: ${error.message}`, 'err');
           });
         }}>${label}</a>`);
@@ -31,7 +35,7 @@ function inline(text, conversationId) {
           event.preventDefault();
           void openPage(file.view.url, file.view.path).catch((error) => toast(`Could not open file: ${error.message}`, 'err'));
         }}>Open</a>`);
-        if (mediaType(file.filename)) out.push(html`<${MediaButton} key=${file.href + ':' + m.index} ...${file}>View<//>`);
+        if (previewType(file.filename)) out.push(html`<${PreviewButton} key=${file.href + ':' + m.index} ...${file}>View<//>`);
       }
       else if (/^https?:\/\//i.test(target)) out.push(html`<a href=${target} target="_blank" rel="noopener noreferrer">${label}</a>`);
       else out.push(m[0]);
@@ -58,7 +62,7 @@ export function Markdown({ text, conversationId }) {
       const code = [];
       for (i++; i < lines.length && !lines[i].startsWith('```'); i++) code.push(lines[i]);
       i++;
-      blocks.push(html`<${CodeBlock} code=${code.join('\n')} lang=${m[1].toLowerCase()} />`);
+      blocks.push(html`<${CodeBlock} code=${code.join('\n')} remember=${conversationId !== false} lang=${m[1].toLowerCase()} />`);
     } else if ((m = /^(#{1,6})\s+(.*)/.exec(l))) {
       const Tag = `h${Math.min(m[1].length + 2, 6)}`;
       blocks.push(html`<${Tag}>${inline(m[2], conversationId)}</${Tag}>`); i++;

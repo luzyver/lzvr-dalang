@@ -67,10 +67,13 @@
     "esbuild": "^0.28.2",
     "geist": "^1.10.0",
     "htm": "^3.1.1",
+    "papaparse": "5.7.2",
+    "pdfjs-dist": "6.5.438",
     "preact": "^11.3.0",
     "sql-formatter": "^15.10.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   }
 }
