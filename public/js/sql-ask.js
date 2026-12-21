@@ -63,8 +63,9 @@ export function AskAgent({ context, suggestion, onClose }) {
     // The panel tab opens before the awaits, or the browser counts it as a pop-up.
     const tab = window.open('', '_blank');
     try {
-      const id = chat === 'new' ? (await api(`/api/projects/${project}/conversations`, { method: 'POST', body: {} })).id : chat;
-      await api(`/api/conversations/${id}/prompts`, { method: 'POST', body: { prompt: `${question.trim()}\n\n---\n${context}` } });
+      const target = chat === 'new' ? `projects/${project}` : `conversations/${chat}`;
+      const result = await api(`/api/${target}/prompts`, { method: 'POST', body: { prompt: `${question.trim()}\n\n---\n${context}` } });
+      const id = chat === 'new' ? result.id : chat;
       localStorage.setItem('dalang-sql-ask-project', project);
       if (tab) tab.location.href = `/#c=${encodeURIComponent(id)}`;
       toast('Sent to the agent');

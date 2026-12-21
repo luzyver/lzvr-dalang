@@ -23,6 +23,11 @@ REST: `/api/projects`, `/api/projects/:id/conversations` (body `{"worktree": tru
 `/api/search?q=`, `/api/conversations/:id/schedules`, `/api/schedules` (`/:id`, `/:id/run`, `/preview?cron=`),
 `/api/accounts`, `/api/approvals`, `/api/uploads`, `/api/push/*`.
 
+To create a chat and queue its first message in one transaction, send `POST /api/projects/:id/prompts` with
+`{"prompt":"Review the changes"}`. The prompt must contain non-whitespace text. Optional fields are `backend`,
+`model`, `effort` and `attachments` (an array of uploaded paths). HTTP 202 returns the chat `id` and `queueId`.
+Use `GET /api/projects/:id/chat-defaults` to read the default `backend` without creating a chat.
+
 The project conversation list includes the caller's `pinned` flag. Both operations below return HTTP 204 on success.
 
 | Request | JSON body | Effect |

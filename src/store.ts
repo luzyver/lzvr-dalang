@@ -1065,9 +1065,9 @@ export class Store {
     else this.run('DELETE FROM held_chats WHERE conversation_id=?', convId);
   }
   /** Run synchronous store changes in a single, nestable SQLite transaction. */
-  atomically(fn: () => void): void {
+  atomically<T>(fn: () => T): T {
     this.db.exec('SAVEPOINT atomically');
-    try { fn(); this.db.exec('RELEASE atomically'); } catch (e) { this.db.exec('ROLLBACK TO atomically; RELEASE atomically'); throw e; }
+    try { const result = fn(); this.db.exec('RELEASE atomically'); return result; } catch (e) { this.db.exec('ROLLBACK TO atomically; RELEASE atomically'); throw e; }
   }
 
   /** `fromTurn`: the turn of another chat whose agent sent this prompt (QueueItem.from_turn). */

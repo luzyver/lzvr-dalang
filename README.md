@@ -37,6 +37,9 @@ cp .env.example .env
    Leave `MAILER_URL` empty for token-only sign-in.
 2. Run `npm run dev` and open [127.0.0.1:9876](http://127.0.0.1:9876). Sign in with your token.
 3. Open **Settings → Agent accounts**, connect Codex or Claude Code, then add a project and select **New chat**.
+   The chat appears in the list when you send the first message. Until then, reopening **New chat** in the same
+   project restores your draft and attachments in that tab. Reloading the page or signing out clears them.
+   **New chat in own worktree** creates the chat and its Git worktree immediately.
 
 On Windows, see the [development workflow](CONTRIBUTING.md#development-workflow) for `run.cmd`.
 For a server, follow the [VM](docs/setup.md#install-on-the-vm-no-docker) or [Docker](docs/setup.md#install-with-docker) guide.

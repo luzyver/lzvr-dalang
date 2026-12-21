@@ -103,4 +103,41 @@ describe('unread chats in the panel', () => {
     expect(store.findConv('a').conv.last_at).toBe('2026-10-30 09:20:00');
     expect(store.seen.value.a).toBe('2026-10-30 09:20:00');
   });
+
+  it('accepts the first running status before the sidebar reload and flags a later unseen answer', async () => {
+    const { isUnread } = await import('../public/js/inbox.js' as string);
+    const project = { id: 'p' };
+    store.projects.value = [project];
+    store.convs.value = new Map([['p', []]]);
+    store.seen.value = {};
+    const day = new Date().toISOString().slice(0, 10);
+    const running = { id: 'fresh', status: 'running', last_at: `${day} 09:00:00` };
+    const finished = { ...running, status: 'idle', last_at: `${day} 09:01:00` };
+    let release!: (response: Response) => void;
+    const sidebar = new Promise<Response>(resolve => { release = resolve; });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ backend: 'codex' }))
+      .mockResolvedValueOnce(Response.json({ id: 'fresh' }))
+      .mockReturnValueOnce(sidebar)
+      .mockResolvedValueOnce(Response.json(running))
+      .mockResolvedValueOnce(Response.json([running]))
+      .mockResolvedValueOnce(Response.json(finished)));
+
+    await store.newChat(project)();
+    const sent = store.sendFirstPrompt(store.route.value.draft, 'Hello', []);
+    await vi.waitFor(() => expect(store.route.value.id).toBe('fresh'));
+    view.chat.id.value = 'fresh';
+    view.chat.conv.value = store.findConv('fresh').conv;
+    await view.refreshConv('fresh');
+    expect.soft(view.chat.conv.value).toMatchObject(running);
+    expect.soft(store.findConv('fresh').conv).toMatchObject(running);
+    release(Response.json([project]));
+    await sent;
+    expect.soft(store.seen.value.fresh).toBe(running.last_at);
+
+    store.goHome();
+    view.chat.id.value = null;
+    await view.refreshConv('fresh');
+    expect(isUnread(store.findConv('fresh').conv)).toBe(true);
+  });
 });
