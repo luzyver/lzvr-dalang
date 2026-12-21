@@ -55,7 +55,8 @@ For a server, follow the [VM](docs/setup.md#install-on-the-vm-no-docker) or [Doc
   the sidebar order and marks the current project with a check. Drag projects in the sidebar to reorder them.
   Open [Project settings](docs/setup.md#users) to change the name,
   upload an icon, share access or adjust the sandbox.
-- **Follow a run.** Inspect commands, edits and replies as they arrive. Queue another prompt, attach a file
+- **Follow a run.** Inspect commands, edits, MCP calls and replies as they arrive. Expand an MCP step
+  in the activity history to see its arguments and result. Queue another prompt, attach a file
   or schedule a recurring task. On mobile, open Approvals or Workspace while keeping your chat draft.
 - **Preview files.** Choose **View** next to an attachment or file link to open a PDF, Office document,
   text, spreadsheet, presentation, ZIP or media file. Select an image thumbnail to enlarge it.

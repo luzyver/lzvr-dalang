@@ -309,15 +309,17 @@ describe('Settings → Git', () => {
     expect((await t.call('POST', '/api/settings/git/upload-key', { forge: 'github', host: 'github.com', key: 'nope', title: '' })).statusCode).toBe(404);
   });
 
-  it('runs the GitHub browser sign-in and reports the code', async () => {
+  it.each([true, false])('requests workflow and SSH key scopes during GitHub browser sign-in (https=%s)', async (https) => {
     const t = setup();
-    const r = await t.call('POST', '/api/settings/git/login-web', { host: 'github.com', https: false });
+    const r = await t.call('POST', '/api/settings/git/login-web', { host: 'github.com', https });
     expect(r.statusCode).toBe(202);
     const { id } = r.json();
     let s: any;
     await until(() => { void t.call('GET', `/api/settings/git/login-web/${id}`).then((x) => { s = x.json(); }); return s?.status === 'success'; });
     expect(s).toMatchObject({ code: 'AB12-CD34', url: 'https://github.com/login/device' });
-    expect(t.calls('gh')[0].args).toEqual(expect.arrayContaining(['--web', '--scopes', 'admin:public_key', '--git-protocol', 'ssh']));
+    const args = t.calls('gh')[0].args;
+    expect(args).toEqual(expect.arrayContaining(['--web', '--scopes', '--git-protocol', https ? 'https' : 'ssh']));
+    expect(args[args.indexOf('--scopes') + 1].split(',')).toEqual(expect.arrayContaining(['admin:public_key', 'workflow']));
     expect((await t.call('GET', '/api/settings/git/forges/github')).json().accounts[0].user).toBe('webuser');
   });
 

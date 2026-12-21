@@ -378,9 +378,9 @@ export class GitAuth {
     this.web.set(id, st);
     this.webRunning = id;
     const [cmd, ...pre] = this.opts.ghCommand;
-    // admin:public_key lets "Add to account" upload the server's SSH key with the same login.
+    // Request SSH key uploads and permission to push changes under .github/workflows over HTTPS.
     const child = spawn(cmd!, [...pre, 'auth', 'login', '--web', '--hostname', host, '--git-protocol', https ? 'https' : 'ssh',
-      '--skip-ssh-key', '--scopes', 'admin:public_key', ...(this.opts.ghInsecureStorage ? ['--insecure-storage'] : [])], {
+      '--skip-ssh-key', '--scopes', 'admin:public_key,workflow', ...(this.opts.ghInsecureStorage ? ['--insecure-storage'] : [])], {
       env: this.env(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
     });
     this.webChild = child;
