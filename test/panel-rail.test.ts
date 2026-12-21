@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../public/js/ui.js', () => ({ confirmDialog: async () => true }));
+
 const storage = new Map<string, string>();
 vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
 vi.stubGlobal('innerWidth', 1440);
@@ -29,6 +31,32 @@ beforeEach(() => {
 });
 
 describe('Project rail', () => {
+  it.each([
+    { initial: 'other', during: null, expectedProject: 'b', expectedRoute: { view: 'home' } },
+    { initial: 'other', during: 'recent', expectedProject: 'a', expectedRoute: { view: 'chat', id: 'recent' } },
+    { initial: 'recent', during: 'other', expectedProject: 'b', expectedRoute: { view: 'home' } },
+    { initial: 'recent', during: 'other', poll: true, expectedProject: 'b', expectedRoute: { view: 'home' } },
+  ])('keeps the sidebar selection when deleting other (initial $initial, opened during DELETE $during, poll $poll)', async ({
+    initial, during, poll, expectedProject, expectedRoute,
+  }) => {
+    const { removeChat } = await import('../public/js/agent-tree.js' as string);
+    store.openChat(initial);
+    if (initial !== 'other') store.selectProject('b');
+    vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
+      if (path === '/api/conversations/other' && options.method === 'DELETE') {
+        if (during) store.openChat(during);
+        if (poll) await store.loadProjects({ poll: true });
+        return new Response(null, { status: 204 });
+      }
+      if (path === '/api/projects') return Response.json(store.projects.value);
+      return Response.json(path === '/api/projects/a/conversations' ? [{ id: 'recent' }] : []);
+    });
+    await removeChat({ id: 'other' })();
+    expect(store.convs.value.get('b')).toEqual([]);
+    expect(store.route.value).toMatchObject(expectedRoute);
+    expect(inbox.railProject.value.id).toBe(expectedProject);
+  });
+
   it('reveals a chat picked from the mobile workspace while keeping a desktop workspace docked', () => {
     store.ui.inspectorOpen.value = true;
     store.openChat('recent');

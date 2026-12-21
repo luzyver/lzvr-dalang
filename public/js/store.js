@@ -2,12 +2,12 @@
 // overlays. Components read `.value` and re-render when it changes; actions below are the only writers.
 import { batch, computed, signal } from '../vendor/signals.js';
 import { api, Unauthorized } from './api.js';
+import { convs, projects, rootOf } from './chat-family.js';
+
+export { convs, projects };
 
 export const me = signal(null);
 export const isOwner = computed(() => me.value?.name === 'owner'); // the main token or the owner's sign-in (no panel user may take the name)
-export const projects = signal([]);
-/** project id -> its chats */
-export const convs = signal(new Map());
 /** The time the chat lists were last loaded: what decides which chats count as archived (see inbox.js). */
 export const now = signal(Date.now());
 /**
@@ -109,6 +109,13 @@ export const railProjects = computed(() => {
   if (!order.length) return projects.value;
   const rank = new Map(order.map((id, i) => [id, i]));
   return [...projects.value].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));
+});
+
+/** A project switch only changes the list. Opening a chat follows its top-level parent. */
+export const railProject = computed(() => {
+  const r = route.value.view === 'settings' ? route.value.previous : route.value;
+  return railProjects.value.find((p) => p.id === ui.railId.value)
+    ?? (r.view === 'chat' ? rootOf(r.id)?.project : null) ?? railProjects.value[0];
 });
 
 export function moveProject(id, targetId) {
@@ -289,6 +296,12 @@ async function readProjects(request) {
     else confirmed.delete(id);
   }
   batch(() => {
+    // A refresh can discover a deletion before DELETE returns. The old tree still identifies the sidebar project.
+    const currentRoute = route.peek();
+    const open = currentRoute.view === 'settings' ? currentRoute.previous : currentRoute;
+    if (open.view === 'chat' && !chats.some(c => c.id === open.id)) {
+      ui.railId.value = railProject.peek()?.id ?? null;
+    }
     pins.value = confirmed;
     projects.value = list;
     convs.value = new Map(entries);

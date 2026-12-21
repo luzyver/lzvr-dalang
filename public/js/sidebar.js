@@ -101,7 +101,7 @@ export const AddProjectModal = () => html`<${Modal} open=${ui.addProject.value} 
  */
 function ChatRow({ c, active, agents = [], project, why, archived = false }) {
   const title = c.title || 'New chat';
-  const remove = removeChat(c, active);
+  const remove = removeChat(c);
   const archiveBlocked = !archived && !canArchive(c, agents);
   const move = guarded(async () => {
     await api(`/api/conversations/${c.id}/archive`, { method: 'PUT', body: { archived: !archived } });
