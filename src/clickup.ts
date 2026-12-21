@@ -80,7 +80,11 @@ export interface TaskRef { id: string; name: string; url: string }
 interface Channel { id: string; name: string; type: string; workspace_id: string; workspace: string }
 interface Person { id: string; name: string; email: string }
 export interface Workspace { id: string; name: string; members: Map<string, string>; people: Person[] }
-interface RawMessage { id: string; user_id: string; content?: string; date: number; replies_count?: number; parent_message?: string }
+interface RawMessage {
+  type?: string;
+  post_data?: { subtype?: { id?: string; name?: string } };
+  id: string; user_id: string; content?: string; date: number; replies_count?: number; parent_message?: string;
+}
 
 export const DAY_MS = 86_400_000;
 export const MAX_DAYS = 93;
@@ -430,19 +434,23 @@ export class ClickUp {
       .map((m) => ({ m, author: members?.get(String(m.user_id)) ?? String(m.user_id) }));
   }
 
-  /** The top-level message `id` of a channel, looked for among its latest 500 (the reply endpoint takes no channel). */
-  private async topMessage(c: Channel, id: string) {
-    const members = (await this.allWorkspaces()).find((w) => w.id === c.workspace_id)?.members;
+  /** Search at most the latest 500 top-level messages in the selected channel. */
+  private async *recentMessages(c: Channel): AsyncGenerator<RawMessage> {
     let cursor: string | undefined;
     for (let page = 0; page < 5; page++) {
       const r = await this.get(`/api/v3/workspaces/${c.workspace_id}/chat/channels/${encodeURIComponent(c.id)}/messages`,
         { limit: 100, cursor, content_format: 'text/plain' });
-      const m = ((r.data ?? []) as RawMessage[]).find((x) => x.id === id);
-      if (m) return { m, author: members?.get(String(m.user_id)) ?? String(m.user_id) };
+      yield* r.data ?? [];
       cursor = r.next_cursor || undefined;
       if (!cursor) break;
     }
-    return undefined;
+  }
+
+  private async topMessage(c: Channel, id: string) {
+    const members = (await this.allWorkspaces()).find((w) => w.id === c.workspace_id)?.members;
+    for await (const m of this.recentMessages(c)) {
+      if (m.id === id) return { m, author: members?.get(String(m.user_id)) ?? String(m.user_id) };
+    }
   }
 
   /**
@@ -466,7 +474,7 @@ export class ClickUp {
       const title = q.post.title.trim();
       if (!title) throw new ClickUpError('a post needs a title');
       if (title.length > MAX_POST_TITLE) throw new ClickUpError(`at most ${MAX_POST_TITLE} characters in a post title`);
-      return { ...d, post: { title, kind: q.post.kind, subtype_id: await this.postSubtype(c.workspace_id, q.post.kind) } };
+      return { ...d, post: { title, kind: q.post.kind, subtype_id: await this.postSubtype(c, q.post.kind) } };
     }
     if (!q.replyTo) return d;
     const [found, tz] = await Promise.all([this.topMessage(c, q.replyTo), this.timeZone()]);
@@ -478,8 +486,21 @@ export class ClickUp {
    * The workspace's id for a kind of chat post: ClickUp gives each workspace its own. Its answer is not documented
    * (it is `{ comment_subtypes: [{ id, name }] }`), so any object in it with an id and a name (or title) counts.
    */
-  async postSubtype(workspaceId: string, kind: PostKind): Promise<string> {
-    const r = await this.get(`/api/v3/workspaces/${encodeURIComponent(workspaceId)}/comments/types/post/subtypes`);
+  private async postSubtype(c: Channel, kind: PostKind): Promise<string> {
+    let r: unknown;
+    try {
+      r = await this.get(`/api/v3/workspaces/${encodeURIComponent(c.workspace_id)}/comments/types/post/subtypes`);
+    } catch (error) {
+      if (!(error instanceof ClickUpError) || error.status !== 404 || kind !== 'announcement') throw error;
+      // Some workspaces allow reading posts but return 404 for the subtype list.
+      for await (const message of this.recentMessages(c)) {
+        if (message.type !== 'post') continue;
+        const subtype = message.post_data?.subtype;
+        if (typeof subtype?.name === 'string' && subtype.name.trim().toLowerCase() === kind
+          && typeof subtype.id === 'string' && subtype.id.trim()) return subtype.id.trim();
+      }
+      throw new ClickUpError(`${error.message}. No Announcement subtype found in the latest 500 messages of "${c.name}".`, error.status);
+    }
     const found: { id: string; name: string }[] = [];
     const walk = (x: unknown, depth: number) => {
       if (!x || typeof x !== 'object' || depth > 4) return;

@@ -228,3 +228,44 @@ describe('ClickUp files', () => {
     expect(calls.filter((x) => x.startsWith('POST '))).toEqual([]);
   });
 });
+
+describe('Announcement subtype lookup', () => {
+  const request = { channelId: 'c1', post: { kind: 'announcement' as const, title: 'REQ' } };
+  function setup(status: number, history: unknown[]) {
+    const inner = fakeClickUp();
+    const cursors: (string | null)[] = [];
+    const client = new ClickUp({ token: 'pk_test', workspaceId: '900', fetch: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/post/subtypes')) return Response.json({ message: 'Not Found or Authorized' }, { status });
+      if (url.pathname === '/api/v3/workspaces/900/chat/channels/c1/messages') {
+        cursors.push(url.searchParams.get('cursor'));
+        return Response.json(cursors.length === 1
+          ? { data: [{ type: 'post', post_data: { title: 'Announcement', subtype: { name: 'Idea', id: 'wrong' } } }], next_cursor: 'older' }
+          : { data: history });
+      }
+      return inner(input, init);
+    } });
+    return { client, cursors };
+  }
+
+  it('uses a previous Announcement in the target channel after a subtype 404', async () => {
+    const { client, cursors } = setup(404, [{ type: 'post', post_data: { subtype: { name: 'Announcement', id: 'old-ann' } } }]);
+    expect((await client.destination(request)).post).toEqual({ ...request.post, subtype_id: 'old-ann' });
+    expect(cursors).toEqual([null, 'older']);
+  });
+
+  it('does not guess from titles, ordinary messages or incomplete metadata', async () => {
+    const { client, cursors } = setup(404, [
+      { type: 'message', post_data: { subtype: { name: 'Announcement', id: 'wrong' } } },
+      { type: 'post', post_data: { subtype: { name: 'Announcement' } } },
+    ]);
+    await expect(client.destination(request)).rejects.toThrow(/404.*Not Found or Authorized/);
+    expect(cursors).toEqual([null, 'older']);
+  });
+
+  it('does not scan history on authentication failure', async () => {
+    const { client, cursors } = setup(401, []);
+    await expect(client.destination(request)).rejects.toThrow(/401/);
+    expect(cursors).toEqual([]);
+  });
+});

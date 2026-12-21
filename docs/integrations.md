@@ -166,6 +166,10 @@ Approvals, shown to them alone). `files` (paths in the chat's folder, at most 5 
 itself, where an image shows in place. They are copied when asked, so what is approved is what goes. To a person with
 no DM open yet Dalang opens the DM, uploads the files, and posts one message.
 
+For an Announcement, Dalang looks up the post type ID in the selected workspace. If ClickUp returns 404 for
+that lookup, Dalang checks up to 500 recent top-level messages in the target channel for an existing Announcement.
+It reads the ID from the post metadata. If it cannot find one, it stops without sending a message.
+
 The same switch lets a chat ask for changes, each held for approval the same way, with a card that says what it
 does (old value → new value where there is one):
 
