@@ -1,12 +1,8 @@
 name: Deploy
 
-# Redeploys the Docker install once CI has passed on a push to master (a merged pull request is such a push), or by
-# hand from the Actions tab. It does nothing until the repository is set up for it: see "Continuous deployment" in
-# docs/setup.md (variable DEPLOY_HOST, secrets DEPLOY_SSH_KEY and DEPLOY_KNOWN_HOSTS).
+# Deploy runs independently of CI. See "Continuous deployment" in docs/setup.md for setup.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
+  push:
     branches: [master]
   workflow_dispatch:
 
@@ -20,18 +16,14 @@ concurrency:
 
 jobs:
   deploy:
-    if: >-
-      vars.DEPLOY_HOST != '' && (
-        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
-        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
-      )
+    if: vars.DEPLOY_HOST != '' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     # The swap waits for running chats (DRAIN_MINUTES) before the new container starts.
     timeout-minutes: 45
     steps:
       - name: Deploy over SSH
         env:
-          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          SHA: ${{ github.sha }}
           HOST: ${{ vars.DEPLOY_HOST }}
           USER_NAME: ${{ vars.DEPLOY_USER || 'deploy' }}
           PORT: ${{ vars.DEPLOY_PORT || '22' }}

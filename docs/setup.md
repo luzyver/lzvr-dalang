@@ -120,9 +120,12 @@ update from a Dalang chat: it stops the server running that chat.
 
 ### Continuous deployment
 
-`.github/workflows/deploy.yml` redeploys a Docker install whenever CI passes on a push to `master` (merging a pull
-request is one), and from the Actions tab (**Deploy → Run workflow**). It logs in with an SSH key that can do one thing:
-run `dalang-deploy <sha>` (`scripts/deploy-docker.sh`), which fast-forwards the checkout to that commit, builds the
+`.github/workflows/deploy.yml` starts on every push to `master`, including a merged pull request. CI runs
+independently. A failed CI check does not stop or roll back a deployment. To deploy manually, select
+**Deploy → Run workflow** in the Actions tab and choose `master`.
+
+The workflow logs in with an SSH key restricted to one command,
+`dalang-deploy <sha>` (`scripts/deploy-docker.sh`), which fast-forwards the checkout to that commit, builds the
 image while the old container keeps serving, swaps the container and waits for it to be healthy. A commit that is not on
 `origin/master`, a failed build or an unhealthy container fails the job; the first two leave the running container alone.
 
