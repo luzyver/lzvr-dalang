@@ -2,7 +2,6 @@ import { appendFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLAUDE_SHARED_DIRS, linkSessions } from './accounts.js';
 import { buildApp } from './app.js';
-import { AppPreviews } from './app-preview.js';
 import { loadConfig } from './config.js';
 import { Dispatcher } from './dispatcher.js';
 import { Logins } from './login.js';
@@ -38,13 +37,11 @@ const store = new Store(join(cfg.stateDir, 'lzvr.db'));
       + 'that can read the state folder cannot read it');
   }
 }
-const previews = await AppPreviews.detect(join(cfg.stateDir, 'previews'));
-if (typeof previews === 'string') console.log(`app previews are off: ${previews}`);
 const push = new Push(store, { subject: cfg.vapidSubject ?? (cfg.origin ? cfg.origin : undefined) });
 const dispatcher = new Dispatcher(store, {
   homes: [], // no account exists until an admin adds one in the panel; they are loaded from the database just below
   command: cfg.codexCommand, claudeCommand: cfg.claudeCommand, blockMs: cfg.limitBlockMs, limitRe: cfg.limitRegex, mcpUrl: cfg.mcpUrl,
-  autoTitle: cfg.autoTitle, autoMemory: cfg.autoMemory, contextCompactTokens: cfg.contextCompactTokens, skillsDir: SKILLS_DIR, appPreviews: typeof previews !== 'string',
+  autoTitle: cfg.autoTitle, autoMemory: cfg.autoMemory, contextCompactTokens: cfg.contextCompactTokens, skillsDir: SKILLS_DIR,
   filesDir: join(cfg.stateDir, 'chat-files'),
   onTurnEnd: (e) => push.notifyTurn(e),
 });
@@ -71,7 +68,7 @@ await watchLogins(); // first check done before queues restart, so no turn is se
 setInterval(() => void watchLogins(), 60_000).unref();
 
 // Register routes first so recovered Workspace results are included in the queues below.
-const app = buildApp({ cfg, store, dispatcher, push, logins, claudeLogins, ...(typeof previews !== 'string' && { previews }) });
+const app = buildApp({ cfg, store, dispatcher, push, logins, claudeLogins });
 // A crash can leave turns `running`: fail them, queue again what they ran (resetRunning), and restart the leftover
 // queues once the app is listening, so their turns find the MCP endpoint and the app's hooks (git, MCP servers) set.
 const leftover = store.resetRunning();

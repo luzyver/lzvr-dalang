@@ -2,7 +2,6 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 type VNode = { type: unknown; props: Record<string, unknown> & { children?: unknown } };
 let Markdown: (p: { text: string; conversationId: string | false }) => VNode;
-let me: { value: unknown };
 
 beforeAll(async () => {
   // The renderer's imports reach the panel's store, which reads the window as it loads.
@@ -11,7 +10,6 @@ beforeAll(async () => {
   vi.stubGlobal('location', new URL('https://dalang.test/'));
   vi.stubGlobal('localStorage', { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v; }, removeItem: (k: string) => { delete store[k]; } });
   ({ Markdown } = await import('../public/js/markdown.js' as string));
-  ({ me } = await import('../public/js/store.js' as string));
 });
 
 /** What a rendered answer shows, in order: text as is, a link as <label|class or kind>. */
@@ -46,18 +44,6 @@ describe('links in an answer', () => {
     expect(render('[sales](/tmp/Sales Q1.XLSX)')).toBe('<sales|download>View');
     expect(render('[sales](</tmp/Sales Q1.XLSX>)')).toBe('<sales|download>View');
     expect(render('[installer](/tmp/run.exe)')).toBe('<installer|download>');
-  });
-
-  it('opens a localhost link as a preview only where previews are on', () => {
-    const text = 'Buka http://localhost:8030/e-office/ atau [API](http://127.0.0.1:3030), bukan http://localhost.example.com/';
-    const off = 'Buka <http://localhost:8030/e-office/|external> atau <API|external>, bukan <http://localhost.example.com/|external>';
-    expect(render(text)).toBe(off);
-    me.value = { name: 'owner', main: true, preview: true };
-    expect(render(text)).toBe('Buka <http://localhost:8030/e-office/|app-link> atau <API|app-link>, bukan <http://localhost.example.com/|external>');
-    vi.stubGlobal('location', new URL('http://localhost:9876/')); // the reader is on that machine
-    expect(render(text)).toBe(off);
-    vi.stubGlobal('location', new URL('https://dalang.test/'));
-    me.value = null;
   });
 
   it('keeps a web link a link and leaves any other target as written', () => {

@@ -8,7 +8,6 @@ import type { GitAuth } from '../src/git-auth.js';
 import { Logins } from '../src/login.js';
 import { Push, type PushSend } from '../src/push.js';
 import type { SendMail } from '../src/otp.js';
-import type { AppPreviews } from '../src/app-preview.js';
 import { SEALED_KEYS, Sealer } from '../src/secrets.js';
 import { Store } from '../src/store.js';
 import type { Terminals } from '../src/terminals.js';
@@ -33,7 +32,6 @@ export interface AppExtras {
   gitAuth?: GitAuth;
   gitSshCommand?: string[];
   terminals?: Terminals;
-  previews?: AppPreviews;
   cfg?: Partial<Config>;
   /** Codex homes the app starts with (default: one). Pass [] to test the "no account yet" state. */
   homes?: string[];

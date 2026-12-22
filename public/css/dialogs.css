@@ -199,14 +199,6 @@ dialog.history-modal:has(.history-list), dialog.history-modal:has(.compare-form)
   .memory-tools { grid-template-columns: minmax(0,1fr); }
   .memory-meta > span { flex-basis: 100%; }
 }
-.preview-app-modal { width: 620px; }
-.preview-app { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 12px; align-items: center; padding-block: 12px; }
-.preview-app + .preview-app { border-top: 1px solid var(--popup-edge); }
-.preview-app-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-  .preview-app { grid-template-columns: minmax(0,1fr) auto; }
-  .preview-app-name { grid-column: 1 / -1; }
-}
 .git-stash-modal { width: 704px; }
 .git-stash-modal:has(.stash-diff) { width: 1040px; }
 .dialog-body.git-stashes {
