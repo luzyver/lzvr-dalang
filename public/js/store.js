@@ -12,7 +12,8 @@ export const isOwner = computed(() => me.value?.name === 'owner'); // the main t
 export const now = signal(Date.now());
 /**
  * What the main area shows: { view: 'home' } | { view: 'draft', project, draft } | { view: 'chat', id, focusEvent } | { view: 'schedules' } | { view: 'approvals' } | { view: 'ssh' },
- * { view: 'settings', section, tab?, previous }, or, in a tab of its own, { view: 'code', id } or { view: 'sql' }.
+ * { view: 'settings', section, tab?, previous }, or, in a tab of its own, { view: 'code', id }, { view: 'preview', id } or
+ * { view: 'sql' }.
  */
 export const route = signal({ view: 'home' });
 export const approvals = signal([]);
@@ -378,6 +379,9 @@ export function openView(view) {
   setHash('');
 }
 
+/** Whether a route fills a browser tab of its own, without the rest of the panel. */
+export const ownTab = (r) => r.view === 'code' || r.view === 'sql' || r.view === 'preview';
+
 /** The code editor on a chat's folder, in a new browser tab (it signs in with the same stored token). */
 export function openCodeEditor(id) {
   window.open(`/code#c=${encodeURIComponent(id)}`, `dalang-code-${id}`);
@@ -517,7 +521,7 @@ export async function refreshApprovals({ poll = false } = {}) {
 
 export function openSettings(section = 'appearance', tab) {
   const current = route.peek();
-  if (current.view === 'code' || current.view === 'sql') return;
+  if (ownTab(current)) return;
   const previous = current.view === 'settings' ? current.previous : current;
   if (section === 'mcp' && !tab) tab = current.view === 'settings' && current.section === 'mcp' ? current.tab : 'clickup';
   batch(() => {

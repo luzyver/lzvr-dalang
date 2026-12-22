@@ -7,7 +7,7 @@ import { render } from './vendor/preact.js';
 import { useEffect, useState } from './vendor/preact-hooks.js';
 import { html, cx } from './js/lib.js';
 import { ConfirmDialog, Toasts } from './js/ui.js';
-import { openChat, route, toggleInspector, ui } from './js/store.js';
+import { openChat, ownTab, route, toggleInspector, ui } from './js/store.js';
 import { initTheme } from './js/theme.js';
 import { WorkspaceConsent } from './js/workspace-connect.js';
 import { bootSession, session, workspaceConsentId } from './js/session.js';
@@ -30,6 +30,7 @@ const SettingsNav = lazyView(settingsModule, 'SettingsNav', 'nav');
 const SshHostsView = lazyView(() => import('./js/ssh-hosts.js'), 'SshHostsView', 'main');
 const Inspector = lazyView(() => import('./js/inspector.js'), 'Inspector', 'inspector');
 const CodeTab = lazyView(() => import('./js/code-editor.js'), 'CodeEditor', 'boot');
+const PreviewTab = lazyView(() => import('./js/app-preview-view.js'), 'AppPreview', 'boot');
 const SqlTab = lazyView(() => import('./js/sql-editor.js'), 'SqlEditor', 'boot');
 
 // Mobile navigation replaces the rail. Settings keeps its index inline.
@@ -75,6 +76,7 @@ function Shell() {
 function Boot() {
   if (location.pathname.startsWith('/sql')) return html`<${LoadingFrame} name="SqlEditor" />`;
   if (location.pathname.startsWith('/code')) return html`<${LoadingFrame} name="CodeEditor" />`;
+  if (location.pathname.startsWith('/preview')) return html`<${LoadingFrame} name="AppPreview" />`;
   if (drawer.matches) return html`<div class="app mobile-shell no-insp" inert aria-busy="true">
     <${MobileInbox} loading /><${MobileNavigation} route=${{ view: 'home' }} />
   </div>`;
@@ -86,7 +88,8 @@ function App() {
   const r = route.value;
   const main = s !== 'in' ? (s === 'out' ? html`<${Login} />` : html`<${Boot} />`)
     : workspaceConsentId ? html`<${WorkspaceConsent} id=${workspaceConsentId} />`
-    : r.view === 'code' ? html`<${CodeTab} id=${r.id} />` : r.view === 'sql' ? html`<${SqlTab} />` : html`<${Shell} />`;
+    : r.view === 'code' ? html`<${CodeTab} id=${r.id} />` : r.view === 'sql' ? html`<${SqlTab} />`
+    : r.view === 'preview' ? html`<${PreviewTab} id=${r.id} />` : html`<${Shell} />`;
   return html`${main}<${Toasts} /><${ConfirmDialog} />`;
 }
 
@@ -95,7 +98,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
   // A tapped notification opens its chat in the panel that is already open.
   navigator.serviceWorker.addEventListener('message', (m) => {
-    if (m.data && m.data.convId && session.value === 'in' && route.value.view !== 'code' && route.value.view !== 'sql') openChat(m.data.convId);
+    if (m.data && m.data.convId && session.value === 'in' && !ownTab(route.value)) openChat(m.data.convId);
   });
 }
 render(html`<${App} />`, document.getElementById('root'));

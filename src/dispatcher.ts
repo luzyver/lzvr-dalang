@@ -10,6 +10,7 @@ import { gitWriting } from './git-writing.js';
 import { designHookArgs, excludeCache, mergeHookArgs } from './design-hook.js';
 import { withHistory } from './chat-context.js';
 import { customInvocation, customSkillPrompt,loadSkills, skillsGuide } from './skills.js';
+import { previewGuide } from './app-preview.js';
 import { filesGuide, mentionedTemplates, templatePrompt, templateWorkDir } from './templates.js';
 import { runClaudeTurn } from './claude.js';
 import { runTurn } from './codex.js';
@@ -84,6 +85,8 @@ export interface DispatcherOpts {
   filesDir?: string;
   /** Dalang's own skills (see skills.ts), offered to every turn ahead of the account's own. */
   skillsDir?: string;
+  /** The panel can open web apps that run in a chat's folder (see app-preview.ts): tell the agents. */
+  appPreviews?: boolean;
   /** Called after every turn (completed, failed or cancelled), e.g. to send a push notification. */
   onTurnEnd?: (e: { convId: string; project: string; status: string; lastMessage: string }) => void;
 }
@@ -624,6 +627,7 @@ export class Dispatcher {
         skillsGuide(skills),
         agentGitGuide(agentGit, gitWriting),
         makesFiles ? filesGuide(this.filesDir(convId)) : '',
+        makesFiles && this.opts.appPreviews ? previewGuide(cwd) : '',
         ...(compactTokens > 0 ? [contextGuide(mcpToken ? convId : undefined)] : []),
       ].filter(Boolean).join('\n\n');
       // Impeccable's design detector after UI edits (see design-hook.ts), in turns that may write.

@@ -41,6 +41,7 @@ import { mcpLaunch, mcpServerRoutes, mcpServersFor } from './mcp-servers.js';
 import { otpRoutes, type SendMail } from './otp.js';
 import { scheduleRoutes } from './schedules.js';
 import { codeRoutes } from './code-routes.js';
+import { type AppPreviews, previewRoutes } from './app-preview.js';
 import { Terminals, terminalRoutes } from './terminals.js';
 import { type AuthUser, type Backend, BACKENDS, canOpen, PROJECT_ACCESS, type ProjectAccess, SANDBOXES } from './util.js';
 import { type Conversation, type Store, type SubagentPolicy } from './store.js';
@@ -108,6 +109,8 @@ export function buildApp(
     gitSshCommand?: string[];
     /** The code editor's shells (tests: another shell, or a node-pty that fails to load). */
     terminals?: Terminals;
+    /** Web apps of the chats shown in the panel; unset, there are none. */
+    previews?: AppPreviews;
   },
 ): FastifyInstance {
   const { cfg, store, dispatcher, push, logins } = deps;
@@ -299,7 +302,8 @@ export function buildApp(
     };
     return { valid, watch };
   };
-  terminalRoutes(app, { store, dispatcher, terminals, noteFailure, chatAccess });
+  const socketTicket = terminalRoutes(app, { store, dispatcher, terminals, noteFailure, chatAccess });
+  if (deps.previews) previewRoutes(app, { store, previews: deps.previews, chatAccess, socketTicket });
 
   // Search the chats: titles, prompts and the agents' answers. Every word has to occur (in any order).
   app.get<{ Querystring: { q: string; project?: string } }>('/api/search', {
@@ -521,7 +525,7 @@ export function buildApp(
   app.delete<{ Params: { id: string } }>('/api/accounts/login/:id', (req, reply) =>
     loginFlows().some((l) => l.cancel(req.params.id)) ? reply.code(204).send() : notFound(reply));
 
-  app.get('/api/me', (req) => ({ name: req.user!.name, main: req.user!.main }));
+  app.get('/api/me', (req) => ({ name: req.user!.name, main: req.user!.main, ...(deps.previews && { preview: true }) }));
 
   // --- panel users. They sign in with a code mailed to their email; each also gets a personal API
   // token, shown once (only its hash is kept). ---
@@ -688,7 +692,7 @@ export function buildApp(
     // Sub-agents its chats started in other projects go too: without their parent they would turn up in the sidebar.
     const elsewhere = convs.flatMap((c) => store.listDescendants(c.id)).filter((c) => c.project_id !== project.id);
     if (!mayRemove(req.user!, elsewhere)) return reply.code(403).send({ error: HIDDEN_AGENTS });
-    for (const c of convs) { dispatcher.cancel(c.id); terminals.killConv(c.id); }
+    for (const c of convs) { dispatcher.cancel(c.id); terminals.killConv(c.id); deps.previews?.closeConv(c.id); }
     store.deleteProject(project.id);
     void removeChats(elsewhere).catch(e => app.log.error(e));
     void dropWorktrees(dispatcher, project, convs);
@@ -706,6 +710,7 @@ export function buildApp(
     for (const c of chats) {
       dispatcher.cancel(c.id);
       terminals.killConv(c.id);
+      deps.previews?.closeConv(c.id);
       store.deleteConversation(c.id);
       byProject.set(c.project_id, [...(byProject.get(c.project_id) || []), c]);
     }

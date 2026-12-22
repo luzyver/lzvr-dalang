@@ -32,3 +32,16 @@ export function localDownload(path, conversationId) {
   // An HTML file can also be opened as a page (see openPage in api.js): what to ask a ticket for.
   return { href: `${base}/download?${query}`, filename, ...(/\.html?$/i.test(filename) && { view: { url: `${base}/view`, path } }) };
 }
+
+const LOOPBACK = /^(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/;
+
+/**
+ * An address on the machine the agents work on, as an agent links an app it started: the port and path to preview.
+ * Null when the panel is itself open from localhost: there the plain link works.
+ */
+export function localApp(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (!LOOPBACK.test(u.hostname) || LOOPBACK.test(location.hostname)) return null;
+  return { port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search + u.hash };
+}

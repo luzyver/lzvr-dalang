@@ -8,13 +8,14 @@ import { api } from './api.js';
 import { Icon, Menu, MenuItem } from './ui.js';
 import { projectGlyph, projectMark } from './project-rail.js';
 import {
-  refreshWorkspaceApprovals, findConv, goHome, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
+  refreshWorkspaceApprovals, findConv, goHome, me, openCodeEditor, patchConv, route, toast, autoOpenInspector, toggleInspector, toggleSidebar, ui,
 } from './store.js';
 import { groupTurns, historyPage, startStream, ThreadModel } from './stream.js';
 import { Turn } from './thread.js';
 import { Composer } from './composer.js';
 import { chatRequests, ChatRequest } from './approvals.js';
 import { MemoryModal } from './memory.js';
+import { PreviewModal } from './app-preview.js';
 import { clock } from './format.js';
 
 /** The open chat, shared with the inspector. `version` goes up whenever the thread model changed. */
@@ -110,6 +111,7 @@ const TURN_END = new Set(['turn.completed', 'turn.failed', 'turn.status', 'proce
 function ChatHead({ draft, project, conv, turns, onJump, earlier, mobile }) {
   const c = chat.conv.value || conv;
   const [memory, setMemory] = useState(false);
+  const [preview, setPreview] = useState(false);
   const focused = ui.chatFocus.value;
   const branch = chat.git.value?.branch || c?.branch;
   const prompts = turns.map((t) => t.prompt).filter(Boolean).reverse();
@@ -150,8 +152,10 @@ function ChatHead({ draft, project, conv, turns, onJump, earlier, mobile }) {
     <${Menu} label="Chat tools">
       ${project && html`<${MenuItem} icon="lightbulb" onClick=${() => setMemory(true)}>Memory<//>`}
       ${!draft && html`<${MenuItem} icon="square-code" onClick=${() => openCodeEditor(chat.id.value)}>Open code editor<//>`}
+      ${!draft && me.value?.preview && html`<${MenuItem} icon="monitor" onClick=${() => setPreview(true)}>Preview app<//>`}
     <//>
     <${MemoryModal} project=${project} open=${memory} onClose=${() => setMemory(false)} />
+    ${!draft && html`<${PreviewModal} conversationId=${chat.id.value} open=${preview} onClose=${() => setPreview(false)} />`}
     ${!mobile && !draft && html`<button class="icon-btn" aria-label="Inspector" title="Workspace · Changes, agents, schedules and chat info" aria-pressed=${!focused && ui.inspectorOpen.value} onClick=${() => toggleInspector(focused || !ui.inspectorOpen.value)}><${Icon} name="panel-right" /></button>`}
   </header>`;
 }

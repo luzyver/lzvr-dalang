@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- App previews: **Preview app** in the chat tools, or a `localhost` link in an answer, opens a web app that runs on
+  Dalang's machine. A confined headless Chromium there opens it and the panel shows its picture, so no port, domain or
+  setting is needed. Needs Linux 6.7 or later and a Dalang that does not run as root; the Docker image grows by about 480 MB.
+  See [App previews](docs/setup.md#app-previews)
 - A mobile inbox with project and status filters, bottom navigation, and quick access to Approvals and Workspace
   from a conversation.
 - Pins sync across devices for each account. A pin from any user protects the chat and its sub-agents from
