@@ -4,7 +4,7 @@ Install and administer the server. For a local quick start, see the [README](../
 for development, see [CONTRIBUTING](../CONTRIBUTING.md).
 
 - [Installation and updates](#install-on-the-vm-no-docker), or [with Docker](#install-with-docker)
-- [Terminals](#terminals-without-root), [app previews](#app-previews) and [HTTPS](#nginx-https)
+- [Terminals](#terminals-without-root) and [HTTPS](#nginx-https)
 - [Sign-in](#signing-in), [users](#users), [accounts](#adding-codex-accounts)
 - [Git and forges](#merge-requests-gh-and-glab), [per-user credentials](#each-users-own-git-setup)
 - [Configuration](#configuration), [security](#security), [failover](#failover-two-things-to-confirm-on-your-first-run)
@@ -109,8 +109,6 @@ The panel is then on `http://127.0.0.1:9876` of the host (loopback only). What d
 - **`python3`** (Debian bookworm's Python 3.11, also as `python`) with `pip` and `venv` is in the image, for the
   scripts agents write and for Python projects. Debian marks its Python as externally managed, so packages go in a
   virtual environment (`python -m venv .venv`), not system-wide.
-- **App previews** work out of the box: the image has the browser they need (about 480 MB installed). The host's kernel
-  must be Linux 6.7 or later (see "App previews").
 - **Databases and SSH hosts on the Docker host itself** are not `127.0.0.1` from inside the container: use the gateway
   address (`172.31.98.1`) or the host's own address.
 
@@ -191,21 +189,6 @@ as the service's user.
 A terminal can only write where that account may, so give it the project folders (above) and the worktrees
 (`<STATE_DIR>/worktrees`) if it should work in them; files it creates belong to it. On Windows and macOS
 `TERMINAL_USER` is ignored: there Dalang usually runs as your own account, and so do its terminals.
-
-## App previews
-
-**Chat tools → Preview app** opens a web app that runs on Dalang's machine, such as a dev server an agent started. It
-needs no domain, port or setting: a headless Chromium on the machine opens the app, and the panel shows its picture and
-passes clicks and keys on, over the WebSocket that nginx already lets through for the terminals.
-
-Dalang must run as an ordinary account, as it does in Docker: a service that runs as root, like the systemd install
-above, has no previews, since a page that broke out of the browser would then be one step from the whole machine.
-The machine (x86-64 or arm64) needs Linux 6.7 or later with Landlock, `python3`, and Debian's `chromium-headless-shell` (a headless shell
-that Playwright downloaded for the service's account also does). Without them the menu item is not there, and the log
-says at start what is missing. Outside Docker: `apt-get install chromium-headless-shell`, then restart the service. The
-packages of other distributions have other names and paths and are not looked for.
-
-What a previewed page can reach, and what it cannot, is in [Trust boundaries](design.md#trust-boundaries).
 
 ## nginx (HTTPS)
 

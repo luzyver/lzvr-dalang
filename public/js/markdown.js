@@ -3,11 +3,10 @@
 import { html } from './lib.js';
 import { CodeBlock } from './code.js';
 import { downloadFile, openPage } from './api.js';
-import { me, toast } from './store.js';
-import { previewTab, previewUrl } from './app-preview.js';
+import { toast } from './store.js';
 import { PreviewButton } from './media.js';
 import { previewType } from './preview-type.js';
-import { INLINE, localApp, localDownload, ownDownload } from './file-link.js';
+import { INLINE, localDownload, ownDownload } from './file-link.js';
 
 export const PREVIEW_INLINE_LIMIT = 4096;
 function inline(text, conversationId) {
@@ -37,11 +36,6 @@ function inline(text, conversationId) {
           void openPage(file.view.url, file.view.path).catch((error) => toast(`Could not open file: ${error.message}`, 'err'));
         }}>Open</a>`);
         if (previewType(file.filename)) out.push(html`<${PreviewButton} key=${file.href + ':' + m.index} ...${file}>View<//>`);
-      }
-      else if (conversationId && me.value?.preview && localApp(target)) {
-        const app = localApp(target);
-        out.push(html`<a href=${previewUrl(conversationId, app.port, app.path)} target=${previewTab(conversationId)} class="app-link"
-          title=${`${target} · opens in a preview`}>${label}</a>`);
       }
       else if (/^https?:\/\//i.test(target)) out.push(html`<a href=${target} target="_blank" rel="noopener noreferrer">${label}</a>`);
       else out.push(m[0]);

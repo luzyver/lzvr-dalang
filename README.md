@@ -61,8 +61,6 @@ For a server, follow the [VM](docs/setup.md#install-on-the-vm-no-docker) or [Doc
 - **Preview files.** Choose **View** next to an attachment or file link to open a PDF, Office document,
   text, spreadsheet, presentation, ZIP or media file. Select an image thumbnail to enlarge it.
   [Supported formats and limits](docs/file-preview.md) apply only to previews. Downloads stay available.
-- **Try a web app.** **Preview app** in the chat tools opens a dev server that runs next to Dalang, with no port or
-  domain to set up. [What it needs](docs/setup.md#app-previews).
 - **Review and publish.** Open **Review changes** to inspect a diff. Select the branch in Workspace to open
   Git, choose files or hunks, commit, push or create a merge request. The code editor and terminal use the
   chat's working directory.

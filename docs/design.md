@@ -61,7 +61,6 @@ fonts are committed in `public/vendor/` and `public/fonts/`, regenerated with `n
 | Agent integrations | `src/mcp.ts`, `src/mcp-servers.ts` | Scoped MCP tools and external MCP configuration |
 | Review and skills | `src/reviewer.ts`, `src/design-hook.ts`, `src/skills.ts`, `skills/` | Read-only review, UI edit checks and shared skill instructions |
 | Git and files | `src/git*.ts`, `src/forge.ts`, `src/code-routes.ts`, `src/code-search.ts`, `src/terminals.ts` | Worktrees, checkpoints, diffs, forge actions, editor and terminal sockets |
-| App previews | `src/app-preview.ts`, `src/preview-browser.ts`, `src/preview-proxy.ts`, `scripts/preview/` | Finding a chat's web apps, the confined browser that opens them, and its only way out |
 | Connections | `src/databases.ts`, `src/database-routes.ts`, `src/nosql.ts`, `src/db-export.ts`, `src/ssh*.ts`, `src/secrets.ts` | Database/SSH access, approval workflows, tunnels and encrypted credentials |
 | Personal integrations | `src/clickup*.ts`, `src/valid-workspace.ts`, `src/workspace-*.ts` | Personal credentials, actions, approvals and Workspace automation |
 | Background work | `src/schedules.ts`, `src/cron.ts`, `src/push.ts`, `src/archive-cleanup.ts` | Scheduled prompts, notifications and daily archive cleanup |
@@ -156,13 +155,6 @@ The PWA service worker handles installation and push notifications; it does not 
 - The subprocess runner removes inherited `LZVR_*` variables and injects the credentials required for that turn.
   Stored connection secrets are encrypted with AES-256-GCM; protection still depends on where the key is kept and
   what the agent's OS account can read.
-- An app preview runs in a browser on the server, so its page never shares the panel's origin or sees its token. The
-  browser runs with Chromium's own sandbox off and Landlock and a seccomp filter in its place: it reads programs and
-  fonts, writes only its own temporary profile, and connects only to a proxy that lets through the ports programs listen
-  on from inside the chat's folder and the public internet. Dalang itself, other apps and the internal network are
-  refused, and so are UNIX sockets, UDP and signals to other processes. It still runs as Dalang's account and shares the
-  kernel and the machine's CPU and memory, so previews are off when Dalang runs as root. The app, however, is an ordinary
-  process of the agent with the agent's rights; the sandbox is around the page, not around the app.
 - Agents are instructed and configured not to commit or push by default. The panel performs user-initiated Git
   operations separately. Git hooks discourage accidental commits but are not a security sandbox.
 
@@ -310,10 +302,6 @@ or restoring project files:
 - **Terminals:** sessions survive closing the editor and replay their recent output on reconnect. They close after
   an hour without a viewer or when their chat is deleted. Non-owner access on Linux requires the
   [terminal account setup](setup.md#terminals-without-root).
-- **App previews:** Chat tools → Preview app lists the web apps started from the chat's folder; a `localhost` link in an
-  answer opens the same view in a tab of its own. Each person has one browser per chat, and four run at most. It keeps
-  its page through a reload, and closes with its chat, five minutes after its tab, or when nobody has used it for a
-  while. Uploads and downloads do not work in it, nor do apps that speak only HTTPS on `localhost`.
 - **Scheduled prompts:** Workspace → Schedules uses cron in the server's time zone, including shortcuts such as
   `@daily`. Run now queues an immediate turn. Duplicate pending prompts are skipped; overdue schedules run once
   after downtime instead of replaying every missed interval. Anyone allowed to send prompts can schedule them.

@@ -23,16 +23,13 @@ LABEL org.opencontainers.image.source=https://github.com/luzyver/lzvr-dalang \
 # (it needs the security_opt lines of compose.yaml to make its namespaces). libreoffice-writer turns a filled @template .docx into a PDF (soffice --headless),
 # with fonts-liberation and fonts-dejavu-core so the text has glyphs. php-cli is for agents working on PHP projects: a
 # syntax check (php -l) of the files they changed. python3 (also as `python`, with pip and venv) is for the scripts
-# agents write for one-off work (editing files, reading spreadsheets) and for Python projects. chromium-headless-shell
-# is the browser of app previews (chat tools -> Preview app; its sandbox is started with python3), with
-# fonts-noto-color-emoji for the emoji of the pages.
+# agents write for one-off work (editing files, reading spreadsheets) and for Python projects.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client ripgrep less procps bubblewrap \
        libreoffice-writer fonts-liberation fonts-dejavu-core php-cli python3 python3-pip python3-venv python-is-python3 \
-       chromium-headless-shell fonts-noto-color-emoji \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
     && apt-get update \
@@ -83,7 +80,6 @@ COPY prompts ./prompts
 COPY public ./public
 COPY skills ./skills
 COPY scripts/agent-git-hooks ./scripts/agent-git-hooks
-COPY scripts/preview ./scripts/preview
 RUN chmod +x scripts/agent-git-hooks/*
 
 # HOST: the container's own interfaces; publish the port on the host's loopback only (compose.yaml does).
