@@ -34,15 +34,17 @@ export async function signOut() {
 export async function startSession() {
   let user;
   try { user = await api('/api/me'); } catch (e) { if (!(e instanceof Unauthorized)) showLogin(e.message); return; }
-  // Both pages name the chat with #c=<id>; under /code it opens the code editor, from its first frame (never the chat view in between).
+  // Every page names the chat with #c=<id>; under /code or /preview it opens that view of the chat, from its first frame (never the chat view in between).
   const initialHash = location.hash;
   const fromHash = /#c=([\w-]+)/.exec(initialHash);
   const code = fromHash && location.pathname.startsWith('/code');
+  const preview = fromHash && location.pathname.startsWith('/preview');
   const sql = location.pathname.startsWith('/sql');
   batch(() => {
     me.value = user;
     beginProjectLoad();
     if (code) route.value = { view: 'code', id: fromHash[1] };
+    else if (preview) route.value = { view: 'preview', id: fromHash[1] };
     else if (sql) route.value = { view: 'sql' };
     session.value = 'in';
   });
@@ -61,7 +63,7 @@ export async function startSession() {
     if (document.visibilityState === 'visible' && ['ready', 'error'].includes(projectPhase.peek())) loadProjects({ poll: true }).catch(() => {});
   }, 15000);
   try { await initial; } catch (e) { if (!(e instanceof Unauthorized)) toast(e.message, 'err'); return; }
-  if (me.peek() === user && fromHash && !code && !sql && route.peek().view === 'home' && location.hash === initialHash) openChat(fromHash[1]);
+  if (me.peek() === user && fromHash && !code && !preview && !sql && route.peek().view === 'home' && location.hash === initialHash) openChat(fromHash[1]);
 }
 
 /**

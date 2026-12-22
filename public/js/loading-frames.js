@@ -19,6 +19,8 @@ export function LoadingFrame({ name, hiddenSidebar }) {
       return html`<${Skeleton} kind="codeFrame" label="Loading editor" />`;
     case 'SqlEditor':
       return html`<${Skeleton} kind="sqlFrame" label="Loading SQL editor" />`;
+    case 'AppPreview':
+      return html`<main class="app-page" aria-busy="true"><header class="app-bar">${line()}</header><div class="app-stage"></div></main>`;
     case 'SettingsNav':
       return html`<${Navigation} />`;
     case 'SettingsView':

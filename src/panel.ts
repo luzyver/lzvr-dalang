@@ -23,6 +23,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/code': ['index.html', 'text/html; charset=utf-8'],
   '/sql': ['index.html', 'text/html; charset=utf-8'],
+  '/preview': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   ...folder('js', '.js', 'text/javascript; charset=utf-8'),
   ...folder('vendor', '.js', 'text/javascript; charset=utf-8'),

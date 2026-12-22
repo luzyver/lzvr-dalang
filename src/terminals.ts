@@ -245,23 +245,31 @@ export class TerminalError extends Error {}
 
 const serverAccount = () => { try { return userInfo().username; } catch { return 'server'; } };
 
-interface ChatAccess { valid(): boolean; watch(close: () => void): () => void }
-interface TerminalTicket { term: string; exp: number; access: ChatAccess }
+export interface ChatAccess { valid(): boolean; watch(close: () => void): () => void }
+interface SocketTicket { show(socket: WebSocket): void; exp: number; access: ChatAccess }
 
 declare module 'fastify' {
-  interface FastifyRequest { terminalTicket?: TerminalTicket }
+  interface FastifyRequest { socketTicket?: SocketTicket }
 }
 
 /**
  * The code editor's terminals. A shell can do anything the server's user can. A browser cannot put
  * the token on a WebSocket, so the panel first asks (with its token) for a ticket: single use, valid for 30 seconds,
- * for one terminal; the socket presents that instead.
+ * for one terminal; the socket presents that instead. Returns what issues such a ticket: app previews use the same socket,
+ * the one address a proxy in front of Dalang passes WebSockets on for.
  */
 export function terminalRoutes(app: FastifyInstance, deps: {
   store: Store; dispatcher: Dispatcher; terminals: Terminals; noteFailure: (ip: string) => void; chatAccess(req: FastifyRequest, convId: string): ChatAccess;
-}): void {
+}): (access: ChatAccess, show: (socket: WebSocket) => void) => string {
   const { store, dispatcher, terminals } = deps;
-  const tickets = new Map<string, TerminalTicket>();
+  const tickets = new Map<string, SocketTicket>();
+  const issue = (access: ChatAccess, show: (socket: WebSocket) => void): string => {
+    const now = Date.now();
+    for (const [k, v] of tickets) if (v.exp <= now) tickets.delete(k);
+    const ticket = randomBytes(24).toString('base64url');
+    tickets.set(ticket, { show, exp: now + TICKET_MS, access });
+    return ticket;
+  };
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
   const isOwner = (req: { user?: AuthUser }) => req.user?.id === null;
   /** Owner: always (as the server's account). Everyone else: only with TERMINAL_USER, as that account. */
@@ -315,11 +323,7 @@ export function terminalRoutes(app: FastifyInstance, deps: {
     f.post<{ Params: { tid: string } }>('/api/terminals/:tid/ticket', { onRequest: mayUse }, (req, reply) => {
       const convId = terminals.convOf(req.params.tid, { owner: isOwner(req) });
       if (!convId) return notFound(reply);
-      const now = Date.now();
-      for (const [k, v] of tickets) if (v.exp <= now) tickets.delete(k);
-      const ticket = randomBytes(24).toString('base64url');
-      tickets.set(ticket, { term: req.params.tid, exp: now + TICKET_MS, access: deps.chatAccess(req, convId) });
-      return { ticket };
+      return { ticket: issue(deps.chatAccess(req, convId), (socket) => terminals.attach(req.params.tid, socket)) };
     });
 
     // The app's auth hook lets this path through without a token: the ticket is checked here, before the upgrade.
@@ -332,14 +336,15 @@ export function terminalRoutes(app: FastifyInstance, deps: {
           deps.noteFailure(req.ip);
           return reply.code(401).send({ error: 'unauthorized' });
         }
-        req.terminalTicket = t;
+        req.socketTicket = t;
       },
     }, (socket, req) => {
-      const { term, access } = req.terminalTicket!;
+      const { show, access } = req.socketTicket!;
       if (!access.valid()) { socket.close(4403, 'access revoked'); return; }
       const unwatch = access.watch(() => socket.terminate());
       socket.once('close', unwatch);
-      terminals.attach(term, socket);
+      show(socket);
     });
   });
+  return issue;
 }
