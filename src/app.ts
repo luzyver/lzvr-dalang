@@ -40,6 +40,7 @@ import { mcpRoutes } from './mcp.js';
 import { mcpLaunch, mcpServerRoutes, mcpServersFor } from './mcp-servers.js';
 import { otpRoutes, type SendMail } from './otp.js';
 import { scheduleRoutes } from './schedules.js';
+import { systemRoutes } from './system-status.js';
 import { codeRoutes } from './code-routes.js';
 import { Terminals, terminalRoutes } from './terminals.js';
 import { type AuthUser, type Backend, BACKENDS, canOpen, PROJECT_ACCESS, type ProjectAccess, SANDBOXES } from './util.js';
@@ -170,7 +171,7 @@ export function buildApp(
 
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0]!;
-    if (PANEL_PATHS.has(path)) return; // static shell, no secrets
+    if (PANEL_PATHS.has(path) || req.routeOptions.url === '/health') return; // static shell and health check, no secrets
 
     const now = Date.now();
     const f = failures.get(req.ip);
@@ -268,6 +269,7 @@ export function buildApp(
   gitAuthRoutes(app, { users: gitUsers });
   scheduleRoutes(app, { store, dispatcher });
   const terminals = deps.terminals ?? new Terminals();
+  systemRoutes(app, { cfg, store, dispatcher, terminals });
   codeRoutes(app, { store, dispatcher, terminalAs: async (user) => {
     const mode = terminals.modeFor(user);
     return mode && (await terminals.available()) ? (mode === 'server' ? 'server' : terminals.userName) : null;

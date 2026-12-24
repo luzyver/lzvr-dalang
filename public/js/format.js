@@ -55,4 +55,12 @@ export const usageTitle = (u) => [`Input: ${u.input_tokens.toLocaleString()} tok
   ...(u.cache_write_input_tokens == null ? [] : [`Cache write (included): ${u.cache_write_input_tokens.toLocaleString()} tokens`]),
   `Output: ${u.output_tokens.toLocaleString()} tokens`].join('\n');
 
+/** 812 MB, 9.7 GB, 1.5 TB (1024-based) */
+export function bytes(n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n < 10 && i > 2 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+
 export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;

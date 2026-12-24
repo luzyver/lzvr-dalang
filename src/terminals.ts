@@ -238,6 +238,8 @@ export class Terminals {
   }
 
   killConv(convId: string): void { for (const t of this.list(convId)) this.kill(t.id); }
+  /** How many terminals, in all chats, still have a live shell. */
+  liveCount(): number { return [...this.#terms.values()].filter((t) => t.info.exitCode === null).length; }
   killAll(): void { for (const id of [...this.#terms.keys()]) this.kill(id); }
 }
 

@@ -1026,6 +1026,14 @@ export class Store {
     return this.all<QueueRow>('SELECT * FROM queue WHERE conversation_id=? ORDER BY resume DESC, id', convId)
       .map(toItem).map(({ author_key, execution_id, ...item }) => item);
   }
+  /** How many prompts wait in all the queues. */
+  queueSize(): number { return this.get<{ n: number }>('SELECT COUNT(*) AS n FROM queue')!.n; }
+  /** When the chat's running turn began (SQLite UTC time), or null. */
+  runningSince(convId: string): string | null {
+    return this.get<{ at: string }>("SELECT started_at AS at FROM turns WHERE conversation_id=? AND status='running' ORDER BY id DESC LIMIT 1", convId)?.at ?? null;
+  }
+  /** Throws when the database cannot be read. */
+  ping(): void { this.get('SELECT 1 FROM projects LIMIT 1'); }
   /** The chat a queued prompt waits in, or null. */
   queueConversation(id: number): string | null {
     return this.get<{ conversation_id: string }>('SELECT conversation_id FROM queue WHERE id=?', id)?.conversation_id ?? null;

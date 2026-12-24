@@ -21,6 +21,9 @@ const groups = [
     ['git', 'Git & forges', 'git-branch', 'github gitlab identity ssh keys commit author aliases'],
     ['mcp', 'MCP', 'wrench', 'servers'],
   ]],
+  ['Server', [
+    ['system', 'System status', 'cpu', 'version build commit uptime load memory disk running chats restart deploy health'],
+  ]],
 ].map(([name, rows]) => ({
   name,
   items: rows.map(([id, title, icon, keywords]) => ({ id, title, icon, group: name, search: `${name} ${title} ${keywords}`.toLowerCase() })),

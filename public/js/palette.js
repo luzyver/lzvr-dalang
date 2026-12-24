@@ -37,6 +37,7 @@ function actions() {
   list.push({ id: 'claude', icon: 'key-round', label: 'Settings: Claude Code accounts', run: () => openSettings('claude') });
   list.push({ id: 'defaults', icon: 'sliders-horizontal', label: 'Settings: Model & effort defaults', run: () => openSettings('defaults') });
   list.push({ id: 'users', icon: 'users', label: 'Settings: Users', run: () => openSettings('users') });
+  list.push({ id: 'system', icon: 'cpu', label: 'Settings: System status', run: () => openSettings('system') });
   list.push({ id: 'appearance', icon: 'palette', label: 'Settings: Appearance', run: () => openSettings('appearance') });
   list.push({ id: 'theme', icon: theme.value === 'dark' ? 'sun' : 'moon', label: `Switch to ${theme.value === 'dark' ? 'light' : 'dark'} theme`,
     run: () => { theme.value = theme.value === 'dark' ? 'light' : 'dark'; } });
