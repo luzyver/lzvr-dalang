@@ -10,6 +10,10 @@ coverage
 
 # not needed to build or run
 .git
+# only which commit is checked out (Settings → System status); never .git/config, which can hold credentials
+!.git/HEAD
+!.git/packed-refs
+!.git/refs/heads
 .github
 .impeccable
 .vscode

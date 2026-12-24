@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- [System status](docs/setup.md#system-status) in Settings: the running commit, uptime, the chats and terminals a
+  restart would interrupt, and the CPU, load, memory and disk use of the server next to what Dalang and its agents use.
+  `GET /health` answers health checks without a sign-in, and the Docker image now uses it.
 - A mobile inbox with project and status filters, bottom navigation, and quick access to Approvals and Workspace
   from a conversation.
 - Pins sync across devices for each account. A pin from any user protects the chat and its sub-agents from

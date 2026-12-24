@@ -11,6 +11,14 @@ RUN --mount=type=bind,source=package.json,target=package.json \
 COPY package.json package-lock.json tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
+# The commit being built, for Settings -> System status. Empty when the context is no git checkout (or a worktree).
+RUN --mount=type=bind,source=.,target=/context \
+    cd /context; ref=$(cat .git/HEAD 2>/dev/null || true); \
+    case "$ref" in \
+      "ref: "*) ref=${ref#ref: }; \
+        cat ".git/$ref" 2>/dev/null || awk -v ref="$ref" '$2 == ref { print $1 }' .git/packed-refs 2>/dev/null || true ;; \
+      *) echo "$ref" ;; \
+    esac > /app/build-commit
 
 
 FROM node:22-bookworm-slim AS runtime
@@ -75,6 +83,7 @@ RUN if ! [ "${DALANG_UID}" -gt 0 ] || ! [ "${DALANG_GID}" -gt 0 ]; then \
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+COPY --from=build /app/build-commit ./
 COPY package.json ./
 COPY prompts ./prompts
 COPY public ./public
@@ -93,9 +102,9 @@ ENV NODE_ENV=production \
 USER node
 EXPOSE 9876
 VOLUME ["/data/state", "/home/node"]
-# The panel's shell needs no sign-in: it answers once the server is up.
+# /health needs no sign-in: it answers once the server is up and can read its database.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.PORT}/`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+    CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.PORT}/health`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 # Run it with an init (compose.yaml: `init: true`; docker run --init): node then is not pid 1, what the agents leave
 # behind is reaped, and a stop signals node alone, which lets running chats finish (DRAIN_MINUTES).
 ENTRYPOINT ["node", "dist/main.js"]

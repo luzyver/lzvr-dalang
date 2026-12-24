@@ -313,6 +313,10 @@ export class Dispatcher {
   }
 
   isRunning(convId: string): boolean { return this.active.has(convId); }
+  /** The chats with a turn running now, longest running first. */
+  runningIds(): string[] { return [...this.active.keys()]; }
+  /** Whether a restart or stop is under way: running turns may finish, new ones wait. */
+  isStopping(): boolean { return this.draining || this.stopping; }
 
   /** The chat's folder of files its agent makes for the person (see templateWorkDir): served by the chat's download route. */
   filesDir(convId: string): string { return templateWorkDir(convId, this.opts.filesDir); }

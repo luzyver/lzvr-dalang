@@ -154,6 +154,23 @@ GitHub's runners.
 - Local commits in the server's checkout stop the deploy (it only fast-forwards). Keep server-only settings in `.env`
   and `compose.override.yaml`.
 
+## System status
+
+**Settings → System status** shows which commit runs and since when, the running chats a restart or deploy would have
+to wait for, and how busy the server is. Every signed-in user can open it; chats in projects they cannot open are
+counted, not named. Open code editor terminals are counted too: a restart closes them without waiting for what runs
+there, and does not bring them back.
+
+- **CPU**, **Load**, **Memory** and **Disk** describe the whole machine, also when Dalang runs in Docker. Load counts
+  waiting work, so it can exceed the number of cores; it is not shown on Windows.
+- **Dalang CPU** and **Dalang memory** cover Dalang and the agents it started (its container or systemd service). A high
+  CPU next to a low Dalang CPU means something else on the server is busy. They need Linux with cgroup v2.
+- The commit is the checkout's `HEAD` when Dalang started. The Docker build records it in the image; it is **Unknown**
+  when the image was built from a folder without `.git`, or from a Git worktree.
+
+`GET /health` is for uptime monitors and needs no sign-in: `200 {"status":"ok"}` when the server answers and can read
+its database, else `503`. The Docker image's health check uses it. The [nginx](#nginx-https) address list applies to it too.
+
 ## Terminals without root
 
 The service runs as root, so a terminal in the code editor would be a root shell. That one is for the owner alone

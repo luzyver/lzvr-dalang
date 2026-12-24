@@ -98,7 +98,7 @@ it('finds settings by group, keywords and provider without duplicate account ent
   expect(ids('Claude')).toEqual(['defaults', 'codex']);
   expect(ids('Connections')).toEqual(['codex', 'git', 'mcp']);
   expect(ids('nonexistent')).toEqual([]);
-  expect(ids('')).toHaveLength(13);
+  expect(ids('')).toHaveLength(14);
 });
 
 it('finds Workspace automation and restricts bot management results to the owner', async () => {

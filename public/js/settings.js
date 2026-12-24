@@ -13,6 +13,7 @@ import { GitSection } from './git-auth.js';
 import { McpSection } from './mcp-settings.js';
 import { MemorySection } from './memory.js';
 import { signOut } from './session.js';
+import { SystemStatus } from './system-status.js';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -396,7 +397,7 @@ const sections = {
   appearance: Appearance, device: Device, defaults: Defaults, subagents: SubagentLimits,
   review: () => html`<p class="dim">Choose how agents review code changes and check interface edits.</p><${ReviewerSettings} /><${DesignHook} />`,
   permissions: AgentGit, memory: MemorySection, skills: CustomSkills, templates: Templates, users: UsersSection,
-  codex: AgentAccounts, git: GitSection, mcp: McpSection,
+  codex: AgentAccounts, git: GitSection, mcp: McpSection, system: SystemStatus,
 };
 const items = settingsGroups().flatMap((group) => group.items);
 const backLabels = { chat: 'Back to chat', home: 'Back to home', approvals: 'Back to approvals', schedules: 'Back to scheduled', ssh: 'Back to SSH hosts' };
