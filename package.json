@@ -41,7 +41,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "fastify": "^5.12.10",
     "ioredis": "^6.2.0",
-    "mongodb": "^7.10.1",
+    "mongodb": "^8.0.0",
     "mysql2": "^3.27.0",
     "pg": "^8.23.1",
     "pg-cursor": "^2.22.1",
